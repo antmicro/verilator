@@ -45,8 +45,9 @@ for header in [root] + test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_su
     if max_members(header) > LIMIT:
         test.error(header + ": struct or union with more than " + str(LIMIT) + " members")
 
-# $root's 42 members are in 14 innermost, 5 middle and 2 outermost structs
-test.file_grep_count(root, r'\} __Vg\d+;', 21)
+# The 44 root members include two previous values of the public string for change detection.
+# With a limit of three they occupy 15 innermost, 5 middle and 2 outermost structs.
+test.file_grep_count(root, r'\} __Vg\d+;', 22)
 # 20 members are in 7 innermost and 3 outer structs
 test.file_grep_count(test.obj_dir + "/" + test.vm_prefix + "_sub__N14.h", r'\} __Vg\d+;', 10)
 # 5 members are in 2 structs

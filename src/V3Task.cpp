@@ -129,7 +129,7 @@ class TaskStateVisitor final : public VNVisitor {
     bool m_underPortVar = false;  // Visiting under a port AstVar; any expression there
                                   // is a default value, evaluated at call sites only
     // Instances of each interface
-    std::map<const AstIface*, std::vector<AstScope*>> m_ifaceScopes;
+    std::map<const AstNodeModule*, std::vector<AstScope*>> m_ifaceScopes;
     // Copies of the tasks of interfaces, by instance and name
     std::map<std::pair<const AstScope*, std::string>, AstNodeFTask*> m_ifaceFTasks;
     std::set<AstNodeFTask*> m_vifTaskps;  // Tasks called through virtual interfaces
@@ -144,8 +144,9 @@ public:
         const AstIfaceRefDType* const ifrefp = VN_CAST(fromp->dtypep()->skipRefp(), IfaceRefDType);
         return ifrefp && ifrefp->isVirtual();
     }
+    // Whether a function in the scope may be called through a virtual interface reference
     static bool isIfaceFTaskScope(const AstScope* scopep) {
-        return scopep && VN_IS(scopep->modp(), Iface);
+        return scopep && (VN_IS(scopep->modp(), Iface) || scopep->modp()->hasVirtualRef());
     }
     AstScope* getScope(AstNodeFTask* nodep) {
         AstScope* const scopep = VN_AS(nodep->user3p(), Scope);
@@ -153,7 +154,7 @@ public:
         return scopep;
     }
     // The instances of 'ifacep'
-    const std::vector<AstScope*>& ifaceScopes(const AstIface* ifacep) {
+    const std::vector<AstScope*>& ifaceScopes(const AstNodeModule* ifacep) {
         return m_ifaceScopes.at(ifacep);
     }
     // The copy of the interface task 'taskp' in the instance 'scopep' of its interface
@@ -260,7 +261,7 @@ private:
             }
         }
         // Likewise, all FTask->scope mappings
-        const AstIface* const ifacep = VN_CAST(nodep->modp(), Iface);
+        const AstNodeModule* const ifacep = isIfaceFTaskScope(nodep) ? nodep->modp() : nullptr;
         if (ifacep) m_ifaceScopes[ifacep].push_back(nodep);
         for (AstNode* const stmtp : nodep->blockspList()) {
             if (AstNodeFTask* const taskp = VN_CAST(stmtp, NodeFTask)) {
@@ -361,12 +362,21 @@ private:
         } else {
             m_ctorp->prependStmtsp(insertp);
         }
+        // Make the module instance available to super.new arguments and virtual method calls.
+        if (AstVar* const instp = nodep->instancep()) {
+            AstScope* const scopep = getScope(m_ctorp);
+            FileLine* const fl = instp->fileline();
+            m_ctorp->prependStmtsp(new AstAssign{
+                fl, new AstVarRef{fl, findVarScope(scopep, instp), VAccess::WRITE},
+                new AstVarRef{fl, findVarScope(scopep, nodep->instanceArgp()), VAccess::READ}});
+        }
         // Reset before super.new, keeping writes by virtual methods the base constructor calls
         if (!nodep->isInterfaceClass() && !m_ctorp->taskPublic()) {
             const string stmt = VIdProtect::protect("_ctor_var_reset") + "(vlSymsp);";
             m_ctorp->prependStmtsp(
                 new AstCStmt{m_ctorp->fileline(), stmt, VCStmtType::CTOR_VAR_RESET_CALL});
         }
+        nodep->instanceArgp(nullptr);
     }
     void visit(AstStmtExpr* nodep) override {
         if (VN_IS(nodep->exprp(), New)) m_superNewp = nodep;
@@ -388,7 +398,7 @@ public:
         // A call through a virtual interface calls the copy of the task of the instance the
         // handle selects (see TaskVisitor::vifDispatchMethodp), so each copy needs a CFunc
         for (AstNodeFTask* const taskp : m_vifTaskps) {
-            const AstIface* const ifacep = VN_AS(getScope(taskp)->modp(), Iface);
+            const AstNodeModule* const ifacep = getScope(taskp)->modp();
             for (const AstScope* const instScopep : ifaceScopes(ifacep)) {
                 getFTaskVertex(ifaceFTaskp(instScopep, taskp))->needsNonInlineCFunc(true);
             }
@@ -496,7 +506,8 @@ class TaskVisitor final : public VNVisitor {
     V3SharedTmps m_consArrayTmps{"__VconsArrayTemp", VVarType::BLOCKTEMP};  // For ConsArray args
     V3SharedTmps m_forceTmps{"__Vforcefuncout", VVarType::VAR};  // For calls in force statements
     int m_unconVarNum = 0;  // Unique bad connection variable
-    std::map<const AstIface*, VifDispatcher> m_vifDispatchers;  // Dispatchers of each interface
+    std::map<const AstNodeModule*, VifDispatcher>
+        m_vifDispatchers;  // Dispatchers of each interface
 
     // STATE - across all visitors
     DpiCFuncs m_dpiNames;  // Map of all created DPI functions
@@ -855,7 +866,7 @@ class TaskVisitor final : public VNVisitor {
             AstCFunc* funcp = cfuncp;
             if (viaVif) {
                 // Call the method of the dispatcher of the instance (see vifDispatchMethodp)
-                AstIface* const ifacep = VN_AS(m_statep->getScope(refp->taskp())->modp(), Iface);
+                AstNodeModule* const ifacep = m_statep->getScope(refp->taskp())->modp();
                 VifDispatcher& dispatcher = vifDispatcher(ifacep);
                 fromp = new AstMemberRef{refp->fileline(), fromp, dispatcher.varp};
                 funcp = vifDispatchMethodp(dispatcher, refp->taskp());
@@ -1957,7 +1968,7 @@ class TaskVisitor final : public VNVisitor {
         return funcp;
     }
     // The dispatcher of 'ifacep', constructed on demand
-    VifDispatcher& vifDispatcher(AstIface* ifacep) {
+    VifDispatcher& vifDispatcher(AstNodeModule* ifacep) {
         VifDispatcher& dispatcher = m_vifDispatchers[ifacep];
         if (dispatcher.scopep) return dispatcher;
 

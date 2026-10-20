@@ -6114,21 +6114,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 // which may find std::randomize and overwrite classOrPackagep
                 return;
             }
-            VSymEnt* foundp
+            VSymEnt* const foundp
                 = m_statep->findSymPrefixed(dotSymp, nodep->name(), baddot, first, !first);
-            if (!foundp && first && nodep->dotted().empty() && m_statep->forScopeCreation()) {
-                foundp = m_statep->findDotted(nodep->fileline(), dotSymp, nodep->name(), baddot,
-                                              okSymp, true);
-            }
-            if (!foundp && first && m_ds.m_dotText.empty() && VN_IS(m_modp, Iface)
-                && !m_statep->forScopeCreation() && (!m_ftaskp || !m_ftaskp->classMethod())) {
-                if (AstNodeFTask* const upwardp
-                    = m_statep->findUpwardTask(m_modp, nodep->name())) {
-                    nodep->taskp(upwardp);
-                    nodep->classOrPackagep(nullptr);
-                    return;
-                }
-            }
             AstNodeFTask* const taskp = foundp ? VN_CAST(foundp->nodep(), NodeFTask) : nullptr;
             AstNodeModule* const taskModulep = foundp ? foundp->classOrPackagep() : nullptr;
             // Ignore deferring linking of functions inside params of classes extending
@@ -7173,8 +7160,19 @@ class LinkDotResolveVisitor final : public VNVisitor {
         // Do NOT unwrap valid types here - leave that to V3Width.
         // Unwrapping here breaks type parameter resolution during cloning.
         // Allow Dot through to defer the handling until the dot expression is resolved.
+        bool deferredInterfaceType = false;
+        if (m_statep->forPrimary()) {
+            if (const AstMemberRef* const selp = VN_CAST(nodep->lhsp(), MemberRef)) {
+                if (const AstNodeVarRef* const refp = VN_CAST(selp->fromp(), NodeVarRef)) {
+                    const AstNodeDType* const dtypep = refp->varp()->subDTypep();
+                    deferredInterfaceType
+                        = VN_IS(dtypep, IfaceGenericDType)
+                          || (dtypep && VN_IS(dtypep->skipRefOrNullp(), IfaceRefDType));
+                }
+            }
+        }
         if (nodep->lhsp() && !VN_IS(nodep->lhsp(), NodeDType) && !VN_IS(nodep->lhsp(), Dot)
-            && !(m_statep->forPrimary() && VN_IS(nodep->lhsp(), MemberRef))) {
+            && !deferredInterfaceType) {
             // Not a type - emit error
             if (VN_IS(nodep->lhsp(), Const)) {
                 nodep->lhsp()->v3error("Expecting a data type, not a constant");

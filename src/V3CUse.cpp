@@ -97,6 +97,9 @@ class CUseVisitor final : public VNVisitorConst {
         nodep->classp()->foreachMember(
             [&](AstClass*, AstVar* varp) { iterateConst(varp->dtypep()); });
     }
+    void visit(AstModuleRefDType* nodep) override {
+        addNewUse(nodep, VUseType::INT_FWD_CLASS, nodep->modp()->name());
+    }
     void visit(AstCFunc* nodep) override {
         if (alreadyVisited(nodep)) return;
         iterateAndNextConstNull(nodep->argsp());

@@ -223,10 +223,12 @@ class ToStringVisitor final : public VNVisitorConst {
     void visit(AstNodeUOrStructDType* structp) override {
         if (structp->user1())
             return;  // if to_string() was already emitted skip the rest of the function
+        if (v3Global.opt.precompiledCreate() && !structp->classOrPackagep()) return;
         if (structp->emitToString()) ++m_emitForMembers;
-        if (m_emitForMembers
-            > 0) {  // either this struct directly requires emission of to_string() or the
-                    // class/struct that has this struct as a field requires it to emit to_string()
+        if (v3Global.opt.precompiledCreate()
+            || m_emitForMembers > 0) {  // either this struct directly requires emission of
+                                        // to_string() or the class/struct that has this struct as
+                                        // a field requires it to emit to_string()
             for (AstMemberDType* const memberp : structp->memberspList()) {
                 AstNodeDType* nodeDtypep = memberp->dtypep();
                 if (AstNodeUOrStructDType* const uOrStructDTypep
@@ -268,6 +270,11 @@ class ToStringVisitor final : public VNVisitorConst {
     // ancestors, and mark everything on the return path from the printed from class
     void visit(AstClass* classp) override {
         if (classp->user1()) return;
+        if (v3Global.opt.precompiledCreate()) {
+            // Covergroups are not printable, and their runtime members have no to_string
+            if (!classp->isCovergroup()) markClassIterate(classp);
+            return;
+        }
         if (classp->isPrintedFrom()) {
             markClassIterate(classp);
             VL_RESTORER(m_emitTowardsRoot);
@@ -327,7 +334,7 @@ class ToStringVisitor final : public VNVisitorConst {
 
 public:
     explicit ToStringVisitor(AstNode* nodep) {
-        if (v3Global.hasPrintedObjects()) {
+        if (v3Global.hasPrintedObjects() || v3Global.opt.precompiledCreate()) {
             AstNode::user1ClearTree();
             AstNode::user2ClearTree();
 

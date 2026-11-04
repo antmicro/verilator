@@ -2558,7 +2558,9 @@ class LinkDotFindIfaceVisitor final : public VNVisitor {
         m_declp = nodep;
         iterateChildren(nodep);
         AstIfaceRefDType* const ifacerefp = LinkDotState::ifaceRefFromArray(nodep->subDTypep());
-        if (ifacerefp && m_statep->existsNodeSym(nodep)) {
+        // Module references are not interface aliases
+        if (ifacerefp && m_statep->existsNodeSym(nodep)
+            && !VN_IS(ifacerefp->modViaCellp(), Module)) {
             // Can't resolve until interfaces and modport names are
             // known; see notes at top
             UINFO(9, "  FindIfc Var IfaceRef " << ifacerefp);

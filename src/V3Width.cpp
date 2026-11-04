@@ -4784,7 +4784,7 @@ class WidthVisitor final : public VNVisitor {
         UINFO(5, "   IFACEREF " << nodep);
         userIterateChildren(nodep, m_vup);
         nodep->dtypep(nodep);
-        if (nodep->isVirtual()) nodep->ifaceViaCellp()->setHasVirtualRef();
+        if (nodep->isVirtual()) nodep->modViaCellp()->setHasVirtualRef();
         UINFO(4, "dtWidthed " << nodep);
     }
     void visit(AstNodeUOrStructDType* nodep) override {
@@ -4958,7 +4958,7 @@ class WidthVisitor final : public VNVisitor {
                 }
                 if (AstIfaceRefDType* const adtypep
                     = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), IfaceRefDType)) {
-                    nodep->varp()->sensIfacep(adtypep->ifacep());
+                    nodep->varp()->sensIfacep(adtypep->modp());
                 }
                 UINFO(9, "     done clocking msel " << nodep);
                 nodep->didWidth(true);  // Must not visit again: will confuse scopes
@@ -4974,8 +4974,7 @@ class WidthVisitor final : public VNVisitor {
                     foundp = clockingp->ensureEventp();
                 if (AstVar* const varp = VN_CAST(foundp, Var)) {
                     if (!varp->didWidth()) userIterate(varp, nullptr);
-                    AstIface* const ifacep = adtypep->ifaceViaCellp();
-                    varp->sensIfacep(ifacep);
+                    varp->sensIfacep(adtypep->modViaCellp());
                     // Member of a non-virtual interface reference, e.g. an element selected
                     // from a whole array of interfaces: reference it through the interface,
                     // as V3LinkDot does for 'iface.member'
@@ -5013,11 +5012,11 @@ class WidthVisitor final : public VNVisitor {
                 if (AstCell* const cellp = VN_CAST(foundp, Cell)) {
                     // Sub-interface cell selection (e.g. vif.tx): resolve to the
                     // companion __Viftop var created by V3LinkCells for its dtype.
-                    if (VN_IS(cellp->modp(), Iface)) {
+                    if (VN_IS(cellp->modp(), Iface) || VN_IS(cellp->modp(), Module)) {
                         const string viftopName = cellp->name() + "__Viftop";
-                        AstNodeModule* const parentIfacep = adtypep->ifaceViaCellp();
+                        AstNodeModule* const parentModp = adtypep->modViaCellp();
                         AstVar* viftopVarp = nullptr;
-                        for (AstNode* const itemp : parentIfacep->stmtspList()) {
+                        for (AstNode* const itemp : parentModp->stmtspList()) {
                             if (AstVar* const vp = VN_CAST(itemp, Var)) {
                                 if (vp->name() == viftopName) {
                                     viftopVarp = vp;
@@ -5039,7 +5038,7 @@ class WidthVisitor final : public VNVisitor {
                                 = VN_CAST(subDtypep->skipRefp(), IfaceRefDType)) {
                                 AstIfaceRefDType* const newDtypep = new AstIfaceRefDType{
                                     nodep->fileline(), subRefp->cellName(), subRefp->ifaceName()};
-                                newDtypep->ifacep(subRefp->ifacep());
+                                newDtypep->modp(subRefp->modp());
                                 newDtypep->cellp(subRefp->cellp());
                                 newDtypep->isVirtual(true);
                                 v3Global.rootp()->typeTablep()->addTypesp(newDtypep);
@@ -5048,7 +5047,7 @@ class WidthVisitor final : public VNVisitor {
                         }
                         nodep->dtypep(subDtypep);
                         nodep->varp(viftopVarp);
-                        viftopVarp->sensIfacep(VN_AS(cellp->modp(), Iface));
+                        viftopVarp->sensIfacep(cellp->modp());
                         nodep->didWidth(true);
                         return;
                     }
@@ -6076,7 +6075,7 @@ class WidthVisitor final : public VNVisitor {
     void methodCallIfaceRef(AstMethodCall* nodep, AstIfaceRefDType* adtypep) {
         // ifaceViaCellp() resolves the interface via cellp when ifacep is null,
         // as for a sub-interface selected through a virtual interface handle.
-        AstIface* const ifacep = adtypep->ifaceViaCellp();
+        AstNodeModule* const ifacep = adtypep->ifaceViaCellp();
         UINFO(5, __FUNCTION__ << ":" << nodep);
         if (AstNodeFTask* const ftaskp
             = VN_CAST(m_memberMap.findMember(ifacep, nodep->name()), NodeFTask)) {
@@ -11208,15 +11207,15 @@ class WidthVisitor final : public VNVisitor {
                     // '= null' is ok
                 } else if (!underIfaceRefp) {
                     underp->v3error(ucfirst(parentp->prettyOperatorName())
-                                    << " expected " << expIfaceRefp->ifaceViaCellp()->prettyNameQ()
+                                    << " expected " << expIfaceRefp->modViaCellp()->prettyNameQ()
                                     << " interface on " << side << " but " << underp->prettyNameQ()
                                     << " is not an interface.");
-                } else if (expIfaceRefp->ifaceViaCellp() != underIfaceRefp->ifaceViaCellp()) {
+                } else if (expIfaceRefp->modViaCellp() != underIfaceRefp->modViaCellp()) {
                     underp->v3error(ucfirst(parentp->prettyOperatorName())
-                                    << " expected " << expIfaceRefp->ifaceViaCellp()->prettyNameQ()
+                                    << " expected " << expIfaceRefp->modViaCellp()->prettyNameQ()
                                     << " interface on " << side << " but " << underp->prettyNameQ()
                                     << " is a different interface ("
-                                    << underIfaceRefp->ifaceViaCellp()->prettyNameQ() << ").");
+                                    << underIfaceRefp->modViaCellp()->prettyNameQ() << ").");
                 } else if (underIfaceRefp->modportp()
                            && expIfaceRefp->modportp() != underIfaceRefp->modportp()
                            // Port without modport may connect to a modport (IEEE 1800-2023 25.5)

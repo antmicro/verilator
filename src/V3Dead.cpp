@@ -483,7 +483,7 @@ class DeadVisitor final : public VNVisitor {
                 nodep->modportp()->user1Inc();
             }
         }
-        if (nodep->ifaceViaCellp()) nodep->ifaceViaCellp()->user1Inc();
+        if (nodep->modViaCellp()) nodep->modViaCellp()->user1Inc();
     }
     void visit(AstNodeDType* nodep) override {
         VL_RESTORER(m_curDTypep);

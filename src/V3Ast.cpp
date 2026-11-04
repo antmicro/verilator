@@ -1879,7 +1879,7 @@ static VCastable computeCastableImp(const AstNodeDType* toDtp, const AstNodeDTyp
             return computeCastableImp(toArrayp->subDTypep(), fromArrayp->subDTypep(), nullptr,
                                       checkIfaceArgCompat);
         }
-        if (!fromIfp || toIfp->ifaceViaCellp() != fromIfp->ifaceViaCellp()) {
+        if (!fromIfp || toIfp->modViaCellp() != fromIfp->modViaCellp()) {
             if (!checkIfaceArgCompat) return castable;
             return VCastable::INCOMPATIBLE;
         }

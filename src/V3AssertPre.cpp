@@ -185,11 +185,12 @@ private:
                 }
             }
         }
-        // Interface declaring the clocking block, if driven through an interface reference
-        AstIface* const ifacep
-            = memberRefp ? VN_AS(memberRefp->fromp()->dtypep()->skipRefp(), IfaceRefDType)
-                               ->ifaceViaCellp()
-                         : nullptr;
+        // Interface or module declaring the clocking block, if driven through an interface
+        // reference
+        AstNodeModule* const ifacep
+            = memberRefp
+                  ? VN_AS(memberRefp->fromp()->dtypep()->skipRefp(), IfaceRefDType)->modViaCellp()
+                  : nullptr;
         AstSenTree* const sentreep = origp->cloneTree(false);
         std::vector<AstVarRef*> refps;
         sentreep->foreach([&](AstVarRef* refp) {

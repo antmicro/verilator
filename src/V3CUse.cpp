@@ -131,7 +131,7 @@ class CUseVisitor final : public VNVisitorConst {
             addNewUse(nodep, VUseType::INT_INCLUDE, stypep->classOrPackagep());
             iterateChildrenConst(stypep);
         } else if (const AstIfaceRefDType* const ifacep = VN_CAST(nodep, IfaceRefDType)) {
-            addNewUse(nodep, VUseType::INT_FWD_CLASS, ifacep->ifaceViaCellp());
+            addNewUse(nodep, VUseType::INT_FWD_CLASS, ifacep->modViaCellp());
         }
     }
     void visit(AstNode* nodep) override {

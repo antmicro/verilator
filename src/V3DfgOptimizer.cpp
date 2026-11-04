@@ -77,7 +77,8 @@ class DataflowOptimize final {
 
     // Mark variables with external references
     void markExternallyReferencedVariables(AstNetlist* netlistp) {
-        std::vector<AstVarScope*> ifaceVscps;  // Variables in interfaces
+        // Variables in interfaces and in modules with virtual references
+        std::vector<AstVarScope*> ifaceVscps;
         std::vector<AstVarScope*> rtmdRefps;  // Variables referenced via RTMD
         netlistp->foreach([&](AstNode* nodep) {
             // Check variable flags
@@ -96,7 +97,8 @@ class DataflowOptimize final {
                     ;
                 if (hasExtRd) DfgVertexVar::setHasExtRdRefs(vscp);
                 if (hasExtWr) DfgVertexVar::setHasExtWrRefs(vscp);
-                if (VN_IS(vscp->scopep()->modp(), Iface)) ifaceVscps.push_back(vscp);
+                const AstNodeModule* const modp = vscp->scopep()->modp();
+                if (VN_IS(modp, Iface) || modp->hasVirtualRef()) ifaceVscps.push_back(vscp);
                 return;
             }
             // Check member references. The referenced instance is not known statically.

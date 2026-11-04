@@ -1106,7 +1106,7 @@ class AstIfaceRefDType final : public AstNodeDType {
     // Reference to an interface, either for a port, or inside parent cell
     // @astgen op1 := paramsp : List[AstPin]
     //
-    // @astgen ptr := m_ifacep : Optional[AstIface]  // Interface; cellp() should override
+    // @astgen ptr := m_modp : Optional[AstNodeModule]  // Interface or module; cellp() overrides
     // @astgen ptr := m_cellp : Optional[AstCell]  // When exact parent cell known; not a guess
     // @astgen ptr := m_modportp : Optional[AstModport]  // nullptr = unlinked or no modport
     FileLine* m_modportFileline;  // Where modport token was
@@ -1150,7 +1150,7 @@ public:
         // so pointer identity is insufficient; compare the referenced
         // interface instead, same equivalence as AstNode::computeCastable uses.
         const AstIfaceRefDType* const asamep = VN_DBG_AS(samep, IfaceRefDType);
-        return ifaceViaCellp() && ifaceViaCellp() == asamep->ifaceViaCellp()
+        return modViaCellp() && modViaCellp() == asamep->modViaCellp()
                && modportName() == asamep->modportName() && isVirtual() == asamep->isVirtual();
     }
     int widthAlignBytes() const override { return 0; }
@@ -1170,8 +1170,12 @@ public:
     void modportName(const string& modportName) { m_modportName = modportName; }
     string modportName() const { return m_modportName; }
     AstIface* ifaceViaCellp() const;  // Use cellp or ifacep
-    AstIface* ifacep() const { return m_ifacep; }
-    void ifacep(AstIface* nodep) { m_ifacep = nodep; }
+    AstIface* ifacep() const;
+    void ifacep(AstIface* nodep);
+    // A module only for __Vinstance and module cell __Viftop variables of V3ClassContext
+    AstNodeModule* modViaCellp() const;  // Use cellp or modp
+    AstNodeModule* modp() const { return m_modp; }
+    void modp(AstNodeModule* nodep) { m_modp = nodep; }
     AstCell* cellp() const { return m_cellp; }
     void cellp(AstCell* nodep) { m_cellp = nodep; }
     AstModport* modportp() const { return m_modportp; }

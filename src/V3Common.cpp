@@ -253,16 +253,14 @@ class ToStringVisitor final : public VNVisitorConst {
             if (AstVar* const varp = VN_CAST(stmtp, Var)) {
                 AstNodeDType* nodeDtypep = varp->dtypep();
                 if (AstIfaceRefDType* const ifaceRedDTypep = VN_CAST(nodeDtypep, IfaceRefDType)) {
-                    if (ifaceRedDTypep->ifacep()) iterateConst(ifaceRedDTypep->ifacep());
+                    if (ifaceRedDTypep->modp()) iterateConst(ifaceRedDTypep->modp());
                 } else {
                     while (nodeDtypep && nodeDtypep->subDTypep()
                            && nodeDtypep->subDTypep()->skipRefp()) {
                         nodeDtypep = nodeDtypep->subDTypep()->skipRefp();
                         if (AstIfaceRefDType* const ifaceRedDTypep
                             = VN_CAST(nodeDtypep, IfaceRefDType)) {
-                            if (ifaceRedDTypep->ifacep()) {
-                                iterateConst(ifaceRedDTypep->ifacep());
-                            }
+                            if (ifaceRedDTypep->modp()) iterateConst(ifaceRedDTypep->modp());
                         } else if (AstNodeUOrStructDType* const uOrStructDTypep
                                    = VN_CAST(nodeDtypep, NodeUOrStructDType)) {
                             iterateConst(uOrStructDTypep);

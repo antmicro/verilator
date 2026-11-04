@@ -80,7 +80,7 @@ private:
             AstIfaceRefDType* const dtypep
                 = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), IfaceRefDType);
             if (dtypep && dtypep->isVirtual() && !nodep->varp()->isEvent()) {
-                m_vifWrittenMembers.emplace(dtypep->ifacep(), nodep->varp()->name());
+                m_vifWrittenMembers.emplace(dtypep->modp(), nodep->varp()->name());
             }
         }
         iterateChildren(nodep);
@@ -93,7 +93,7 @@ private:
                 = VN_CAST(memberRefp->fromp()->dtypep()->skipRefp(), IfaceRefDType);
             if (dtypep && dtypep->isVirtual()) {
                 for (AstCFunc* const funcp : m_callTargetsp->getTargets(nodep)) {
-                    addReachableIfaceCallable(dtypep->ifaceViaCellp(), funcp);
+                    addReachableIfaceCallable(dtypep->modViaCellp(), funcp);
                 }
             }
         }
@@ -105,8 +105,9 @@ private:
         AstVar* const varp = nodep->varp();
         if (varp->isTemp()) return;
         m_vscpsByVar[varp].push_back(nodep);
-        if (const AstNodeModule* const ifacep = varp->sensIfacep())
+        if (const AstNodeModule* const ifacep = varp->sensIfacep()) {
             addCandidateVscp(ifacep, nodep);
+        }
     }
     void visit(AstNodeProcedure* nodep) override {
         // Disable lifetime optimization for variables in AlwaysPost blocks

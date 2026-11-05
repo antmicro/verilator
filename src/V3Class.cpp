@@ -291,7 +291,7 @@ void V3Class::classAll(AstNetlist* nodep) {
 }
 
 void V3Class::checkMemberAccess(AstNode* nodep, AstNode* defp, const AstClass* defClassp,
-                                const AstClass* refClassp) {
+                                const AstClass* refClassp, const string& name) {
     // Check local/protected status and complain
     UINFO(9, " checkMemberAccess: " << nodep);
     bool local = false;
@@ -331,7 +331,7 @@ void V3Class::checkMemberAccess(AstNode* nodep, AstNode* defp, const AstClass* d
             const char* const how = local ? "'local'" : "'protected'";
             UINFO(9, "refclass " << refClassp);
             UINFO(9, "defclass " << defClassp);
-            nodep->v3warn(ENCAPSULATED, nodep->prettyNameQ()
+            nodep->v3warn(ENCAPSULATED, AstNode::prettyNameQ(name.empty() ? nodep->name() : name)
                                             << " is hidden as " << how
                                             << " within this context (IEEE 1800-2023 8.18)\n"
                                             << nodep->warnContextPrimary() << "\n"

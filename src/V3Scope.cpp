@@ -66,6 +66,7 @@ class ScopeVisitor final : public VNVisitor {
     std::vector<std::pair<AstVarRef*, AstScope*>> m_varRefScopes;
     std::vector<AstScope*> m_scopes;  // Scopes awaiting attachment to their modules
     std::vector<AstRtmdHier*> m_classRtmdps;  // Descriptors of classes, to place at the root
+    std::unordered_map<const AstNodeModule*, uint64_t> m_instCounts;  // Instantiations
 
     // METHODS
 
@@ -120,6 +121,16 @@ class ScopeVisitor final : public VNVisitor {
                 searchScopep = searchScopep->aboveScopep();
             }
             UASSERT_OBJ(varscp, nodep, "Can't locate varref scope");
+            // A class is scoped once. V3ClassContext rewrites references from a class to a
+            // module with several instances, so any reference left would read one instance
+            const AstNodeModule* const varModp = varscp->scopep()->modp();
+            if (VN_IS(scopep->modp(), Class) && (VN_IS(varModp, Module) || VN_IS(varModp, Iface))
+                && m_instCounts[varModp] > 1) {
+                nodep->v3warn(E_UNSUPPORTED, "Unsupported: reference to "
+                                                 << nodep->prettyNameQ()
+                                                 << " of a module with several"
+                                                    " instances from a class");
+            }
             nodep->varScopep(varscp);
         }
     }
@@ -135,6 +146,7 @@ class ScopeVisitor final : public VNVisitor {
         m_aboveCellp = nullptr;
         m_aboveScopep = nullptr;
         countInstantiations(modp);
+        nodep->foreach([&](const AstNodeModule* mp) { m_instCounts[mp] = mp->user3(); });
         iterate(modp);
         // Defer attachment until all instances are visited so cell collection and child
         // iteration do not rescan a growing list of completed scopes.
@@ -214,13 +226,17 @@ class ScopeVisitor final : public VNVisitor {
         // ***Note m_scopep is passed back to the caller of the routine (above)
     }
     void visit(AstClass* nodep) override {
+        // Scope once, even if under a module with several instances
+        if (m_classOrPackageScopes.count(nodep)) return;
         // Create required blocks and add to module
         VL_RESTORER(m_scopep);
         VL_RESTORER(m_aboveCellp);
         VL_RESTORER(m_aboveScopep);
         VL_RESTORER(m_modp);
+        VL_RESTORER(m_last);
         m_aboveScopep = m_scopep;
         m_modp = nodep;
+        m_last = true;
 
         string scopename;
         if (!m_aboveScopep) {

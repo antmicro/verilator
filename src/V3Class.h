@@ -28,8 +28,11 @@ class AstNode;
 
 class V3Class final {
 public:
+    // Warn if defp, a local or protected member of defClassp, is referenced by nodep from
+    // refClassp. 'name' overrides nodep's name in the message
     static void checkMemberAccess(AstNode* nodep, AstNode* defp, const AstClass* defClassp,
-                                  const AstClass* refClassp) VL_MT_DISABLED;
+                                  const AstClass* refClassp,
+                                  const string& name = "") VL_MT_DISABLED;
     static void classAll(AstNetlist* nodep) VL_MT_DISABLED;
 };
 

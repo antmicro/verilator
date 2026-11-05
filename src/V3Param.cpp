@@ -339,6 +339,9 @@ class ParamProcessor final {
     // Generated modules by this visitor is not included
     VStringSet m_allModuleNames;
 
+    std::map<const std::string, AstClass*>
+        m_allPrecompiledClasses;  // Map of all precompiled classes
+
     CloneMap m_originalParams;  // Map between parameters of copied parameteized classes and their
                                 // original nodes
 
@@ -1247,15 +1250,23 @@ class ParamProcessor final {
         auto it = m_modNameMap.find(modFlavorKey(srcModp, newname));
         if (it != m_modNameMap.end()) {
             UINFO(4, "     De-parameterize to prev: " << it->second.m_modp);
-        } else {
-            if (!deepCloneModule(srcModp, ifErrorp, paramsp, newname, ifaceRefRefs)) {
-                return nullptr;
-            }
-            it = m_modNameMap.find(modFlavorKey(srcModp, newname));
-            UASSERT(it != m_modNameMap.end(), "should find just-made module");
+            return &(it->second);
         }
-        const ModInfo* const modInfop = &(it->second);
-        return modInfop;
+
+        if (v3Global.opt.linksWithPrecompiled()) {
+            if (const auto it = m_allPrecompiledClasses.find(newname);
+                it != m_allPrecompiledClasses.end()) {
+                const auto modIt
+                    = m_modNameMap.emplace(modFlavorKey(srcModp, newname), ModInfo{it->second})
+                          .first;
+                return &(modIt->second);
+            }
+        }
+
+        if (!deepCloneModule(srcModp, ifErrorp, paramsp, newname, ifaceRefRefs)) return nullptr;
+        it = m_modNameMap.find(modFlavorKey(srcModp, newname));
+        UASSERT(it != m_modNameMap.end(), "should find just-made module");
+        return &(it->second);
     }
 
     void convertToStringp(AstNode* nodep) {
@@ -2787,6 +2798,12 @@ public:
         : m_hierBlocks{v3Global.opt.hierBlocks(), nodep} {
         for (AstNodeModule* const modp : nodep->modulespList()) {
             m_allModuleNames.insert(modp->name());
+        }
+        if (v3Global.opt.linksWithPrecompiled()) {
+            nodep->foreach([&](AstClass* classp) {
+                if (classp->isPrecompiled())
+                    m_allPrecompiledClasses.emplace(classp->name(), classp);
+            });
         }
     }
     ~ParamProcessor() = default;

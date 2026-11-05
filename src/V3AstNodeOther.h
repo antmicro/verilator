@@ -153,10 +153,13 @@ class AstNodeFTask VL_NOT_FINAL : public AstNode {
     bool m_virtual : 1;  // Virtual method in class
     bool m_needsVlProcess : 1;  // Needs access to VlProcess of the caller
     bool m_isCovergroupSample : 1;  // Covergroup sample() method
+    bool m_suspendable : 1;  // Precompiled library task, or its override, is a coroutine
     bool m_isProcessKill : 1;  // std::process::kill() method
     VBaseOverride m_baseOverride;  // BaseOverride (inital/final/extends)
     VLifetime m_lifetime;  // Default lifetime of local vars
     VIsCached m_purity;  // Pure state
+    int m_precompiledLibIdx = -1;  // The precompiled library this node belongs to
+    int m_overridesPrecompiledLibIdx = -1;  // The precompiled library of the node this overrides
 
 protected:
     AstNodeFTask(VNType t, FileLine* fl, const string& name)
@@ -188,6 +191,7 @@ protected:
         , m_virtual{false}
         , m_needsVlProcess{false}
         , m_isCovergroupSample{false}
+        , m_suspendable{false}
         , m_isProcessKill{false} {
         cname(name);  // Might be overridden by dpi import/export
     }
@@ -268,12 +272,20 @@ public:
     void setNeedsVlProcess() { m_needsVlProcess = true; }
     bool isCovergroupSample() const { return m_isCovergroupSample; }
     void isCovergroupSample(bool flag) { m_isCovergroupSample = flag; }
+    bool isSuspendable() const { return m_suspendable; }
+    void isSuspendable(bool flag) { m_suspendable = flag; }
     bool isProcessKill() const { return m_isProcessKill; }
     void isProcessKill(bool flag) { m_isProcessKill = flag; }
     void baseOverride(const VBaseOverride& flag) { m_baseOverride = flag; }
     VBaseOverride baseOverride() const { return m_baseOverride; }
     void lifetime(const VLifetime& flag) { m_lifetime = flag; }
     VLifetime lifetime() const { return m_lifetime; }
+    int precompiledLibIdx() const { return m_precompiledLibIdx; }
+    void precompiledLibIdx(int idx) { m_precompiledLibIdx = idx; }
+    bool isPrecompiled() const { return m_precompiledLibIdx != -1; }
+    int overridesPrecompiledLibIdx() const { return m_overridesPrecompiledLibIdx; }
+    void overridesPrecompiledLibIdx(int idx) { m_overridesPrecompiledLibIdx = idx; }
+    bool isOverridingPrecompiled() const { return m_overridesPrecompiledLibIdx != -1; }
     bool isPure() override;
     const char* broken() const override;
     void propagateAttrFrom(const AstNodeFTask* fromp) {
@@ -370,6 +382,7 @@ class AstNodeModule VL_NOT_FINAL : public AstNode {
                                        // width/type errors on the unresolved template.
     bool m_threadsGroup : 1;  // Partitioned as a group with --threads, marked by THREADS_GROUP
     bool m_verilatorLib : 1;  // Module is a stub for a Verilator produced --lib-create
+    int m_precompiledLibIdx = -1;  // The precompiled library this node belongs to
 protected:
     AstNodeModule(VNType t, FileLine* fl, const string& name, const string& libname)
         : AstNode{t, fl}
@@ -454,6 +467,9 @@ public:
     void timeunit(const VTimescale& flag) { m_timeunit = flag; }
     VOptionBool unconnectedDrive() const { return m_unconnectedDrive; }
     void unconnectedDrive(const VOptionBool flag) { m_unconnectedDrive = flag; }
+    int precompiledLibIdx() const { return m_precompiledLibIdx; }
+    void precompiledLibIdx(int idx) { m_precompiledLibIdx = idx; }
+    bool isPrecompiled() const { return m_precompiledLibIdx != -1; }
 };
 class AstNodeProcedure VL_NOT_FINAL : public AstNode {
     // IEEE procedure: initial, final, always
@@ -627,6 +643,8 @@ class AstCFunc final : public AstNode {
     bool m_isProcessKill : 1;  // std::process::kill() method
     bool m_voidSelf : 1;  // Loose method taking its 'self' pointer as 'void* vlVoidSelf'
     int m_cost;  // Function call cost
+    int m_precompiledLibIdx = -1;  // The precompiled library this node belongs to
+    int m_overridesPrecompiledLibIdx = -1;  // The precompiled library of the node this overrides
 public:
     AstCFunc(FileLine* fl, const string& name, AstScope* scopep, const string& rtnType = "")
         : ASTGEN_SUPER_CFunc(fl) {
@@ -742,6 +760,12 @@ public:
     bool voidSelf() const { return m_voidSelf; }
     void voidSelf(bool flag) { m_voidSelf = flag; }
     void cost(int cost) { m_cost = cost; }
+    int precompiledLibIdx() const { return m_precompiledLibIdx; }
+    void precompiledLibIdx(int idx) { m_precompiledLibIdx = idx; }
+    bool isPrecompiled() const { return m_precompiledLibIdx != -1; }
+    int overridesPrecompiledLibIdx() const { return m_overridesPrecompiledLibIdx; }
+    void overridesPrecompiledLibIdx(int idx) { m_overridesPrecompiledLibIdx = idx; }
+    bool isOverridingPrecompiled() const { return m_overridesPrecompiledLibIdx != -1; }
     bool isProcessKill() const { return m_isProcessKill; }
     void isProcessKill(bool flag) { m_isProcessKill = flag; }
     // Special methods
@@ -755,17 +779,21 @@ class AstCUse final : public AstNode {
     // Parents:  NODEMODULE
     const string m_name;
     const VUseType m_useType;  // What sort of use this is
+    const int m_precompiledLibIdx = -1;  // The precompiled library this node belongs to
 
 public:
-    AstCUse(FileLine* fl, VUseType useType, const string& name)
+    AstCUse(FileLine* fl, VUseType useType, const string& name, int precompiledLibIdx)
         : ASTGEN_SUPER_CUse(fl)
         , m_name{name}
-        , m_useType{useType} {}
+        , m_useType{useType}
+        , m_precompiledLibIdx{precompiledLibIdx} {}
     ASTGEN_MEMBERS_AstCUse;
     void dump(std::ostream& str = std::cout) const override;
     void dumpJson(std::ostream& str = std::cout) const override;
     string name() const override VL_MT_STABLE { return m_name; }
     VUseType useType() const { return m_useType; }
+    int precompiledLibIdx() const { return m_precompiledLibIdx; }
+    bool isPrecompiled() const { return m_precompiledLibIdx != -1; };
 };
 class AstCell final : public AstNode {
     // A instantiation cell or interface call (don't know which until link)
@@ -1066,6 +1094,7 @@ class AstConstraint final : public AstNode {
     bool m_isExternProto = false;  // Prototype declaration (implicit or explicit)
     bool m_isKwdPure = false;  // Pure constraint
     bool m_isStatic = false;  // Static constraint
+    int m_precompiledLibIdx = -1;  // The precompiled library this node belongs to
 public:
     AstConstraint(FileLine* fl, const string& name)
         : ASTGEN_SUPER_Constraint(fl)
@@ -1091,6 +1120,9 @@ public:
     bool isKwdPure() const { return m_isKwdPure; }
     void isStatic(bool flag) { m_isStatic = flag; }
     bool isStatic() const { return m_isStatic; }
+    int precompiledLibIdx() const { return m_precompiledLibIdx; }
+    void precompiledLibIdx(int idx) { m_precompiledLibIdx = idx; }
+    bool isPrecompiled() const { return m_precompiledLibIdx != -1; }
 };
 class AstCoverBin final : public AstNode {
     // Captures data for a coverpoint 'bins' declaration
@@ -2507,6 +2539,7 @@ class AstVar final : public AstNode {
     bool m_isStdRandomizeArg : 1;  // Argument variable created for std::randomize (__Varg*)
     bool m_processQueue : 1;  // Process queue variable
     bool m_mtaskCacheLineAlign : 1;  // Start MTask affinity group on a cache line
+    int m_precompiledLibIdx = -1;  // The precompiled library this node belongs to
     void init() {
         m_libInoutEnable = false;
         m_ansi = false;
@@ -2844,6 +2877,7 @@ public:
     bool isGenVar() const { return varType() == VVarType::GENVAR; }
     // Return whether this variable is emitted as a member of its module's C++ class
     bool isModelState() const {
+        if (isPrecompiled()) return false;
         return isIO() || isSignal() || isClassMember() || isTemp() || isGenVar();
     }
     // Variable needs no C++ constructor/destructor function run when default initialized/deleted
@@ -2894,6 +2928,9 @@ public:
     VLifetime lifetime() const { return m_lifetime; }
     void pinNum(int id) { m_pinNum = id; }
     int pinNum() const { return m_pinNum; }
+    int precompiledLibIdx() const { return m_precompiledLibIdx; }
+    void precompiledLibIdx(int idx) { m_precompiledLibIdx = idx; }
+    bool isPrecompiled() const { return m_precompiledLibIdx != -1; }
     void propagateAttrFrom(const AstVar* fromp) {
         // This is getting connected to fromp; keep attributes
         // Note the method below too

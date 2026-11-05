@@ -1,6 +1,6 @@
-// DESCRIPTION: Verilator: svSignature/svTypedefName/svContainerOf coverage for --lib
+// DESCRIPTION: Verilator: Verilog Test module
 //
-// This file ONLY is placed under the Creative Commons Public Domain
+// This file ONLY is placed under the Creative Commons Public Domain.
 // SPDX-FileCopyrightText: 2026 Antmicro
 // SPDX-License-Identifier: CC0-1.0
 

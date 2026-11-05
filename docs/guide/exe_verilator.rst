@@ -1448,6 +1448,22 @@ Summary:
 
    Ignored for compatibility with other simulators.
 
+.. option:: --link <filename>
+
+   Link against a precompiled library. The filename is the
+   :file:`<prefix>.sv` header that :vlopt:`--precompiled-create` writes
+   into its :vlopt:`--Mdir` directory, which declares the library's
+   packages, classes and types without their bodies. The library's
+   :file:`lib<prefix>.a` archive and C++ headers are expected in the same
+   directory as this file.
+
+   May be specified multiple times to link against several libraries, e.g.
+   "--link a.sv --link b.sv".
+
+   Cannot be used with :vlopt:`--lib-create`, and is not currently supported
+   with :vlopt:`--savable`. With :vlopt:`--trace`, variables owned by a linked
+   library are not traced.
+
 .. option:: --lint-only
 
    Check the files for lint violations only, do not create any other
@@ -1780,8 +1796,8 @@ Summary:
    run as a DPI-interfaced Verilog module.
 
    Cannot be used with :vlopt:`--lib-create`, and is not currently supported
-   with :vlopt:`--prof-exec`, :vlopt:`--savable`, :vlopt:`--sc`, or
-   :vlopt:`--threads` greater than 1.
+   with :vlopt:`--link`, :vlopt:`--prof-exec`, :vlopt:`--savable`,
+   :vlopt:`--sc`, or :vlopt:`--threads` greater than 1.
 
 .. option:: --prefix <topname>
 

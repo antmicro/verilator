@@ -140,11 +140,10 @@ public:
         if (!mrefp) return false;
         const AstNodeExpr* const fromp = mrefp->fromp();
         if (!fromp || !fromp->dtypep()) return false;
-        if (VN_IS(fromp->dtypep()->skipRefp(), ModuleRefDType)) return true;
         const AstIfaceRefDType* const ifrefp = VN_CAST(fromp->dtypep()->skipRefp(), IfaceRefDType);
         return ifrefp && ifrefp->isVirtual();
     }
-    // True if functions in the scope may be called through a virtual interface
+    // Whether a function in the scope may be called through a virtual interface reference
     static bool isIfaceFTaskScope(const AstScope* scopep) {
         return scopep && (VN_IS(scopep->modp(), Iface) || scopep->modp()->hasVirtualRef());
     }
@@ -369,17 +368,6 @@ private:
             m_ctorp->prependStmtsp(
                 new AstCStmt{m_ctorp->fileline(), stmt, VCStmtType::CTOR_VAR_RESET_CALL});
         }
-        AstScope* const scopep = getScope(m_ctorp);
-        nodep->foreach([&](AstVar* varp) {
-            if (AstVar* const argp = varp->classCaptureArgp()) {
-                AstAssign* const assignp = new AstAssign{
-                    varp->fileline(),
-                    new AstVarRef{varp->fileline(), findVarScope(scopep, varp), VAccess::WRITE},
-                    new AstVarRef{argp->fileline(), findVarScope(scopep, argp), VAccess::READ}};
-                m_ctorp->prependStmtsp(assignp);
-                varp->classCaptureArgp(nullptr);
-            }
-        });
     }
     void visit(AstStmtExpr* nodep) override {
         if (VN_IS(nodep->exprp(), New)) m_superNewp = nodep;

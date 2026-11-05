@@ -75,7 +75,6 @@
 #include "V3Assert.h"
 #include "V3Ast.h"
 #include "V3Begin.h"
-#include "V3ClassContext.h"
 #include "V3Const.h"
 #include "V3ConstPool.h"
 #include "V3Error.h"
@@ -5112,15 +5111,6 @@ class WidthVisitor final : public VNVisitor {
                 if (AstVar* const varp = VN_CAST(foundp, Var)) {
                     if (!varp->didWidth()) userIterate(varp, nullptr);
                     if (varp->lifetime().isStatic()) {
-                        if (!varp->isParam() && V3ClassContext::instanceOwnerp(classp)) {
-                            // Keep the receiver until runtime owner binding selects static
-                            // storage.
-                            nodep->varp(varp);
-                            V3LinkLValue::linkLValueSet(nodep->fromp(), VAccess::READ);
-                            nodep->dtypeFrom(varp);
-                            nodep->didWidth(true);
-                            return true;
-                        }
                         // Static members are moved outside the class, so they shouldn't be
                         // accessed by member select on a class object
                         AstVarRef* const varRefp
@@ -5311,12 +5301,14 @@ class WidthVisitor final : public VNVisitor {
     AstNode* memberRefIface(AstMemberRef* nodep, AstIfaceRefDType* adtypep) {
         // Returns node if ok
         // No need to width-resolve the interface, as it was done when we did the child
-        // ifaceViaCellp() handles dtypes with cellp-only (no ifacep), as produced
+        // modViaCellp() handles dtypes with cellp-only (no modp), as produced
         // by sub-interface selection, enabling chained access (e.g. vif.tx.Tx).
-        AstNodeModule* const ifacep = adtypep->ifaceViaCellp();
-        UASSERT_OBJ(ifacep, nodep, "Unlinked");
+        AstNodeModule* const modp = adtypep->modViaCellp();
+        UASSERT_OBJ(modp, nodep, "Unlinked");
+        // Linked by V3ClassContext, e.g. generate block member
+        if (nodep->varp()) return nodep->varp();
         VSpellCheck speller;
-        for (AstNode* const itemp : ifacep->stmtspList()) {
+        for (AstNode* const itemp : modp->stmtspList()) {
             if (itemp->name() == nodep->name()) {
                 if (!modportAllowsItem(nodep, adtypep, itemp)) {
                     return nullptr;  // Caller handles error
@@ -5329,8 +5321,8 @@ class WidthVisitor final : public VNVisitor {
         }
         const string suggest = speller.bestCandidateMsg(nodep->prettyName());
         nodep->v3error(
-            "Member " << nodep->prettyNameQ() << " not found in interface "
-                      << ifacep->prettyNameQ() << "\n"
+            "Member " << nodep->prettyNameQ() << " not found in interface " << modp->prettyNameQ()
+                      << "\n"
                       << (suggest.empty() ? "" : nodep->fileline()->warnMore() + suggest));
         return nullptr;  // Caller handles error
     }
@@ -6073,28 +6065,31 @@ class WidthVisitor final : public VNVisitor {
         }
     }
     // Set sensIfacep on vars, including under generate blocks
-    static void setSensIfaceRecurse(AstNode* itemsp, AstNodeModule* ifacep) {
+    static void setSensIfaceRecurse(AstNode* itemsp, AstNodeModule* modp) {
         for (AstNode* itemp = itemsp; itemp; itemp = itemp->nextp()) {
             if (AstVar* const varp = VN_CAST(itemp, Var)) {
-                varp->sensIfacep(ifacep);
+                varp->sensIfacep(modp);
             } else if (AstGenBlock* const genp = VN_CAST(itemp, GenBlock)) {
-                setSensIfaceRecurse(genp->itemsp(), ifacep);
+                setSensIfaceRecurse(genp->itemsp(), modp);
             }
         }
     }
     void methodCallIfaceRef(AstMethodCall* nodep, AstIfaceRefDType* adtypep) {
-        // ifaceViaCellp() resolves the interface via cellp when ifacep is null,
+        // modViaCellp() resolves the interface via cellp when modp is null,
         // as for a sub-interface selected through a virtual interface handle.
-        AstNodeModule* const ifacep = adtypep->ifaceViaCellp();
+        AstNodeModule* const modp = adtypep->modViaCellp();
         UINFO(5, __FUNCTION__ << ":" << nodep);
-        if (AstNodeFTask* const ftaskp
-            = VN_CAST(m_memberMap.findMember(ifacep, nodep->name()), NodeFTask)) {
+        // Linked by V3ClassContext, e.g. generate block function
+        AstNodeFTask* const ftaskp
+            = nodep->taskp() ? nodep->taskp()
+                             : VN_CAST(m_memberMap.findMember(modp, nodep->name()), NodeFTask);
+        if (ftaskp) {
             UINFO(5, __FUNCTION__ << "AstNodeFTask" << nodep);
             if (!modportAllowsItem(nodep, adtypep, ftaskp)) {
                 nodep->dtypeSetVoid();
                 return;
             }
-            if (adtypep->isVirtual()) setSensIfaceRecurse(ifacep->stmtsp(), ifacep);
+            if (adtypep->isVirtual()) setSensIfaceRecurse(modp->stmtsp(), modp);
             userIterate(ftaskp, nullptr);
             if (ftaskp->isStatic()) {
                 AstArg* const argsp = nodep->argsp();
@@ -6105,13 +6100,13 @@ class WidthVisitor final : public VNVisitor {
                 } else {
                     newp = new AstFuncRef{nodep->fileline(), VN_AS(ftaskp, Func), argsp};
                 }
-                newp->classOrPackagep(ifacep);
+                newp->classOrPackagep(modp);
                 nodep->replaceWith(newp);
                 VL_DO_DANGLING(nodep->deleteTree(), nodep);
             } else {
                 nodep->taskp(ftaskp);
                 nodep->dtypeFrom(ftaskp);
-                nodep->classOrPackagep(ifacep);
+                nodep->classOrPackagep(modp);
                 if (VN_IS(ftaskp, Task)) nodep->dtypeSetVoid();
                 processFTaskRefArgs(nodep);
             }
@@ -6233,7 +6228,7 @@ class WidthVisitor final : public VNVisitor {
             if (AstNodeFTask* const ftaskp
                 = VN_CAST(m_memberMap.findMember(classp, nodep->name()), NodeFTask)) {
                 userIterate(ftaskp, nullptr);
-                if (ftaskp->isStatic() && !V3ClassContext::instanceOwnerp(classp)) {
+                if (ftaskp->isStatic()) {
                     AstArg* const argsp = nodep->argsp();
                     if (argsp) argsp->unlinkFrBackWithNext();
                     AstNodeFTaskRef* newp = nullptr;

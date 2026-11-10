@@ -2916,16 +2916,23 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (!nodep->bodyp()) {
             nodep->unlinkFrBack();
         } else if (m_wantSingle) {
-            AstBegin* const registrationsp = SmtUtil::newItemsHolderp(fl, nullptr);
-            if (m_objectElementBodyp) m_objectElementBodyp = registrationsp;
+            VL_RESTORER(m_foreachBodyp);
+            VL_RESTORER_CLEAR(m_loopWrittenVars);
+            VL_RESTORER_COPY(m_foreachIdxVars);
+            for (AstNode* const elemp : nodep->headerp()->elementspList()) {
+                if (const AstVar* const varp = VN_CAST(elemp, Var)) m_foreachIdxVars.insert(varp);
+            }
+            // Holds the registrations that reference the indices
+            AstBegin* const holderp = SmtUtil::newItemsHolderp(fl, nullptr);
+            m_foreachBodyp = holderp;
+            if (m_objectElementBodyp) m_objectElementBodyp = holderp;
             if (AstNodeExpr* const itemp = editSingle(fl, nodep->bodyp())) {
                 AstVar* const textVarp = newTextVarp(nodep);
-                AstNodeStmt* bodyp
-                    = prependDistPreamble(nodep, newTermAppendp(fl, textVarp, itemp));
-                if (registrationsp->declsp()) {
-                    bodyp = AstNode::addNext(
-                        VN_AS(registrationsp->declsp()->unlinkFrBackWithNext(), NodeStmt), bodyp);
+                AstNodeStmt* bodyp = newTermAppendp(fl, textVarp, itemp);
+                if (AstNode* const regsp = holderp->declsp()) {
+                    bodyp = VN_AS(regsp->unlinkFrBackWithNext()->addNext(bodyp), NodeStmt);
                 }
+                bodyp = prependDistPreamble(nodep, bodyp);
                 nodep->replaceWith(newTextBuildp(
                     fl, textVarp, "", new AstForeach{fl, nodep->headerp()->unlinkFrBack(), bodyp},
                     newTextApplyp(fl, textVarp, "bvand", "#b1"), setupp));
@@ -2933,7 +2940,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             } else {
                 nodep->unlinkFrBack();  // The body folded to nothing, e.g. only empty sets.
             }
-            VL_DO_DANGLING(registrationsp->deleteTree(), registrationsp);
+            VL_DO_DANGLING(holderp->deleteTree(), holderp);
         } else {
             VL_RESTORER(m_foreachBodyp);
             VL_RESTORER_CLEAR(m_loopWrittenVars);

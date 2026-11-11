@@ -16,7 +16,15 @@ class Cls;
     else return m + 1;
   endfunction
 
+  function bit [7:0] flip_lsb(bit [7:0] m);
+    bit [7:0] tmp;
+    tmp = m;
+    tmp[0] = ~m[0];
+    return tmp;
+  endfunction
+
   constraint c {x <= complex_func(y);}
+  constraint partial_write {x == flip_lsb(y);}
 endclass
 
 module t;

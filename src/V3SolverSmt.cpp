@@ -752,52 +752,87 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
     }
 
-    // A branch can be represented as an SMT expression when every path returns a
-    // pure expression of the function inputs. LinkJump lowers each return into an
-    // assignment to the return variable followed by a jump to the end of the function.
-    static AstNodeExpr* branchReturnExpr(AstNode* stmtp, AstVar* retp, AstJumpBlock* exitp) {
-        const auto pureInputExpr = [](AstNodeExpr* exprp) {
-            return !exprp->exists([](AstNode* nodep) {
+    // Clone exprp with references to function locals replaced by their values
+    static AstNodeExpr* cloneSubstLocals(AstNodeExpr* exprp,
+                                         const std::map<const AstVar*, AstNodeExpr*>& values) {
+        AstNodeExpr* newp = exprp->cloneTreePure(false);
+        if (const AstVarRef* const refp = VN_CAST(newp, VarRef)) {
+            const auto it = values.find(refp->varp());
+            if (it == values.end()) return newp;
+            VL_DO_DANGLING(newp->deleteTree(), newp);
+            return it->second->cloneTreePure(false);
+        }
+        newp->foreach([&](AstVarRef* refp) {
+            const auto it = values.find(refp->varp());
+            if (it == values.end()) return;
+            refp->replaceWith(it->second->cloneTreePure(false));
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+        });
+        return newp;
+    }
+
+    // LinkJump expresses return as an assignment followed by a jump to the function exit.
+    // Work back from that exit, substituting assignments to automatic locals. Each arm of
+    // an if starts with the same continuation, so both early returns and fallthrough work.
+    static bool branchReturnExpr(AstNode* stmtp, AstVar* retp, AstJumpBlock* exitp,
+                                 AstNodeExpr*& resultp) {
+        const auto pure = [retp](AstNodeExpr* exprp) {
+            return !exprp->exists([retp](AstNode* nodep) {
                 if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
-                    return !refp->varp()->isInput() || !refp->varp()->isFuncLocal();
+                    return refp->varp() != retp && !refp->varp()->isFuncLocal();
                 }
                 return !nodep->isPure() || VN_IS(nodep, NodeFTaskRef);
             });
         };
-        if (AstBegin* const beginp = VN_CAST(stmtp, Begin)) {
-            if (beginp->declsp() || beginp->nextp()) return nullptr;
-            return branchReturnExpr(beginp->stmtsp(), retp, exitp);
-        }
-        if (AstIf* const ifp = VN_CAST(stmtp, If)) {
-            // An if without an else can fall through to a subsequent return.
-            if ((ifp->elsesp() && ifp->nextp()) || !pureInputExpr(ifp->condp())) return nullptr;
-            AstNodeExpr* const thenp = branchReturnExpr(ifp->thensp(), retp, exitp);
-            if (!thenp) return nullptr;
-            AstNodeExpr* const elsep
-                = branchReturnExpr(ifp->elsesp() ? ifp->elsesp() : ifp->nextp(), retp, exitp);
-            if (!elsep) {
-                VL_DO_DANGLING(thenp->deleteTree(), thenp);
-                return nullptr;
+        std::vector<AstNode*> stmts;
+        for (; stmtp; stmtp = stmtp->nextp()) stmts.push_back(stmtp);
+        for (auto it = stmts.rbegin(); it != stmts.rend(); ++it) {
+            AstNode* const nodep = *it;
+            if (const AstJumpGo* const jumpp = VN_CAST(nodep, JumpGo)) {
+                if (jumpp->blockp() != exitp) return false;
+                if (resultp) VL_DO_DANGLING(resultp->deleteTree(), resultp);
+                resultp = new AstVarRef{nodep->fileline(), retp, VAccess::READ};
+            } else if (AstAssign* const assignp = VN_CAST(nodep, Assign)) {
+                const AstVarRef* const refp = VN_CAST(assignp->lhsp(), VarRef);
+                if (!refp || (refp->varp() != retp && !refp->varp()->isFuncLocal())) return false;
+                if (VN_IS(assignp->rhsp(), CReset))
+                    continue;  // Unassigned reads are rejected below
+                if (!pure(assignp->rhsp())) return false;
+                if (resultp) {
+                    AstNodeExpr* const nextp
+                        = cloneSubstLocals(resultp, {{refp->varp(), assignp->rhsp()}});
+                    VL_DO_DANGLING(resultp->deleteTree(), resultp);
+                    resultp = nextp;
+                }
+            } else if (AstIf* const ifp = VN_CAST(nodep, If)) {
+                if (!pure(ifp->condp())) return false;
+                AstNodeExpr* thenp = resultp ? resultp->cloneTreePure(false) : nullptr;
+                if (!branchReturnExpr(ifp->thensp(), retp, exitp, thenp)
+                    || !branchReturnExpr(ifp->elsesp(), retp, exitp, resultp) || !thenp
+                    || !resultp) {
+                    if (thenp) VL_DO_DANGLING(thenp->deleteTree(), thenp);
+                    return false;
+                }
+                resultp = new AstCond{ifp->fileline(), ifp->condp()->cloneTreePure(false), thenp,
+                                      resultp};
+                resultp->dtypeFrom(retp);
+            } else if (AstBegin* const beginp = VN_CAST(nodep, Begin)) {
+                if (beginp->declsp() || !branchReturnExpr(beginp->stmtsp(), retp, exitp, resultp))
+                    return false;
+            } else if (AstInitialAutomaticStmt* const initp
+                       = VN_CAST(nodep, InitialAutomaticStmt)) {
+                if (!branchReturnExpr(initp->stmtsp(), retp, exitp, resultp)) return false;
+            } else {
+                return false;
             }
-            AstCond* const condp
-                = new AstCond{ifp->fileline(), ifp->condp()->cloneTreePure(false), thenp, elsep};
-            condp->dtypeFrom(retp);
-            return condp;
+            // Inlining both continuations can grow exponentially for successive branches.
+            if (resultp && resultp->isLargerThan(v3Global.opt.unrollStmts())) return false;
         }
-        AstAssign* const assignp = VN_CAST(stmtp, Assign);
-        if (!assignp) return nullptr;
-        const AstVarRef* const lhsp = VN_CAST(assignp->lhsp(), VarRef);
-        const AstJumpGo* const jumpp = VN_CAST(assignp->nextp(), JumpGo);
-        if (!lhsp || lhsp->varp() != retp || !jumpp || jumpp->blockp() != exitp || jumpp->nextp()
-            || !pureInputExpr(assignp->rhsp())) {
-            return nullptr;
-        }
-        return assignp->rhsp()->cloneTreePure(false);
+        return true;
     }
 
-    // Return a new expression for the value of a simple function, or nullptr if too complex.
-    // Uses foreach to walk all assigns regardless of body organization (JumpBlock nesting etc.).
-    // Takes the last assignment to the return variable -- the first is the initializer.
+    // Return a new expression for the return value of a simple function in terms of its
+    // ports, or nullptr if too complex.
     AstNodeExpr* extractReturnExpr(AstFunc* funcp) {
         AstVar* const retVarp = funcp->fvarp();
         if (!retVarp) return nullptr;
@@ -805,32 +840,59 @@ class ConstraintExprVisitor final : public VNVisitor {
             // The solver cannot replace a dynamically dispatched call with one fixed body.
             if (m_hiddenFunctions.count(funcp)) return nullptr;
             for (AstNode* const declp : funcp->declspList()) {
-                const AstVar* const portp = VN_CAST(declp, Var);
-                if (!portp || (portp != retVarp && !portp->isInput())) return nullptr;
+                const AstVar* const varp = VN_CAST(declp, Var);
+                if (!varp
+                    || (varp != retVarp && !varp->isInput()
+                        && (!varp->isFuncLocal() || varp->isIO() || varp->lifetime().isStatic())))
+                    return nullptr;
             }
             AstJumpBlock* const blockp = VN_CAST(funcp->stmtsp(), JumpBlock);
             if (!blockp || blockp->nextp()) return nullptr;
-            AstNode* bodyp = blockp->stmtsp();
-            if (const AstAssign* const initp = VN_CAST(bodyp, Assign)) {
-                const AstVarRef* const refp = VN_CAST(initp->lhsp(), VarRef);
-                if (refp && refp->varp() == retVarp && VN_IS(initp->rhsp(), CReset)) {
-                    bodyp = bodyp->nextp();
-                }
+            AstNodeExpr* resultp = nullptr;
+            if (!branchReturnExpr(blockp->stmtsp(), retVarp, blockp, resultp)
+                || (resultp && resultp->exists([](const AstVarRef* refp) {
+                       return !refp->varp()->isInput();
+                   }))) {
+                if (resultp) VL_DO_CLEAR(resultp->deleteTree(), resultp = nullptr);
             }
-            return branchReturnExpr(bodyp, retVarp, blockp);
+            return resultp;
         }
         // In straight-line code the last assignment supplies the result after initialization.
+        const auto isLocal
+            = [](const AstVar* varp) { return varp->isFuncLocal() && !varp->isIO(); };
+        std::map<const AstVar*, AstNodeExpr*> localValues;  // Values of assigned locals
         AstNodeExpr* retExprp = nullptr;
         int assignCount = 0;
+        bool simple = true;
         funcp->foreach([&](AstAssign* assignp) {
             AstVarRef* const lhsp = VN_CAST(assignp->lhsp(), VarRef);
-            if (!lhsp || lhsp->varp() != retVarp) return;
-            retExprp = assignp->rhsp();
-            ++assignCount;
+            if (!lhsp) {
+                // Substitution tracks whole variables. A partial write invalidates that value.
+                simple = false;
+                return;
+            }
+            const AstVar* const varp = lhsp->varp();
+            if (varp == retVarp) {
+                ++assignCount;
+            } else if (!isLocal(varp) || VN_IS(assignp->rhsp(), CReset)) {
+                return;
+            }
+            AstNodeExpr* const valuep = cloneSubstLocals(assignp->rhsp(), localValues);
+            AstNodeExpr*& slotr = varp == retVarp ? retExprp : localValues[varp];
+            if (slotr) VL_DO_DANGLING(slotr->deleteTree(), slotr);
+            slotr = valuep;
         });
         // Simple function: initializer + return (2) or just return (1)
-        if (assignCount > 2 || !retExprp) return nullptr;
-        return retExprp->cloneTreePure(false);
+        simple = simple && retExprp && assignCount <= 2;
+        // Locals are evaluated as straight-line code, and must be assigned before read
+        if (simple && !localValues.empty()) {
+            simple = !funcp->exists([](const AstLoop*) {
+                return true;
+            }) && !retExprp->exists([&](const AstVarRef* refp) { return isLocal(refp->varp()); });
+        }
+        for (const auto& it : localValues) it.second->deleteTree();
+        if (!simple && retExprp) VL_DO_CLEAR(retExprp->deleteTree(), retExprp = nullptr);
+        return retExprp;
     }
 
     // Bottom-up user1 propagation on inlined expression tree

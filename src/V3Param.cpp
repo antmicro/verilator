@@ -343,6 +343,7 @@ class ParamProcessor final {
     VStringSet m_allModuleNames;
 
     std::unordered_map<const AstNode*, size_t> m_paramOrder;  // Declaration order per module
+    CloneMap m_savedParams;  // Original formals to the unelaborated class or interface copy
     CloneMap m_originalParams;  // Map between parameters of copied parameteized classes and their
                                 // original nodes
 
@@ -1573,6 +1574,37 @@ class ParamProcessor final {
         any_overridesr = true;
     }
 
+    const AstNode* originalFormalp(const AstNode* formalp) const {
+        const auto it = m_originalParams.find(formalp);
+        return it == m_originalParams.end() ? formalp : it->second;
+    }
+
+    // Substitute formal types on a clone before evaluating values or packed ranges.
+    // Replace children first, since an enclosing type expression can own a reference.
+    bool inlineParamTypes(AstNode* rootp, AstPin* paramsp) {
+        std::vector<std::pair<AstRefDType*, AstNodeDType*>> toReplace;
+        rootp->foreach([&](AstRefDType* refp) {
+            AstParamTypeDType* const ptdp = VN_CAST(refp->refDTypep(), ParamTypeDType);
+            if (!ptdp) return;
+            AstPin* overridePinp = nullptr;
+            for (AstPin* const pp : VNList<AstPin>{paramsp}) {
+                if (pp->modPTypep() == originalFormalp(ptdp)) {
+                    overridePinp = pp;
+                    break;
+                }
+            }
+            AstNodeDType* const substp
+                = overridePinp ? VN_CAST(overridePinp->exprp(), NodeDType) : ptdp->subDTypep();
+            if (substp) toReplace.emplace_back(refp, substp);
+        });
+        for (auto it = toReplace.rbegin(); it != toReplace.rend(); ++it) {
+            AstRefDType* const refp = it->first;
+            refp->replaceWith(it->second->cloneTree(false));
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+        }
+        return !toReplace.empty();
+    }
+
     // Return a parameter value widthed to the parameter's type and with other parameters
     // substituted, so equal values are named alike; null if not yet computable.
     AstConst* normedParamValue(AstVar* modvarp, AstNode* valuep, AstPin* paramsp,
@@ -1585,6 +1617,7 @@ class ParamProcessor final {
             VL_DO_DANGLING(oldValuep->deleteTree(), oldValuep);
         }
         cloneVarp->valuep(valuep->cloneTree(false));
+        cloneVarp->didWidth(false);  // Recheck the new actual against the formal type
         if (AstNodeDType* const origDTypep = modvarp->subDTypep()) {
             // Attach clone under cloneVarp so the root has a back pointer.
             if (cloneVarp->childDTypep()) cloneVarp->childDTypep()->unlinkFrBack()->deleteTree();
@@ -1598,7 +1631,7 @@ class ParamProcessor final {
                     AstVar* const targetp = varrefp->varp();
                     AstNode* replacep = nullptr;
                     for (AstPin* const pp : VNList<AstPin>{paramsp}) {
-                        if (pp->modVarp() == targetp) {
+                        if (pp->modVarp() == originalFormalp(targetp)) {
                             // A pattern or array override names the value too
                             if (VN_IS(pp->exprp(), Const) || VN_IS(pp->exprp(), Pattern)
                                 || VN_IS(pp->exprp(), ConsArray)) {
@@ -1621,32 +1654,7 @@ class ParamProcessor final {
                         any = true;
                     }
                 });
-                // Replace RefDType to a ParamTypeDType with pin override
-                // or the paramtype's default so constify below does not
-                // reach into the template.  Collect then replace in
-                // reverse so descendants aren't freed early.
-                std::vector<std::pair<AstRefDType*, AstNodeDType*>> toReplace;
-                cloneVarp->foreach([&](AstRefDType* refp) {
-                    AstParamTypeDType* const ptdp = VN_CAST(refp->refDTypep(), ParamTypeDType);
-                    if (!ptdp) return;
-                    AstPin* overridePinp = nullptr;
-                    for (AstPin* const pp : VNList<AstPin>{paramsp}) {
-                        if (pp->modPTypep() == ptdp) {
-                            overridePinp = pp;
-                            break;
-                        }
-                    }
-                    AstNodeDType* const substp = overridePinp
-                                                     ? VN_CAST(overridePinp->exprp(), NodeDType)
-                                                     : ptdp->subDTypep();
-                    if (substp) toReplace.emplace_back(refp, substp);
-                });
-                for (auto it = toReplace.rbegin(); it != toReplace.rend(); ++it) {
-                    AstRefDType* const refp = it->first;
-                    refp->replaceWith(it->second->cloneTree(false));
-                    VL_DO_DANGLING(refp->deleteTree(), refp);
-                    any = true;
-                }
+                if (inlineParamTypes(cloneVarp, paramsp)) any = true;
                 if (!any) break;
             }
             // Skip the widthing constify if anything left can't be evaluated here: a
@@ -1690,6 +1698,55 @@ class ParamProcessor final {
         }
         VL_DO_DANGLING(cloneVarp->deleteTree(), cloneVarp);
         return normedp;
+    }
+
+    // Compare a packed default in this instance's parameter environment. Never
+    // fold the original declaration, which other specializations still share.
+    const AstNodeDType* normalizedBasicDefault(AstBasicDType* basicp, AstPin* paramsp,
+                                               AstNodeModule* srcModp) {
+        if (!basicp->rangep()) return basicp;
+        AstBasicDType* const clonep = basicp->cloneTree(false);
+        m_deleter.pushDeletep(clonep);
+        // A type default can depend on preceding type declarations through $bits.
+        // Each replacement consumes one level of such declarations.
+        if (inlineParamTypes(clonep->rangep(), paramsp)) {
+            const size_t maxDepth = srcModp->stmtspList().size();
+            for (size_t depth = 1; depth < maxDepth; ++depth) {
+                if (!inlineParamTypes(clonep->rangep(), paramsp)) break;
+            }
+        }
+        bool unresolved = false;
+        clonep->rangep()->foreach([&](AstVarRef* refp) {
+            AstVar* const varp = refp->varp();
+            if (!varp || !varp->isParam()) {
+                unresolved = true;
+                return;
+            }
+            AstNode* valuep = varp->valuep();
+            for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
+                if (pinp->modVarp() == originalFormalp(varp) && pinp->exprp()) {
+                    valuep = pinp->exprp();
+                    break;
+                }
+            }
+            AstConst* const valp
+                = valuep ? normedParamValue(varp, valuep, paramsp, srcModp) : nullptr;
+            if (valp) {
+                refp->replaceWith(valp);
+                VL_DO_DANGLING(refp->deleteTree(), refp);
+            } else {
+                unresolved = true;
+            }
+        });
+        if (unresolved) return basicp;
+        // Expressions with unresolved type or scope references need later elaboration.
+        if (clonep->rangep()->exists([](const AstNode* np) {
+                return VN_IS(np, RefDType) || VN_IS(np, Dot) || VN_IS(np, NodeFTaskRef)
+                       || VN_IS(np, EnumItemRef) || VN_IS(np, NodeVarRef);
+            }))
+            return basicp;
+        V3Width::widthParamsEdit(clonep);
+        return clonep;
     }
 
     // Name the specialization by a value pin, or prepare a type pin, noting in
@@ -1742,13 +1799,28 @@ class ParamProcessor final {
                     convertToStringp(modvarp->valuep());
                 }
                 AstConst* const exprp = VN_CAST(pinp->exprp(), Const);
-                AstConst* const origp = VN_CAST(modvarp->valuep(), Const);
+                AstConst* origp = VN_CAST(modvarp->valuep(), Const);
                 // Width the pin to the port's type so equal values hash the same (#5479).
                 AstConst* normedNamep = nullptr;
                 if (exprp && !exprp->num().isDouble() && !exprp->num().isString()) {
                     normedNamep = normedParamValue(modvarp, exprp, paramsp, srcModp);
                 }
                 AstConst* const namingExprp = normedNamep ? normedNamep : exprp;
+                AstConst* normedDefaultp = nullptr;
+                if (normedNamep && VN_IS(srcModp, Class)) {
+                    // After elaborating the default specialization, only the saved declaration
+                    // still contains the references needed to evaluate a dependent default.
+                    const auto saved = m_savedParams.find(modvarp);
+                    AstVar* const formalp
+                        = saved == m_savedParams.end() ? modvarp : VN_AS(saved->second, Var);
+                    if (formalp->valuep() && formalp->valuep()->exists([](const AstVarRef* refp) {
+                            return refp->varp() && refp->varp()->isParam();
+                        })) {
+                        origp = nullptr;
+                        normedDefaultp
+                            = normedParamValue(formalp, formalp->valuep(), paramsp, srcModp);
+                    }
+                }
                 if (!exprp) {
                     // With DepGraph architecture, all expressions should be constants
                     // by the time V3Param runs. If not, it's an error.
@@ -1760,11 +1832,12 @@ class ParamProcessor final {
                     pinExprp->replaceWith(new AstConst{pinp->fileline(), AstConst::WidthedValue{},
                                                        modvarp->width(), 0});
                     VL_DO_DANGLING(pinExprp->deleteTree(), pinExprp);
-                } else if (origp
-                           && (exprp->sameTree(origp)
-                               || (exprp->num().width() == origp->num().width()
-                                   && ParameterizedHierBlocks::areSame(exprp, origp))
-                               || paramConstsEqualAtMaxWidth(exprp, origp))) {
+                } else if ((normedDefaultp && namingExprp->sameTree(normedDefaultp))
+                           || (origp
+                               && (exprp->sameTree(origp)
+                                   || (exprp->num().width() == origp->num().width()
+                                       && ParameterizedHierBlocks::areSame(exprp, origp))
+                                   || paramConstsEqualAtMaxWidth(exprp, origp)))) {
                     // Setting parameter to its default value.  Just ignore it.
                     // This prevents making additional modules, and makes coverage more
                     // obvious as it won't show up under a unique module page name.
@@ -1781,6 +1854,7 @@ class ParamProcessor final {
                     any_overridesr = true;
                 }
                 if (normedNamep) VL_DO_DANGLING(normedNamep->deleteTree(), normedNamep);
+                if (normedDefaultp) VL_DO_DANGLING(normedDefaultp->deleteTree(), normedDefaultp);
             }
         } else if (AstParamTypeDType* const modvarp = pinp->modPTypep()) {
             // Resolve the pin and declared type through arbitrary dtype wrappers
@@ -1824,6 +1898,12 @@ class ParamProcessor final {
             AstNodeDType* exprp
                 = rawTypep && rawTypep->skipRefOrNullp() ? rawTypep->skipRefToNonRefp() : nullptr;
             const AstNodeDType* origp = modvarp->skipRefToNonRefp();
+            const auto saved = m_savedParams.find(modvarp);
+            AstParamTypeDType* const declp
+                = saved == m_savedParams.end() ? modvarp : VN_AS(saved->second, ParamTypeDType);
+            if (AstBasicDType* const basicp = VN_CAST(declp->skipRefToNonRefp(), BasicDType)) {
+                origp = normalizedBasicDefault(basicp, paramsp, srcModp);
+            }
             if (!exprp) {
                 pinp->v3error("Parameter type pin value isn't a type: Param "
                               << modvarp->prettyNameQ() << " of " << nodep->prettyNameQ());
@@ -2009,7 +2089,10 @@ class ParamProcessor final {
             } else if (AstParamTypeDType* const ptp = VN_CAST(stmtp, ParamTypeDType)) {
                 if (ptp->isGParam()) originalParamp = ptp->clonep();
             }
-            if (originalParamp) m_originalParams[stmtp] = originalParamp;
+            if (originalParamp) {
+                m_originalParams[stmtp] = originalParamp;
+                m_savedParams[originalParamp] = stmtp;
+            }
         }
     }
 
@@ -2269,16 +2352,11 @@ class ParamProcessor final {
             longname = parameterizedHierBlockName(srcModp, paramsp);
             any_overrides = longname != srcModp->name();
         } else {
-            // Prepare every pin before naming any, as naming a value can depend on the others:
-            // fold each value pin, as a class reference's may not be yet, and resolve each type
+            // First fold value pins. A type pin can appear before a value pin used by
+            // its default packed range when the actuals are specified by name.
             std::unordered_set<const AstPin*> overridingTypePins;
             for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
                 if (!pinp->exprp()) continue;  // An empty override keeps the default
-                if (pinp->modPTypep()) {
-                    cellPinCleanup(nodep, pinp, paramsp, srcModp, longname /*ref*/,
-                                   any_overrides /*ref*/, overridingTypePins /*ref*/);
-                    continue;
-                }
                 AstVar* const modvarp = pinp->modVarp();
                 if (!modvarp || !modvarp->isGParam()) continue;
                 resolveDeferredDotsReachableFrom(modvarp->subDTypep(), m_modp);
@@ -2288,6 +2366,12 @@ class ParamProcessor final {
                 if (!VN_IS(pinp->exprp(), Const) && !VN_IS(pinp->exprp(), NodeCons)) {
                     // The pin, so a conditional of patterns is typed as an override's value
                     V3Const::constifyParamsEdit(pinp);
+                }
+            }
+            for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
+                if (pinp->modPTypep() && pinp->exprp()) {
+                    cellPinCleanup(nodep, pinp, paramsp, srcModp, longname, any_overrides,
+                                   overridingTypePins);
                 }
             }
             // The spelling of named arguments cannot change specialization identity.

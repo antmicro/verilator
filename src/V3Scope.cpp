@@ -57,6 +57,7 @@ class ScopeVisitor final : public VNVisitor {
     // STATE, for passing down one level of hierarchy (may need save/restore)
     AstCell* m_aboveCellp = nullptr;  // Cell that instantiates this module
     AstScope* m_aboveScopep = nullptr;  // Scope that instantiates this scope
+    bool m_typeOnly = false;  // Current scope exists solely for virtual interface type lookup
     bool m_last = false;  // Scoping the last instantiation of the current module
 
     std::unordered_map<AstNodeModule*, AstScope*>
@@ -150,6 +151,8 @@ class ScopeVisitor final : public VNVisitor {
         cleanupVarRefs();
     }
     void visit(AstNodeModule* nodep) override {
+        VL_RESTORER(m_typeOnly);
+        m_typeOnly = m_typeOnly || (m_aboveCellp && m_aboveCellp->typeOnly());
         // Create required blocks and add to module
         string scopename;
         if (!m_aboveScopep) {
@@ -229,6 +232,8 @@ class ScopeVisitor final : public VNVisitor {
         m_aboveScopep = m_scopep;
         m_modp = nodep;
         m_last = true;
+        VL_RESTORER(m_typeOnly);
+        m_typeOnly = false;  // Static class state belongs to the type itself
 
         string scopename;
         if (!m_aboveScopep) {
@@ -261,6 +266,7 @@ class ScopeVisitor final : public VNVisitor {
         nodep->v3fatalSrc("Actives now made after scoping");
     }
     void visit(AstNodeProcedure* nodep) override {
+        if (m_typeOnly) return;  // Only actual interface instances start processes
         // Add to list of blocks under this scope
         // Check don't miss varref scope assignments
         UASSERT_OBJ(!m_procedurep, nodep, "prodedure in procedure");

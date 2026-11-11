@@ -1479,9 +1479,9 @@ class ConstraintExprVisitor final : public VNVisitor {
         methodp->addPinsp(varnamep);
         methodp->addPinsp(
             new AstConst{varp->dtypep()->fileline(), AstConst::Unsized64{}, unpackedDims});
-        // The rand_mode of a globalConstrained sub-object member or of a foreign
-        // static is not in this generator's rand_mode arrays
-        const bool foreignMode = (isGlobalConstrained && memberRefp) || foreignStatic;
+        // The rand_mode of a sub-object member or of a foreign static is not in this
+        // generator's rand_mode arrays
+        const bool foreignMode = memberRefp || foreignStatic;
         if (randMode.usesMode && !foreignMode) {
             methodp->addPinsp(
                 new AstConst{varp->fileline(), AstConst::Unsized64{}, randMode.index});

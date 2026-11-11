@@ -4954,7 +4954,10 @@ class WidthVisitor final : public VNVisitor {
             }
             AstNodeExpr* const inewp = new AstCMethodHard{nodep->fileline(), itemp->unlinkFrBack(),
                                                           VCMethod::ARRAY_INSIDE, exprp};
-            iterateCheckTyped(nodep, "inside value", exprp, itemDtp->subDTypep(), BOTH);
+            // In constraints V3SolverSmt extends the elements to a wider value
+            if (!(m_constraintp && wider && VN_IS(elemDtp, BasicDType))) {
+                iterateCheckTyped(nodep, "inside value", exprp, elemDtp, BOTH);
+            }
             inewp->dtypeSetBit();
             inewp->didWidth(true);
             return inewp;

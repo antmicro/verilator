@@ -1562,8 +1562,12 @@ class ConstraintExprVisitor final : public VNVisitor {
                 = createEnumConstraint(nodep->fileline(), m_varNames.name(varp), enumDtp, genVarp);
             AstBegin* targetp = m_inlineInitBlockp;
             if (!targetp) {
-                targetp
-                    = newInitBlockp(SmtUtil::getCreateConstraintSetupFunc(m_classp, m_memberMap));
+                // The constraint setup task is also called by derived classes
+                AstNodeFTask* const taskp
+                    = m_constrSetupTaskp
+                          ? m_constrSetupTaskp
+                          : SmtUtil::getCreateConstraintSetupFunc(m_classp, m_memberMap);
+                targetp = newInitBlockp(taskp);
             }
             targetp->addStmtsp(enumRangeExprp->makeStmt());
             m_rangeConstrainedEnums.push_back(varp);

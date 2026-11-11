@@ -123,6 +123,7 @@ public:
         return false;
     }
 
+    // Element of a dynamic array or queue, counted from the front
     static bool isFrontElementSel(const AstNode* nodep) {
         if (const AstQueueSel* const selp = VN_CAST(nodep, QueueSel)) return !selp->fromBack();
         return VN_IS(nodep, DynArraySel);
@@ -427,11 +428,6 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (const AstQueueSel* const selp = VN_CAST(nodep, QueueSel)) return selp->fromp();
         return getSelFromp(nodep);
     }
-    // Element of a dynamic array or queue, counted from the front
-    static bool isFrontElementSel(const AstNode* nodep) {
-        if (const AstQueueSel* const selp = VN_CAST(nodep, QueueSel)) return !selp->fromBack();
-        return VN_IS(nodep, DynArraySel);
-    }
     static bool isSelOrMethod(const AstNode* nodep) {
         return VN_IS(nodep, StructSel) || VN_IS(nodep, DynArraySel) || VN_IS(nodep, QueueSel)
                || VN_IS(nodep, CMethodHard);
@@ -468,11 +464,10 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (VN_IS(nodep, StructSel) || VN_IS(nodep, MemberRef)) {
             return new AstConcatN{fl, namep,
                                   new AstConst{fl, AstConst::String{}, "." + nodep->name()}};
-        } else if (const AstDynArraySel* const selp = VN_CAST(nodep, DynArraySel)) {
-            return newElementNamep(fl, namep, selp->bitp());
-        } else if (const AstQueueSel* const selp = VN_CAST(nodep, QueueSel)) {
-            UASSERT_OBJ(!selp->fromBack(), selp, "Unexpected queue select from back");
-            return newElementNamep(fl, namep, selp->bitp());
+        } else if (SmtUtil::isFrontElementSel(nodep)) {
+            return newElementNamep(fl, namep, VN_AS(nodep, NodeSel)->bitp());
+        } else if (VN_IS(nodep, QueueSel)) {
+            nodep->v3fatalSrc("Unexpected queue select from back");
         } else if (VN_IS(nodep, CMethodHard)) {
             nodep->v3fatalSrc("Unexpected CMethodHard: " << nodep->prettyTypeNameQ());
         }
@@ -2409,7 +2404,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         unsigned selections = 0;
         if (m_objectElementBodyp) {
             origp->fromp()->foreach([&](AstNodeSel* selp) {
-                if (VN_IS(selp, ArraySel) || isFrontElementSel(selp)) ++selections;
+                if (VN_IS(selp, ArraySel) || SmtUtil::isFrontElementSel(selp)) ++selections;
             });
         }
         AstNodeDType* const leafp = SmtUtil::arrayElementDTypep(nodep->dtypep());
@@ -2510,7 +2505,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             nodep->replaceWith(varRefp);
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             visit(varRefp);
-        } else if (nodep->user1() && isFrontElementSel(nodep->fromp())) {
+        } else if (nodep->user1() && SmtUtil::isFrontElementSel(nodep->fromp())) {
             // Class ref array element member access (e.g., items[i].val)
             const AstNodeSel* const selp = VN_AS(nodep->fromp(), NodeSel);
             AstNodeDType* const arrayDtp = selp->fromp()->dtypep()->skipRefp();
@@ -3139,10 +3134,17 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstNodeExpr* const idxRefp = new AstVarRef{nodep->fileline(), newVarp, VAccess::READ};
             AstForeachHeader* const headerp
                 = new AstForeachHeader{fl, nodep->fromp()->cloneTreePure(false), newVarp};
-            AstNodeExpr* const selp
-                = newSel(nodep->fileline(), nodep->fromp()->unlinkFrBack(), idxRefp);
+            AstNodeExpr* selp = newSel(nodep->fileline(), nodep->fromp()->unlinkFrBack(), idxRefp);
             selp->user1(randArr);
-            AstNode* const itemp = new AstEq{fl, selp, nodep->pinsp()->unlinkFrBack()};
+            AstNodeExpr* const valuep = nodep->pinsp()->unlinkFrBack();
+            if (valuep->width() > selp->width()) {
+                const bool isSigned = selp->isSigned();
+                selp = isSigned
+                           ? static_cast<AstNodeExpr*>(new AstExtendS{fl, selp, valuep->width()})
+                           : static_cast<AstNodeExpr*>(new AstExtend{fl, selp, valuep->width()});
+                selp->user1(randArr);
+            }
+            AstNode* const itemp = new AstEq{fl, selp, valuep};
             itemp->user1(true);
 
             AstVar* const textVarp = newTextVarp(nodep);

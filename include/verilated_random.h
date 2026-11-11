@@ -379,6 +379,8 @@ private:
         std::string target;  // Empty for compound expressions
     };
     std::vector<DistChoice> m_distChoices;
+    std::map<std::string, std::string>
+        m_varDomains;  // Enum predicates keyed by registered variable
     std::map<std::string, std::shared_ptr<const VlRandomVar>> m_vars;  // Solver-dependent
     // Scratch buffer for randomConstraint(), reused across calls
     std::vector<const VlRandomVar*> m_randomConstraintVars;
@@ -983,6 +985,7 @@ public:
     template <typename T, std::size_t... I>
     void modifyMembers(T& obj, std::index_sequence<I...>, const std::string& baseName,
                        std::uint32_t randmodeIdx) {
+        obj.registerMemberDomains(*this, baseName);
         // Use the indices to access each member via std::get
         (void)std::initializer_list<int>{
             (write_var(std::get<I>(obj.getMembers(obj)), obj.memberWidth()[I],
@@ -1132,6 +1135,10 @@ public:
         hard(std::move(constraint), {name});
     }
     void disable_soft(const std::string& varName);
+    // Constrain a variable to the values of its type in every solve
+    void var_domain(const std::string& name, const std::string& predicate) {
+        m_varDomains[name] = predicate;
+    }
     void clearConstraints();
     void clearAll();  // Clear both constraints and variables
     // Copy the randc cycle of another generator of the same object

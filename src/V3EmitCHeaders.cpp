@@ -397,6 +397,20 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
             }
             puts("};\n}\n");
 
+            // The runtime supplies the full name, including any enclosing array indices.
+            putns(sdtypep, "\ntemplate <typename T>\n");
+            puts("void registerMemberDomains(T& solver, const std::string& baseName) const {\n");
+            for (const AstMemberDType* const itemp : sdtypep->memberspList()) {
+                if (!itemp->isConstrainedRand()) continue;
+                AstNodeDType* dtp = itemp->subDTypep()->skipRefToEnump();
+                while (dtp->isNonPackedArray()) dtp = dtp->subDTypep()->skipRefToEnump();
+                if (AstEnumDType* const enump = VN_CAST(dtp, EnumDType)) {
+                    putns(itemp, "solver.var_domain(baseName + \"." + itemp->shortName() + "\", \""
+                                     + v3Global.solverBackendp()->enumDomain(enump) + "\");\n");
+                }
+            }
+            puts("}\n");
+
             putns(sdtypep, "\nstd::vector<int> memberWidth(void) const {\n");
             emitMemberVector<AttributeType::WIDTH>(sdtypep);
 

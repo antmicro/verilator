@@ -29,6 +29,7 @@ public:
         return {"verilated_random.cpp"};
     }
     std::vector<std::string> runtimeCFlags() const override VL_MT_DISABLED;
+    std::string enumDomain(AstEnumDType* enumDtp) const override VL_MT_DISABLED;
     std::unique_ptr<V3SolverLowering>
     newLowering(VMemberMap& memberMap, V3UniqueNames& uniqueNames, const RandModeVars& modeVars,
                 VNDeleter& deleter) const override VL_MT_DISABLED;

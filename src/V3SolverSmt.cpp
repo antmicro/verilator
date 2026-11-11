@@ -731,6 +731,25 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
     }
 
+    // Clone exprp with references to function locals replaced by their values
+    static AstNodeExpr* cloneSubstLocals(AstNodeExpr* exprp,
+                                         const std::map<const AstVar*, AstNodeExpr*>& values) {
+        AstNodeExpr* newp = exprp->cloneTreePure(false);
+        if (const AstVarRef* const refp = VN_CAST(newp, VarRef)) {
+            const auto it = values.find(refp->varp());
+            if (it == values.end()) return newp;
+            VL_DO_DANGLING(newp->deleteTree(), newp);
+            return it->second->cloneTreePure(false);
+        }
+        newp->foreach([&](AstVarRef* refp) {
+            const auto it = values.find(refp->varp());
+            if (it == values.end()) return;
+            refp->replaceWith(it->second->cloneTreePure(false));
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+        });
+        return newp;
+    }
+
     // A branch can be represented as an SMT expression when every path returns a
     // pure expression of the function inputs. LinkJump lowers each return into an
     // assignment to the return variable followed by a jump to the end of the function.
@@ -774,9 +793,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         return assignp->rhsp()->cloneTreePure(false);
     }
 
-    // Return a new expression for the value of a simple function, or nullptr if too complex.
-    // Uses foreach to walk all assigns regardless of body organization (JumpBlock nesting etc.).
-    // Takes the last assignment to the return variable -- the first is the initializer.
+    // Return a new expression for the return value of a simple function in terms of its
+    // ports, or nullptr if too complex.
     AstNodeExpr* extractReturnExpr(AstFunc* funcp) {
         AstVar* const retVarp = funcp->fvarp();
         if (!retVarp) return nullptr;
@@ -799,17 +817,40 @@ class ConstraintExprVisitor final : public VNVisitor {
             return branchReturnExpr(bodyp, retVarp, blockp);
         }
         // In straight-line code the last assignment supplies the result after initialization.
+        const auto isLocal
+            = [](const AstVar* varp) { return varp->isFuncLocal() && !varp->isIO(); };
+        std::map<const AstVar*, AstNodeExpr*> localValues;  // Values of assigned locals
         AstNodeExpr* retExprp = nullptr;
         int assignCount = 0;
+        bool simple = true;
         funcp->foreach([&](AstAssign* assignp) {
             AstVarRef* const lhsp = VN_CAST(assignp->lhsp(), VarRef);
-            if (!lhsp || lhsp->varp() != retVarp) return;
-            retExprp = assignp->rhsp();
-            ++assignCount;
+            if (!lhsp) {
+                // Substitution tracks whole variables. A partial write invalidates that value.
+                simple = false;
+                return;
+            }
+            const AstVar* const varp = lhsp->varp();
+            if (varp == retVarp) {
+                ++assignCount;
+            } else if (!isLocal(varp) || VN_IS(assignp->rhsp(), CReset)) {
+                return;
+            }
+            AstNodeExpr* const valuep = cloneSubstLocals(assignp->rhsp(), localValues);
+            AstNodeExpr*& slotr = varp == retVarp ? retExprp : localValues[varp];
+            if (slotr) VL_DO_DANGLING(slotr->deleteTree(), slotr);
+            slotr = valuep;
         });
         // Simple function: initializer + return (2) or just return (1)
-        if (assignCount > 2 || !retExprp) return nullptr;
-        return retExprp->cloneTreePure(false);
+        simple = simple && retExprp && assignCount <= 2;
+        // Locals are evaluated as straight-line code, and must be assigned before read
+        if (simple && !localValues.empty()) {
+            simple = !funcp->exists([](const AstLoop*) { return true; })
+                     && !retExprp->exists([&](const AstVarRef* refp) { return isLocal(refp->varp()); });
+        }
+        for (const auto& it : localValues) it.second->deleteTree();
+        if (!simple && retExprp) VL_DO_CLEAR(retExprp->deleteTree(), retExprp = nullptr);
+        return retExprp;
     }
 
     // Bottom-up user1 propagation on inlined expression tree

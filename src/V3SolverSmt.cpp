@@ -3884,6 +3884,7 @@ public:
 class SolverSmtLowering final : public V3SolverLowering {
     // STATE
     std::set<const AstFunc*> m_hiddenFunctions;  // Functions redeclared in derived classes
+    std::unordered_set<const AstNodeStmt*> m_inheritedRegistrations;  // Copied from base methods
     int m_distNum = 0;  // Dist bucket variable counter within a class for var naming
     std::set<std::string> m_writtenVars;  // Track write_var calls per class to avoid duplicates
     std::map<AstClass*, VInsertionSet<AstVar*>> m_sizeConstrainedArrays;  // Per-class arrays
@@ -4964,8 +4965,11 @@ class SolverSmtLowering final : public V3SolverLowering {
         return true;
     }
 
-    static void copyVariableRegistrations(AstFunc* const sourcep, AstFunc* const targetp) {
+    void copyVariableRegistrations(AstFunc* sourcep, AstFunc* targetp, bool fromBase) {
         for (AstNodeStmt* const stmtp : sourcep->stmtspList()) {
+            // The inheritance walk visits every base, including the original declaration.
+            // An inline solve copies a single complete method, including inherited bindings.
+            if (fromBase && m_inheritedRegistrations.count(stmtp)) continue;
             bool hasRegistration = false;
             bool foundClearConstraints = false;
             // stmtp is possibly begin containing a few statements
@@ -4980,7 +4984,11 @@ class SolverSmtLowering final : public V3SolverLowering {
             });
             UASSERT_OBJ(!(hasRegistration && foundClearConstraints), stmtp,
                         "Block containing both variable registration and constraint clearing");
-            if (hasRegistration) targetp->addStmtsp(stmtp->cloneTree(false));
+            if (hasRegistration) {
+                AstNodeStmt* const copyp = stmtp->cloneTree(false);
+                targetp->addStmtsp(copyp);
+                if (fromBase) m_inheritedRegistrations.insert(copyp);
+            }
             if (foundClearConstraints) break;
         }
     }
@@ -5281,7 +5289,8 @@ public:
                 while (parentClassp) {
                     AstFunc* const parentRandomizep
                         = VN_CAST(m_memberMap.findMember(parentClassp, "randomize"), Func);
-                    if (parentRandomizep) copyVariableRegistrations(parentRandomizep, randomizep);
+                    if (parentRandomizep)
+                        copyVariableRegistrations(parentRandomizep, randomizep, true);
                     parentClassp
                         = parentClassp->extendsp() ? parentClassp->extendsp()->classp() : nullptr;
                 }
@@ -5396,7 +5405,7 @@ public:
             // Clone write_var calls from main randomize() for path-connected variables
             AstFunc* const mainRandomizep
                 = VN_CAST(m_memberMap.findMember(classp, "randomize"), Func);
-            if (mainRandomizep) copyVariableRegistrations(mainRandomizep, randomizeFuncp);
+            if (mainRandomizep) copyVariableRegistrations(mainRandomizep, randomizeFuncp, false);
             randomizeFuncp->addStmtsp(
                 implementConstraintsClear(randomizeFuncp->fileline(), classGenp));
         }

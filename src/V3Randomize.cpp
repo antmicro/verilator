@@ -505,6 +505,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
         if (tagp) newName += "__Vimpl" + cvtToStr(m_constraintIds.at(constrp));
 
         // Check if this constraint already exists in the target class
+        // (also a constraint of a base class overridden in the member's class)
         bool isDuplicate = false;
         targetClassp->foreachMember([&](AstClass* const, AstConstraint* const existingConstrp) {
             if (existingConstrp->name() == newName) {

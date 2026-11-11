@@ -1160,6 +1160,17 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
 
 void VlRandomizer::emitAsserts(std::ostream& os, const std::vector<std::string>& extras,
                                bool named) const {
+    for (const auto& domain : m_varDomains) {
+        const auto it = m_vars.find(domain.first);
+        if (m_checkOnly || it == m_vars.end() || isFrozenVar(it->first, *it->second)) continue;
+        const VlRandomVar& var = *it->second;
+        const int elements = var.totalWidth() / var.width();
+        for (int i = 0; i < elements; ++i) {
+            os << "(assert (let ((__Venum ";
+            var.emitElement(os, i);
+            os << ")) " << domain.second << "))\n";
+        }
+    }
     int j = 0;
     for (const std::string& constraint : m_constraints) {
         if (named) {
@@ -2350,6 +2361,7 @@ void VlRandomizer::clearConstraints() {
             m_vars.erase(it);
         }
         m_disabledVars.erase(name);
+        m_varDomains.erase(name);
         m_randcMembers.erase(name);
     }
     m_objectFields.clear();
@@ -2371,6 +2383,7 @@ void VlRandomizer::clearConstraints() {
 
 void VlRandomizer::clearAll() {
     clearConstraints();
+    m_varDomains.clear();
     m_vars.clear();
     m_randcMembers.clear();
     m_randcUsedValues.clear();

@@ -2185,7 +2185,8 @@ class RandomizeVisitor final : public VNVisitor {
                     = newRandValue(fl, randcVarp, exprp->findBasicDType(VBasicDTypeKwd::UINT32));
                 AstNodeExpr* const moddivp = new AstModDiv{
                     fl, randp, new AstConst{fl, static_cast<uint32_t>(enumDtp->itemCount())}};
-                moddivp->dtypep(enumDtp);
+                // The remainder indexes the table; its element carries the enum type.
+                moddivp->dtypeFrom(randp);
                 valp = new AstArraySel{fl, tabRefp, moddivp};
             } else {
                 valp

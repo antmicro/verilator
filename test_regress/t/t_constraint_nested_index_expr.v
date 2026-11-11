@@ -13,6 +13,7 @@ class item;
 endclass
 
 class holder;
+  rand item slots[4];
   rand item dynamic_items[];
   rand int dynamic_values[];
   rand item queued_items[$];
@@ -38,6 +39,7 @@ class holder;
     }
   }
   function new;
+    foreach (slots[i]) slots[i] = new;
     dynamic_items = new[3];
     dynamic_values = new[2];
     associative_items[3] = new;
@@ -54,15 +56,8 @@ class holder;
   endfunction
 endclass
 
-class indexed_holder;
-  rand item slots[4];
-  function new;
-    foreach (slots[i]) slots[i] = new;
-  endfunction
-endclass
-
 class collection;
-  rand indexed_holder h;
+  rand holder h;
   int offset;
   function new;
     h = new;
@@ -77,7 +72,6 @@ endclass
 
 module t;
   initial begin
-    automatic holder h = new;
     automatic collection c = new;
     for (int j = 0; j < 2; ++j) begin
       c.offset = j;
@@ -86,21 +80,20 @@ module t;
       for (int i = 1; i < 4; ++i)
         if (c.h.slots[i-1].other + c.h.slots[i-1].value != 40 + i) $fatal;
     end
-    if (h.randomize() == 0) $fatal;
-    foreach (h.dynamic_values[i]) begin
-      `checkd(h.dynamic_values[i], 17 + 3 * i);
-      `checkd(h.dynamic_items[i].value, 16 + 3 * i);
+    foreach (c.h.dynamic_values[i]) begin
+      `checkd(c.h.dynamic_values[i], 17 + 3 * i);
+      `checkd(c.h.dynamic_items[i].value, 16 + 3 * i);
     end
-    foreach (h.queued_values[i]) begin
-      `checkd(h.queued_values[i], 34 + 3 * i);
-      `checkd(h.queued_items[i].other, 32 + 3 * i);
+    foreach (c.h.queued_values[i]) begin
+      `checkd(c.h.queued_values[i], 34 + 3 * i);
+      `checkd(c.h.queued_items[i].other, 32 + 3 * i);
     end
-    foreach (h.associative_values[i]) begin
-      `checkd(h.associative_values[i], 60 + i);
-      `checkd(h.associative_items[i].value, 57 + i);
+    foreach (c.h.associative_values[i]) begin
+      `checkd(c.h.associative_values[i], 60 + i);
+      `checkd(c.h.associative_items[i].value, 57 + i);
     end
-    `checkd(h.dynamic_items[2] == null, 1);
-    `checkd(h.associative_items[22] == null, 1);
+    `checkd(c.h.dynamic_items[2] == null, 1);
+    `checkd(c.h.associative_items[22] == null, 1);
     $display("*-* All Finished *-*");
     $finish;
   end

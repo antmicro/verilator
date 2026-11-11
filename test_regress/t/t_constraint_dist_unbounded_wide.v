@@ -15,10 +15,10 @@ class W;
   constraint pick {
     runtime_range dist {[lo:hi] := 1};
     split dist {0 := 65'h1_0000_0000_0000_0000, 1 := 65'h1_0000_0000_0000_0000};
-    a dist {[64'd0:64'hffff_ffff_ffff_ffff] :/ 1};
-    b dist {[65'd0:65'h1_ffff_ffff_ffff_ffff] := 1};
-    c dist {[65'sh1_0000_0000_0000_0000:65'sh0_ffff_ffff_ffff_ffff] :/ 1};
-    weighted dist {65'h0 := 1, [65'h1_ffff_ffff_ffff_fffc:65'h1_ffff_ffff_ffff_ffff] := 1};
+    a dist {[64'd0:$] :/ 1};
+    b dist {[65'd0:$] := 1};
+    c dist {[65'sh1_0000_0000_0000_0000:$] :/ 1};
+    weighted dist {65'h0 := 1, [65'h1_ffff_ffff_ffff_fffc:$] := 1};
   }
 endclass
 module t;

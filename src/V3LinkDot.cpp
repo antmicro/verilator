@@ -7129,6 +7129,27 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     // Keep the qualifier for access checking after specialization.
                     if (m_ds.m_unresolvedClass) return;
                 }
+                if (m_statep->forPrimary() && nodep->paramsp()) {
+                    if (AstClass* const outerp
+                        = VN_CAST(cpackagerefp->classOrPackageSkipp(), Class)) {
+                        const VSymEnt* const innerp
+                            = m_statep->getNodeSym(outerp)->findIdFlat(nodep->name());
+                        if (innerp && VN_IS(innerp->nodep(), Class)) {
+                            if (outerp == m_modp && outerp->hasParameterList()) {
+                                // Resolve self-qualified types after specializing the enclosing
+                                // class.
+                                nodep->classOrPackagep(outerp);
+                                return;
+                            }
+                            VL_RESTORER(m_pinSymp);
+                            VL_RESTORER_CLEAR(m_usedPins);
+                            VL_RESTORER_CLEAR(m_usedDefParamPins);
+                            m_pinSymp = m_statep->getNodeSym(innerp->nodep());
+                            iterateAndNextNull(nodep->paramsp());
+                            return;
+                        }
+                    }
+                }
                 const AstClass* const clsp = VN_CAST(cpackagerefp->classOrPackageNodep(), Class);
                 if (clsp && clsp->hasGParam()) {
                     // Unable to link before the instantiation of parameter classes.

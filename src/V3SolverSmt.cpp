@@ -4932,13 +4932,12 @@ public:
             } else {
                 setupBlockp->addHereThisAsNext(newSizePhasep(localGenp, phaseArrays, rowArrays));
             }
-            // Preserve the basic-randomization order of the single-pass solve.
+            // __VBasicRand runs as its own statement after the resize and before the final
+            // solve, so the solver values of constrained elements override its fill
             AstVar* const basicOkVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vbasic_ok",
                                                    classp->findBasicDType(VBasicDTypeKwd::BIT)};
             basicOkVarp->funcLocal(true);
             randomizeFuncp->addDeclsp(basicOkVarp);
-            randomizeFuncp->addStmtsp(new AstAssign{
-                fl, new AstVarRef{fl, basicOkVarp, VAccess::WRITE}, basicRandomizeFuncCallp});
 
             AstVar* const finalOkVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vfinal_ok",
                                                    classp->findBasicDType(VBasicDTypeKwd::BIT)};
@@ -5094,6 +5093,8 @@ public:
             }
 
             // Randomize after the resize, the final solve overrides the constrained elements
+            randomizeFuncp->addStmtsp(new AstAssign{
+                fl, new AstVarRef{fl, basicOkVarp, VAccess::WRITE}, basicRandomizeFuncCallp});
 
             // Final solve: element values with sizes pinned
             AstCExpr* const solverCall2p = newSolverCallp(localGenp);

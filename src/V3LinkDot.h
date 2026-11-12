@@ -32,6 +32,7 @@ class V3LinkDot final {
     static void linkDotGuts(AstNetlist* rootp, VLinkDotStep step) VL_MT_DISABLED;
 
 public:
+    static bool cellArrayIndex(const AstNodeExpr* nodep, int32_t& index) VL_MT_SAFE;
     static void linkDotPrimary(AstNetlist* nodep) VL_MT_DISABLED;
     static void linkDotParamed(AstNetlist* nodep) VL_MT_DISABLED;
     static void linkDotScope(AstNetlist* nodep) VL_MT_DISABLED;

@@ -4718,6 +4718,41 @@ class SolverSmtLowering final : public V3SolverLowering {
         }
     }
 
+    // After lowering .size(), a hard scalar constraint on just size proxies and state
+    // has the same value after resizing. A basic fill of integral elements cannot affect it.
+    static bool onlySizeConstraints(AstClass* classp) {
+        // Constraint setup is virtual and inherited constraints may already have been lowered.
+        if (classp->extendsp() || classp->isExtended()) return false;
+        const auto needsValueSolve = [](AstNode* itemp) {
+            if (const AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr)) {
+                return exprp->isSoft() || exprp->isDisableSoft();
+            }
+            if (const AstVarRef* const refp = VN_CAST(itemp, VarRef)) {
+                return refp->varp()->rand().isRand()
+                       || !refp->dtypep()->skipRefp()->isIntegralOrPacked();
+            }
+            return !itemp->isPure()
+                   || !(VN_IS(itemp, Constraint) || VN_IS(itemp, ConstraintIf)
+                        || VN_IS(itemp, Const) || VN_IS(itemp, Inside) || VN_IS(itemp, InsideRange)
+                        || VN_IS(itemp, NodeUniop) || VN_IS(itemp, NodeBiop)
+                        || VN_IS(itemp, Cond));
+        };
+        for (AstNode* const memberp : classp->memberspList()) {
+            if (const AstVar* const varp = VN_CAST(memberp, Var)) {
+                if (!varp->rand().isRand()) continue;
+                const AstNodeDType* dtypep = varp->dtypep()->skipRefp();
+                if (VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, QueueDType)) {
+                    dtypep = dtypep->subDTypep()->skipRefp();
+                }
+                // Randomizing a nested object may invoke user code and modify state.
+                if (!dtypep->isIntegralOrPacked()) return false;
+            } else if (AstConstraint* const constraintp = VN_CAST(memberp, Constraint)) {
+                if (!constraintp->itemsp() || constraintp->exists(needsValueSolve)) return false;
+            }
+        }
+        return true;
+    }
+
     static void copyVariableRegistrations(AstFunc* const sourcep, AstFunc* const targetp) {
         for (AstNodeStmt* const stmtp : sourcep->stmtspList()) {
             bool hasRegistration = false;
@@ -4922,6 +4957,7 @@ public:
         AstNodeExpr* beginValp = nullptr;
         AstVar* genp = SmtUtil::getRandomGenerator(nodep);
         if (genp) {
+            const bool sizesOnly = m_resizedArrays.count(nodep) && onlySizeConstraints(nodep);
             // Phase 1: Process all constraints (create tasks, run ConstraintExprVisitor)
             // Setup task refs are NOT added to setupAllTaskp here -- done in phase 2
             AstTask* const prepareArraysTaskp = createPrepareConstrainedArraysTask(nodep);
@@ -5065,12 +5101,15 @@ public:
                                     phaseArrayVars,
                                     (new AstTaskRef{fl, setupAllTaskp})->makeStmt());
                 }
-                addConstraintRebuild(randomizep, genp, genp, sizeArrayVars, phaseArrayVars,
-                                     (new AstTaskRef{fl, setupAllTaskp})->makeStmt());
-
-                // The caller orders this solve relative to basic randomization of rand members.
-                beginValp = new AstAnd{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
-                                       newSolverCallp(genp)};
+                beginValp = new AstVarRef{fl, sizeOkVarp, VAccess::READ};
+                if (sizesOnly && sizeArrayVars.empty() && rowArrays.empty()) {
+                    randomizep->addStmtsp(newSizePhasep(genp));
+                } else {
+                    addConstraintRebuild(randomizep, genp, genp, sizeArrayVars, phaseArrayVars,
+                                         (new AstTaskRef{fl, setupAllTaskp})->makeStmt());
+                    // The caller places the final solve before or after basic randomization.
+                    beginValp = new AstAnd{fl, beginValp, newSolverCallp(genp)};
+                }
             } else {
                 beginValp = newSolverCallp(genp);
             }
@@ -5296,13 +5335,12 @@ public:
             } else {
                 setupBlockp->addHereThisAsNext(newSizePhasep(localGenp, phaseArrays, rowArrays));
             }
-            // Preserve the basic-randomization order of the single-pass solve.
+            // __VBasicRand runs as its own statement after the resize and before the final
+            // solve, so the solver values of constrained elements override its fill
             AstVar* const basicOkVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vbasic_ok",
                                                    classp->findBasicDType(VBasicDTypeKwd::BIT)};
             basicOkVarp->funcLocal(true);
             randomizeFuncp->addDeclsp(basicOkVarp);
-            randomizeFuncp->addStmtsp(new AstAssign{
-                fl, new AstVarRef{fl, basicOkVarp, VAccess::WRITE}, basicRandomizeFuncCallp});
 
             AstVar* const finalOkVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vfinal_ok",
                                                    classp->findBasicDType(VBasicDTypeKwd::BIT)};
@@ -5453,6 +5491,8 @@ public:
             }
 
             // Randomize after the resize, the final solve overrides the constrained elements
+            randomizeFuncp->addStmtsp(new AstAssign{
+                fl, new AstVarRef{fl, basicOkVarp, VAccess::WRITE}, basicRandomizeFuncCallp});
 
             // Final solve: element values with sizes pinned
             AstCExpr* const solverCall2p = newSolverCallp(localGenp);

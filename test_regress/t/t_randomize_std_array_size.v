@@ -63,6 +63,20 @@ module t;
           foreach (values_bit[i]) { values_bit[i] == 0; if (i > 0) values_bit[i] == 1; }
         })) $stop;
     if (values_bit.size() != 1 || values_bit[0]) $stop;
+    // A guarded unique constraint sees the resized queue even when its guard is solved.
+    values_bit = '{0, 1, 0, 1};
+    if (std::randomize(values_bit, choice) with {
+          choice == 1;
+          values_bit.size() == 2;
+          if (choice) unique {values_bit};
+        } != 1) $stop;
+    if (values_bit.size() != 2 || values_bit[0] == values_bit[1]) $stop;
+    values_bit = '{1, 0};
+    if (std::randomize(values_bit) with {
+          values_bit.size() == 3;
+          if (choice) unique {values_bit};
+        } != 0) $stop;
+    if (values_bit != '{1, 0}) $stop;
     if (std::randomize(bounded) with { bounded.size() == 4; } != 0) $stop;
     if (bounded.size() != 1 || bounded[0] != 9) $stop;
     enable_size = 0;

@@ -147,6 +147,10 @@ public:
     std::uint32_t randModeIdx() const { return m_randModeIdx; }
     bool randModeIdxNone() const { return randModeIdx() == std::numeric_limits<unsigned>::max(); }
     void set(const std::string& idx, const std::string& val) const;
+    virtual int emitElements(std::ostream& os, const ArrayInfoMap&) const {
+        emitGetValue(os);
+        return 1;
+    }
     virtual void emitGetValue(std::ostream& s) const;
     virtual void emitExtract(std::ostream& s, int i) const;
     virtual void emitType(std::ostream& s) const;
@@ -237,21 +241,17 @@ public:
             s << ")";
         }
     }
-    void emitGetValue(std::ostream& s) const override {
-        const int elementCounts = countMatchingElements(*m_arrVarsRefp, name());
-        for (int i = 0; i < elementCounts; ++i) {
-            const std::string indexed_name = name() + std::to_string(i);
-            const auto it = m_arrVarsRefp->find(indexed_name);
-            if (it != m_arrVarsRefp->end()) {
-                const std::vector<IData>& indices = it->second->m_indices;
-                const std::vector<size_t>& idxWidths = it->second->m_idxWidths;
-                emitSelect(s, indices, idxWidths);
-            } else {
-                VL_FATAL_MT(__FILE__, __LINE__, "randomize",
-                            "indexed_name not found in m_arr_vars");
-            }
+    int emitElements(std::ostream& s, const ArrayInfoMap& elements) const override {
+        // A generator copy may share the variable descriptor while using a different
+        // array table. Enumerate the elements registered in this particular table.
+        const std::string base = name();
+        for (int i = 0;; ++i) {
+            const auto it = elements.find(base + std::to_string(i));
+            if (it == elements.end()) return i;
+            emitSelect(s, it->second->m_indices, it->second->m_idxWidths);
         }
     }
+    void emitGetValue(std::ostream& s) const override { emitElements(s, *m_arrVarsRefp); }
     void emitType(std::ostream& s) const override {
         const std::string indexed_name = name() + std::to_string(0);
         const auto it = m_arrVarsRefp->find(indexed_name);
@@ -452,6 +452,8 @@ private:
     size_t hashConstraints(const std::vector<std::string>& extras) const;
     bool nextRandomize(VlRNGReseeds& rngr, bool checkOnly);
     // "(distinct ...)" expression per unique-constrained array
+    template <typename T_Names>
+    std::string uniqueGroupExpr(const T_Names& names) const;
     std::vector<std::string> buildUniqueExprs() const;
     void emitDefines(std::ostream& os) const;
     void emitDeclares(std::ostream& os, bool pinCurrent) const;
@@ -767,7 +769,25 @@ public:
     // This is the "Sender" API for the generated code.
     // The elements to make distinct are taken from the array element table at
     // solve time, so a container resized by the solver is handled correctly.
-    void rand_unique(const std::string& name, const uint32_t key) {
+    struct UniqueOperand final {
+        const char* namep;
+        const char* sizep;
+    };
+
+private:
+    auto findUniqueVar(const std::string& name) const { return m_vars.find(name); }
+    auto findUniqueVar(const UniqueOperand& operand) const {
+        if (operand.sizep && sizingAny({operand.sizep})) return m_vars.end();
+        return m_vars.find(operand.namep);
+    }
+    template <typename T_Operand>
+    std::string guardedUniqueExpr(std::initializer_list<T_Operand> operands) const;
+
+public:
+    std::string uniqueExpr(std::initializer_list<const char*> names) const;
+    std::string uniqueExpr(bool, std::initializer_list<UniqueOperand> operands) const;
+    void rand_unique(const std::string& name, const uint32_t key, const std::string& size = {}) {
+        if (m_sizePhase && m_sizePhaseVars.count(size)) return;
         m_uniqueArrays[key].insert(name);
     }
 

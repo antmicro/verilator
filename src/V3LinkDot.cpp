@@ -202,6 +202,7 @@ private:
     static LinkDotState* s_errorThisp;  // Last self, for error reporting only
 
     // MEMBERS
+    VNDeleter m_topIfaceCells;  // Own temporary cells referenced by the symbol graph
     VSymGraph m_syms;  // Symbol table by hierarchy
     VSymGraph m_mods;  // Symbol table of all module names
     VSymEnt* m_dunitEntp = nullptr;  // $unit entry
@@ -447,6 +448,7 @@ public:
         return symp;
     }
     VSymEnt* insertTopIface(AstCell* nodep, const string& scopename) {
+        m_topIfaceCells.pushDeletep(nodep);
         VSymEnt* const symp = new VSymEnt{&m_syms, nodep};
         UINFO(9, "      INSERTtopiface se" << cvtToHex(symp) << "  " << scopename << " " << nodep);
         symp->parentp(rootEntp());  // Needed so backward search can find name of top module
@@ -1380,7 +1382,7 @@ class LinkDotFindVisitor final : public VNVisitor {
                             if (ifacerefp && !ifacerefp->cellp()) {
                                 // A dummy cell to keep the top level interface alive and correctly
                                 // optimized for default parameter values
-                                AstCell* ifacecellp
+                                AstCell* const ifacecellp
                                     = new AstCell{nodep->fileline(),
                                                   nodep->fileline(),
                                                   modp->name() + "__02E" + varp->name(),
@@ -1392,7 +1394,6 @@ class LinkDotFindVisitor final : public VNVisitor {
                                 m_curSymp = m_modSymp
                                     = m_statep->insertTopIface(ifacecellp, m_scope);
                                 iterate(ifacecellp);
-                                VL_DO_DANGLING(pushDeletep(ifacecellp), ifacecellp);
                             }
                         }
                     }
@@ -4567,19 +4568,21 @@ class LinkDotResolveVisitor final : public VNVisitor {
         checkNoDot(nodep);
         if (AstParseRef* const refp
             = nodep->param() ? VN_CAST(nodep->exprp(), ParseRef) : nullptr) {
-            // A type parameter's value is a type, which a variable of the same name does not
-            // hide (IEEE 1800-2023 6.18), e.g. 'cls' in 'mailbox #(cls) fifo; cls cls;'. Other
-            // values keep the usual lookup, which also checks the declaration order.
+            // A variable declared after the pin does not hide an enclosing or inherited type
+            // (IEEE 1800-2023 6.18). A variable already in scope keeps the ordinary lookup.
             const VSymEnt* const paramp
                 = m_pinSymp ? m_pinSymp->findIdFlat(nodep->name()) : nullptr;
-            const VSymEnt* const typep
-                = paramp && VN_IS(paramp->nodep(), ParamTypeDType)
-                      ? findIdFallbackSkipMemberDType(m_curSymp, refp->name())
-                      : nullptr;
-            if (typep && isTypeDecl(typep->nodep())
-                && !isTypeDecl(m_curSymp->findIdFallback(refp->name())->nodep())) {
-                refp->replaceWith(new AstRefDType{refp->fileline(), refp->name()});
-                VL_DO_DANGLING(pushDeletep(refp), refp);
+            const VSymEnt* const visiblep = paramp && VN_IS(paramp->nodep(), ParamTypeDType)
+                                                ? m_curSymp->findIdFallback(refp->name())
+                                                : nullptr;
+            if (visiblep && VN_IS(visiblep->nodep(), Var)
+                && refp->fileline()->tokenNum() < visiblep->nodep()->fileline()->tokenNum()) {
+                const VSymEnt* const typep
+                    = findIdFallbackSkipMemberDType(m_curSymp, refp->name());
+                if (typep && isTypeDecl(typep->nodep())) {
+                    refp->replaceWith(new AstRefDType{refp->fileline(), refp->name()});
+                    VL_DO_DANGLING(pushDeletep(refp), refp);
+                }
             }
         }
         {
@@ -5144,6 +5147,19 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 && m_curSymp->isEnclosedBy(foundp->parentp(), m_modSymp)
                 && nodep->fileline()->tokenNum() < laterVarp->fileline()->tokenNum()) {
                 foundp = nullptr;
+            }
+            // A later local declaration does not hide a visible outer declaration
+            // (IEEE 1800-2023 6.21, 23.9 and 26.3). Class typedefs use the same search.
+            if (foundp && first && !m_ds.m_dotp && VN_IS(foundp->nodep(), Var)
+                && (VN_IS(foundp->parentp()->nodep(), NodeFTask)
+                    || VN_IS(foundp->parentp()->nodep(), Begin)
+                    || (m_resolvingTypedef && VN_IS(foundp->parentp()->nodep(), Class)))
+                && foundp->parentp()->fallbackp()
+                && nodep->fileline()->tokenNum() < foundp->nodep()->fileline()->tokenNum()) {
+                if (VSymEnt* const outerp
+                    = foundp->parentp()->fallbackp()->findIdFallback(nodep->name())) {
+                    foundp = outerp;
+                }
             }
             if (!foundp && m_ds.m_dotp && isDotThisReference(m_ds.m_dotp)) {
                 const AstClass* const classp = VN_CAST(m_ds.m_dotSymp->nodep(), Class);

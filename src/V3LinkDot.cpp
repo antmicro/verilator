@@ -3506,6 +3506,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
     };
 
     // STATE
+    // Fileline of the array name of a select in a dotted reference
+    std::unordered_map<const AstCellArrayRef*, FileLine*> m_arrayNameFl;
     uint32_t m_nextAssertId = 0;  // IDs shared by controls targeting one declaration
     uint32_t m_nextHierInoutId = 0;  // Allocate only for cells on a selected path
     LinkDotState* const m_statep;  // State, including dotted symbol table
@@ -5429,7 +5431,6 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     m_ds.m_dotIfaceVarp = nullptr;
                     m_ds.m_dotPos = DP_SCOPE;
                     UINFO(9, indent() << "modport -> iface varref " << foundp->nodep());
-                    // We lose the modport name here, so we cannot detect mismatched modports.
                     AstNodeExpr* newp;
                     if (cellScope.empty()) {
                         newp = new AstVarRef{nodep->fileline(), ifaceRefVarp, VAccess::READ};
@@ -5444,14 +5445,28 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     // AstDot must visit another ParseRef or FTaskRef before restoring DotStates.
                     // That final reference consumes CellArrayRef by constructing AstUnlinkedRef;
                     // V3Param then resolves its array index.
-                    if (cellarrayrefp && lastStates.m_dotPos == DP_FINAL) {
-                        UINFO(9, indent() << "Array modport to SelBit " << cellarrayrefp);
-                        while (AstNodeExpr* const selp = cellarrayrefp->selp()) {
-                            newp = new AstSelBit{cellarrayrefp->fileline(), newp,
-                                                 selp->unlinkFrBack()};
-                            newp->user3(true);  // Don't process again
+                    // In a hierarchical reference the array select is the last cell
+                    AstCellRef* const cellrefp = VN_CAST(m_ds.m_unlinkedScopep, CellRef);
+                    AstCellArrayRef* const lastArrayRefp
+                        = cellrefp ? VN_CAST(cellrefp->exprp(), CellArrayRef) : cellarrayrefp;
+                    // V3Param specializes pins using the referenced interface variable.
+                    const bool isPin = m_ds.m_dotp && VN_IS(m_ds.m_dotp->backp(), Pin);
+                    if (lastArrayRefp && lastStates.m_dotPos == DP_FINAL
+                        && (!isPin || cellarrayrefp)) {
+                        // Resolve enclosing instance indices in their parameterized scope.
+                        // The final select applies to the interface variable itself.
+                        const auto flIt = m_arrayNameFl.find(lastArrayRefp);
+                        if (flIt != m_arrayNameFl.end()) newp->fileline(flIt->second);
+                        if (cellrefp && VN_IS(newp, VarXRef)) {
+                            newp = new AstUnlinkedRef{newp->fileline(), newp, newp->name(),
+                                                      cellrefp->cellp()->unlinkFrBack()};
                         }
-                        VL_DO_DANGLING(pushDeletep(cellarrayrefp->unlinkFrBack()), cellarrayrefp);
+                        while (AstNodeExpr* const selp = lastArrayRefp->selp()) {
+                            newp = new AstSelBit{lastArrayRefp->fileline(), newp,
+                                                 selp->unlinkFrBack()};
+                            newp->user3(true);
+                        }
+                        pushDeletep(m_ds.m_unlinkedScopep->unlinkFrBack());
                         m_ds.m_unlinkedScopep = nullptr;
                     } else if (m_ds.m_unresolvedCell && m_ds.m_unlinkedScopep
                                && lastStates.m_dotPos == DP_FINAL) {
@@ -5459,6 +5474,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                                   m_ds.m_unlinkedScopep->unlinkFrBack()};
                         m_ds.m_unlinkedScopep = nullptr;
                         m_ds.m_unresolvedCell = false;
+                    }
+                    if (lastStates.m_dotPos == DP_FINAL && !m_ds.m_unlinkedScopep && m_ds.m_dotp
+                        && !isPin) {
+                        // Keep the modport as a member selection; V3Width types the value with it
+                        newp = new AstMemberRef{newp->fileline(), newp, VFlagChildDType{},
+                                                nodep->name()};
                     }
                     nodep->replaceWith(newp);
                     VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -6492,6 +6513,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             } else {
                 AstCellArrayRef* const newp
                     = new AstCellArrayRef{nodep->fileline(), nodep->fromp()->name(), exprp};
+                m_arrayNameFl.emplace(newp, nodep->fromp()->fileline());
                 nodep->replaceWith(newp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
             }
@@ -7616,6 +7638,23 @@ class LinkDotResolveVisitor final : public VNVisitor {
     void visit(AstIfaceRefDType* nodep) override {
         if (nodep->user3SetOnce()) return;
         LINKDOT_VISIT_START();
+        // A modport type in a class parameter has no variable to link it. After
+        // specialization its declaration belongs to the elaborated interface.
+        if (nodep->isModport() && (m_statep->forPrimary() || m_statep->forParamed())) {
+            AstNodeModule* const ifacep = nodep->ifaceViaCellp();
+            if (ifacep && !ifacep->dead() && m_statep->existsNodeSym(ifacep)
+                && (!nodep->modportp() || nodep->modportp()->aboveLoopp() != ifacep)) {
+                VSymEnt* const symp
+                    = m_statep->getNodeSym(ifacep)->findIdFlat(nodep->modportName());
+                nodep->modportp(symp ? VN_CAST(symp->nodep(), Modport) : nullptr);
+                if (!nodep->modportp()) {
+                    nodep->modportFileline()->v3error("Modport not found under interface "
+                                                      << nodep->prettyNameQ(nodep->ifaceName())
+                                                      << ": "
+                                                      << nodep->prettyNameQ(nodep->modportName()));
+                }
+            }
+        }
         if (nodep->paramsp()) {
             // If there is no parameters, there is no need to visit this node.
             AstIface* const ifacep = VN_AS(nodep->ifacep(), Iface);

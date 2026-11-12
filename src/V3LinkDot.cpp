@@ -3763,6 +3763,15 @@ class LinkDotResolveVisitor final : public VNVisitor {
             m_ds.m_dotErr = true;
         }
     }
+    static bool underGenerate(const AstNode* nodep) {
+        for (const AstNode* parentp = nodep->aboveLoopp(); parentp && !VN_IS(parentp, NodeModule);
+             parentp = parentp->aboveLoopp()) {
+            if (VN_IS(parentp, GenIf) || VN_IS(parentp, GenCase) || VN_IS(parentp, GenFor)) {
+                return true;
+            }
+        }
+        return false;
+    }
     AstVar* findIfaceTopVarp(AstNode* nodep, VSymEnt* parentEntp, const string& name) {
         const string findName = name + "__Viftop";
         VSymEnt* const ifaceSymp = parentEntp->findIdFallback(findName);
@@ -5582,7 +5591,13 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 }
             }
             if (!ok) {
-                if (m_insideClassExtParam) {
+                if (m_statep->forPrimary() && m_ds.m_dotPos != DP_NONE && underGenerate(nodep)) {
+                    // V3Param may delete this generate branch, and selects the upward
+                    // reference target per specialization; resolve after it
+                    UINFO(9, indent() << "deferring until post-V3Param: " << nodep);
+                    m_ds.m_unresolvedClass = true;
+                    m_ds.m_dotPos = DP_MEMBER;
+                } else if (m_insideClassExtParam) {
                     // Don't throw error if the reference is inside a class that extends a param,
                     // because some members can't be linked in such a case. m_insideClassExtParam
                     // may be true only in the first stage of linking.
@@ -6397,6 +6412,30 @@ class LinkDotResolveVisitor final : public VNVisitor {
     void visit(AstSelBit* nodep) override {
         if (nodep->user3SetOnce()) return;
         LINKDOT_VISIT_START();
+        if (!m_statep->forPrimary() && (m_ds.m_dotPos == DP_SCOPE || m_ds.m_dotPos == DP_FIRST)) {
+            // After V3Param a cell array is split into cells named by the index
+            AstParseRef* const refp = VN_CAST(nodep->fromp(), ParseRef);
+            int32_t index;
+            // The same syntax selects a data array element before a member. Only probe
+            // split instance names for constants that can represent an instance index.
+            if (refp && V3LinkDot::cellArrayIndex(nodep->bitp(), index)) {
+                const std::string cellName
+                    = refp->name() + "__BRA__" + AstNode::encodeNumber(index) + "__KET__";
+                VSymEnt* const lookupSymp = m_ds.m_dotPos == DP_FIRST ? m_curSymp : m_ds.m_dotSymp;
+                // An upward reference is searched from the first component's name
+                if (lookupSymp
+                    && (lookupSymp->findIdFallback(cellName)
+                        || (m_ds.m_dotPos == DP_FIRST
+                            && !lookupSymp->findIdFallback(refp->name())))) {
+                    UINFO(9, indent() << "split cell array select " << cellName);
+                    refp->name(cellName);
+                    nodep->replaceWith(refp->unlinkFrBack());
+                    VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                    iterate(refp);
+                    return;
+                }
+            }
+        }
         const bool dotFinal = m_ds.m_dotPos == DP_FINAL;
         iterateAndNextNull(nodep->fromp());
         if (m_ds.m_unresolvedClass) {
@@ -7497,12 +7536,36 @@ class LinkDotResolveVisitor final : public VNVisitor {
     void visit(AstCellRef* nodep) override {
         LINKDOT_VISIT_START();
         UINFO(5, indent() << "visit " << nodep);
-        iterateChildren(nodep);
+        if (m_statep->forParamed() && (m_ds.m_dotPos == DP_FIRST || m_ds.m_dotPos == DP_SCOPE)) {
+            // A later component was deferred after this part of the scope had already linked.
+            iterate(nodep->cellp());
+            if (m_ds.m_dotPos == DP_FIRST) m_ds.m_dotPos = DP_SCOPE;
+            if (!m_ds.m_dotErr) iterate(nodep->exprp());
+        } else {
+            iterateChildren(nodep);
+        }
     }
     void visit(AstCellArrayRef* nodep) override {
         LINKDOT_VISIT_START();
         UINFO(5, indent() << "visit " << nodep);
-        // Expression already iterated
+        if (m_statep->forParamed() && (m_ds.m_dotPos == DP_FIRST || m_ds.m_dotPos == DP_SCOPE)) {
+            // V3Param evaluated the indices. Look up the selected scope before resolving its RHS.
+            string name = nodep->name();
+            for (const AstNodeExpr* const selp : nodep->selpList()) {
+                int32_t index;
+                if (!V3LinkDot::cellArrayIndex(selp, index)) {
+                    nodep->v3error("Could not expand constant selection inside dotted reference: "
+                                   << selp->prettyNameQ());
+                    m_ds.m_dotErr = true;
+                    return;
+                }
+                name += "__BRA__" + AstNode::encodeNumber(index) + "__KET__";
+            }
+            AstParseRef* const refp = new AstParseRef{nodep->fileline(), name};
+            nodep->replaceWith(refp);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            iterate(refp);
+        }
     }
     void visit(AstUnlinkedRef* nodep) override {
         LINKDOT_VISIT_START();
@@ -7610,6 +7673,23 @@ public:
 
 //######################################################################
 // Link class functions
+
+// Instance ranges use signed 32-bit bounds; a constant index may have any declared width.
+bool V3LinkDot::cellArrayIndex(const AstNodeExpr* nodep, int32_t& index) {
+    const AstConst* const constp = VN_CAST(nodep, Const);
+    if (!constp || constp->num().isOpaque() || constp->num().isFourState()) return false;
+    const V3Number& num = constp->num();
+    if (constp->isSigned() && num.isNegative()) {
+        V3Number magnitude = num;
+        magnitude.opNegate(num);
+        if (!magnitude.fitsInUInt() || magnitude.toUInt() > 0x80000000U) return false;
+        index = -static_cast<int64_t>(magnitude.toUInt());
+    } else {
+        if (!num.fitsInUInt() || num.toUInt() > INT32_MAX) return false;
+        index = num.toUInt();
+    }
+    return true;
+}
 
 void V3LinkDot::dumpSubstep(const string& name) {
     if (dumpTreeEitherLevel() >= 9) {

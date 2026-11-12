@@ -58,6 +58,7 @@
 #include "V3Const.h"
 #include "V3EmitV.h"
 #include "V3HierBlock.h"
+#include "V3LinkDot.h"
 #include "V3LinkDotIfaceCapture.h"
 #include "V3MemberMap.h"
 #include "V3Os.h"
@@ -4123,14 +4124,14 @@ class ParamVisitor final : public VNVisitor {
         // Multi-dim iface arrays chain multiple selps via nextp(); constify each in place.
         for (AstNode* const sp : nodep->selpList()) { V3Const::constifyParamsEdit(sp); }
         std::vector<int> indices;
-        for (AstNode* const sp : nodep->selpList()) {
-            const AstConst* const constp = VN_CAST(sp, Const);
-            if (!constp) {
+        for (AstNodeExpr* const sp : nodep->selpList()) {
+            int32_t index;
+            if (!V3LinkDot::cellArrayIndex(sp, index)) {
                 nodep->v3error("Could not expand constant selection inside dotted reference: "
                                << sp->prettyNameQ());
                 return;
             }
-            indices.push_back(constp->toSInt());
+            indices.push_back(index);
         }
         // Nested iface-array ports may carry a __Viftop suffix that's not in m_unlinkedTxt.
         const string viftopSuffix = "__Viftop";

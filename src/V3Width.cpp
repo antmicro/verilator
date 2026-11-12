@@ -4801,18 +4801,30 @@ class WidthVisitor final : public VNVisitor {
             nodep->dtypeSetDouble();
             expDTypep = nodep->findDoubleDType();
         } else {
-            // Take width as maximum across all items
+            // Size integral membership comparisons at a common width. An unsigned operand
+            // also makes the comparison unsigned; arrays contribute their element type.
             int width = nodep->exprp()->width();
             int mwidth = nodep->exprp()->widthMin();
             bool isFourstate = nodep->exprp()->dtypep()->isFourstate();
+            bool isSigned = nodep->exprp()->isSigned();
             for (const AstNode* const itemp : nodep->itemspList()) {
                 width = std::max(width, itemp->width());
                 mwidth = std::max(mwidth, itemp->widthMin());
                 isFourstate |= itemp->dtypep()->isFourstate();
+                if (m_constraintp) continue;  // Constraints use the solver's comparison lowering
+                const AstNodeDType* const dtp = itemp->dtypep()->skipRefp();
+                if (const AstInsideRange* const rangep = VN_CAST(itemp, InsideRange)) {
+                    isSigned
+                        &= (VN_IS(rangep->lhsp(), Unbounded) || rangep->lhsp()->isSigned())
+                           && (VN_IS(rangep->rhsp(), Unbounded) || rangep->rhsp()->isSigned());
+                } else {
+                    isSigned &= (dtp->isNonPackedArray() ? dtp->subDTypep()->skipRefp() : dtp)
+                                    ->isSigned();
+                }
             }
             nodep->dtypeSetBit();
-            const VSigning numeric = nodep->exprp()->dtypep()->numeric();
-            expDTypep = nodep->findBitOrLogicDType(width, mwidth, numeric, isFourstate);
+            expDTypep = nodep->findBitOrLogicDType(width, mwidth, VSigning::fromBool(isSigned),
+                                                   isFourstate);
         }
 
         iterateCheck(nodep, "Inside expression", nodep->exprp(), CONTEXT_DET, FINAL, expDTypep,
@@ -4856,10 +4868,11 @@ class WidthVisitor final : public VNVisitor {
         for (AstNodeExpr* const itemp : nodep->itemspList()) {
             AstNodeExpr* inewp;
             if (exprStmtp) {
-                inewp = insideItem(nodep, exprStmtp, itemp);
+                inewp = insideItem(nodep, exprStmtp, itemp, expDTypep->isSigned());
                 exprStmtp = nullptr;
             } else {
-                inewp = insideItem(nodep, exprp->cloneTreePure(false), itemp);
+                inewp
+                    = insideItem(nodep, exprp->cloneTreePure(false), itemp, expDTypep->isSigned());
             }
             if (!inewp) continue;
             newp = newp ? new AstLogOr{nodep->fileline(), newp, inewp} : inewp;
@@ -4870,7 +4883,8 @@ class WidthVisitor final : public VNVisitor {
         nodep->replaceWith(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
-    AstNodeExpr* insideItem(AstNode* nodep, AstNodeExpr* exprp, AstNodeExpr* itemp) {
+    AstNodeExpr* insideItem(AstNode* nodep, AstNodeExpr* exprp, AstNodeExpr* itemp,
+                            bool signedContext = true) {
         const AstNodeDType* const itemDtp = itemp->dtypep()->skipRefp();
         if (AstInsideRange* const irangep = VN_CAST(itemp, InsideRange)) {
             // Similar logic in V3Case
@@ -4884,6 +4898,41 @@ class WidthVisitor final : public VNVisitor {
                 return nullptr;
             }
             // Unsupported in parameters
+            AstNodeDType* const elemDtp = itemDtp->subDTypep()->skipRefp();
+            const AstBasicDType* const elemBasicp = elemDtp->basicp();
+            const AstBasicDType* const exprBasicp = exprp->dtypep()->basicp();
+            const bool wider = elemBasicp && elemBasicp->isIntegralOrPacked() && exprBasicp
+                               && exprBasicp->isIntegralOrPacked()
+                               && exprp->width() > elemDtp->width();
+            const auto* const exprClassp = VN_CAST(exprp->dtypep()->skipRefp(), ClassRefDType);
+            const auto* const elemClassp = VN_CAST(elemDtp, ClassRefDType);
+            const bool baseHandle
+                = exprClassp && elemClassp && exprClassp->classp() != elemClassp->classp()
+                  && AstClass::isClassDerivedFrom(elemClassp->classp(), exprClassp->classp());
+            if ((wider || baseHandle) && !m_constraintp) {
+                // Compare without narrowing the value to the element width or derived class.
+                FileLine* const fl = nodep->fileline();
+                AstLambdaArgRef* const argp = new AstLambdaArgRef{fl, "__Vitem", false};
+                argp->dtypep(elemDtp);
+                AstNodeExpr* elementp = argp->cloneTreePure(false);
+                if (wider) {
+                    if (signedContext && exprp->isSigned() && elemDtp->isSigned()) {
+                        elementp = new AstExtendS{fl, elementp, exprp->width()};
+                    } else {
+                        elementp = new AstExtend{fl, elementp, exprp->width()};
+                    }
+                }
+                AstLambdaArgRef* const indexp = new AstLambdaArgRef{fl, "__Vindex", true};
+                indexp->dtypeSetUInt32();
+                AstWith* const withp = new AstWith{fl, indexp, argp, elementp};
+                withp->dtypeFrom(elementp);
+                AstCMethodHard* const callp
+                    = new AstCMethodHard{fl, itemp->unlinkFrBack(), VCMethod::ARRAY_INSIDE, exprp};
+                callp->withp(withp);
+                callp->dtypeSetBit();
+                callp->didWidth(true);
+                return callp;
+            }
             AstNodeExpr* const inewp = new AstCMethodHard{nodep->fileline(), itemp->unlinkFrBack(),
                                                           VCMethod::ARRAY_INSIDE, exprp};
             iterateCheckTyped(nodep, "inside value", exprp, itemDtp->subDTypep(), BOTH);

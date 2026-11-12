@@ -1163,6 +1163,11 @@ public:
     bool inside(const T_Value& value) const {
         return std::find(m_deque.cbegin(), m_deque.cend(), value) != m_deque.cend();
     }
+    template <typename T_Needle, typename T_Convert>
+    bool inside(const T_Needle& value, T_Convert convert) const {
+        return std::any_of(m_deque.cbegin(), m_deque.cend(),
+                           [&](const auto& element) { return convert(0, element) == value; });
+    }
 
     // Index of $, signed so $-relative indices do not wrap
     int32_t lastIndex() const { return static_cast<int32_t>(m_deque.size()) - 1; }
@@ -1625,6 +1630,11 @@ public:
     bool inside(const T_Value& value) const {
         return std::any_of(m_map.cbegin(), m_map.cend(),
                            [&](const auto& pair) { return pair.second == value; });
+    }
+    template <typename T_Needle, typename T_Convert>
+    bool inside(const T_Needle& value, T_Convert convert) const {
+        return std::any_of(m_map.cbegin(), m_map.cend(),
+                           [&](const auto& pair) { return convert(0, pair.second) == value; });
     }
     // Return first element.  Verilog: function int first(ref index);
     int first(T_Key& indexr) const {
@@ -2097,6 +2107,11 @@ public:
     // inside (set membership operator)
     bool inside(const T_Value& value) const {
         return std::find(std::begin(m_storage), std::end(m_storage), value) != std::end(m_storage);
+    }
+    template <typename T_Needle, typename T_Convert>
+    bool inside(const T_Needle& value, T_Convert convert) const {
+        return std::any_of(std::begin(m_storage), std::end(m_storage),
+                           [&](const auto& element) { return convert(0, element) == value; });
     }
 
     void sort() { std::sort(std::begin(m_storage), std::end(m_storage)); }

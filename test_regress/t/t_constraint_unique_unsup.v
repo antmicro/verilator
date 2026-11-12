@@ -11,13 +11,13 @@ class C;
   rand bit sel;
 
   constraint sz {q.size() == 3;}
-  // A container sized at run time has no element count to guard on
+  // A guarded queue is supported even when its size is solved at run time
   constraint cond_dyn {
     if (sel) {
       unique {q};
     }
   }
-  // A scalar cannot be made distinct from the elements of an array
+  // Mixing scalar and array operands is currently unsupported
   constraint scalar_vs_array {unique {x, arr};}
 endclass
 

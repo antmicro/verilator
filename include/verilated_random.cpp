@@ -1083,30 +1083,36 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
     return result;
 }
 
+template <typename T_Names>
+std::string VlRandomizer::uniqueGroupExpr(const T_Names& names) const {
+    size_t count = 0;
+    std::ostringstream operands;
+    for (const auto& operand : names) {
+        const auto it = findUniqueVar(operand);
+        if (it != m_vars.end()) count += it->second->emitElements(operands, m_arr_vars);
+    }
+    return count < 2 ? std::string{} : "(__Vbv (distinct" + operands.str() + "))";
+}
+
+template <typename T_Operand>
+std::string VlRandomizer::guardedUniqueExpr(std::initializer_list<T_Operand> names) const {
+    const std::string expr = uniqueGroupExpr(names);
+    return expr.empty() ? "#b1" : expr;
+}
+
+std::string VlRandomizer::uniqueExpr(std::initializer_list<const char*> names) const {
+    return guardedUniqueExpr(names);
+}
+
+std::string VlRandomizer::uniqueExpr(bool, std::initializer_list<UniqueOperand> operands) const {
+    return guardedUniqueExpr(operands);
+}
+
 std::vector<std::string> VlRandomizer::buildUniqueExprs() const {
     std::vector<std::string> exprs;
-    if (m_uniqueArrays.empty()) return exprs;
-    const auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
-    for (const auto& keyArrNames : m_uniqueArrays) {
-        uint32_t matchingElementsCount = 0;
-        std::ostringstream varsString;
-
-        for (const auto& baseName : keyArrNames.second) {
-            const auto it = m_vars.find(baseName);
-            if (it == m_vars.end()) continue;
-            const VlRandomVar& var = *it->second;
-            // Select the elements the array actually holds now, by their own index
-            // or key, rather than by ordinal position
-            var.setArrayInfo(arrVarsp);
-            // 'distinct' needs at least two operands; fewer elements are trivially unique
-            matchingElementsCount += var.countMatchingElements(*arrVarsp, baseName);
-            var.emitGetValue(varsString);
-        }
-
-        if (matchingElementsCount < 2) continue;
-        std::ostringstream os;
-        os << "(__Vbv (distinct " << varsString.str() << "))";
-        exprs.push_back(os.str());
+    for (const auto& group : m_uniqueArrays) {
+        const std::string expr = uniqueGroupExpr(group.second);
+        if (!expr.empty()) exprs.push_back(expr);
     }
     return exprs;
 }

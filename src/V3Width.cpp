@@ -4868,6 +4868,49 @@ class WidthVisitor final : public VNVisitor {
                 return nullptr;
             }
             // Unsupported in parameters
+            AstNodeDType* const elemDtp = itemDtp->subDTypep()->skipRefp();
+            const AstBasicDType* const elemBasicp = elemDtp->basicp();
+            const AstBasicDType* const exprBasicp = exprp->dtypep()->basicp();
+            const bool wider = elemBasicp && elemBasicp->isIntegralOrPacked() && exprBasicp
+                               && exprBasicp->isIntegralOrPacked()
+                               && exprp->width() > elemDtp->width();
+            if (wider && !m_constraintp) {
+                // A wider value matches if it fits in the element type and the array has the
+                // truncated value. The '&&' evaluates exprp once, before the temp reads.
+                FileLine* const fl = nodep->fileline();
+                const int width = exprp->width();
+                const int elemWidth = elemDtp->width();
+                const bool isSigned = exprp->isSigned() && elemDtp->isSigned();
+                AstExprStmt* const exprStmtp = VN_CAST(exprp, ExprStmt);
+                AstNodeExpr* const readp = exprStmtp ? exprStmtp->resultp() : exprp;
+                V3Number maxNum{fl, width, 0};
+                maxNum.setMask(isSigned ? elemWidth - 1 : elemWidth);
+                AstNodeExpr* fitsp;
+                if (isSigned) {
+                    V3Number minNum{fl, width, 0};
+                    minNum.opNot(maxNum);
+                    AstNodeExpr* const gtep = new AstGteS{fl, exprp, new AstConst{fl, minNum}};
+                    AstNodeExpr* const ltep
+                        = new AstLteS{fl, readp->cloneTreePure(false), new AstConst{fl, maxNum}};
+                    gtep->dtypeSetBit();
+                    ltep->dtypeSetBit();
+                    fitsp = new AstLogAnd{fl, gtep, ltep};
+                } else {
+                    fitsp = new AstLte{fl, exprp, new AstConst{fl, maxNum}};
+                }
+                fitsp->dtypeSetBit();
+                AstNodeExpr* const selp
+                    = new AstSel{fl, readp->cloneTreePure(false), 0, elemWidth};
+                selp->dtypep(itemDtp->subDTypep());
+                selp->didWidth(true);
+                AstNodeExpr* const inewp
+                    = new AstCMethodHard{fl, itemp->unlinkFrBack(), VCMethod::ARRAY_INSIDE, selp};
+                inewp->dtypeSetBit();
+                inewp->didWidth(true);
+                AstNodeExpr* const andp = new AstLogAnd{fl, fitsp, inewp};
+                andp->dtypeSetBit();
+                return andp;
+            }
             AstNodeExpr* const inewp = new AstCMethodHard{nodep->fileline(), itemp->unlinkFrBack(),
                                                           VCMethod::ARRAY_INSIDE, exprp};
             iterateCheckTyped(nodep, "inside value", exprp, itemDtp->subDTypep(), BOTH);

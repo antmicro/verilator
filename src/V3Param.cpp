@@ -339,6 +339,7 @@ class ParamProcessor final {
     // Generated modules by this visitor is not included
     VStringSet m_allModuleNames;
 
+    std::unordered_map<const AstNode*, size_t> m_paramOrder;  // Declaration order per module
     CloneMap m_originalParams;  // Map between parameters of copied parameteized classes and their
                                 // original nodes
 
@@ -384,13 +385,15 @@ class ParamProcessor final {
 
     // METHODS
 
-    static void makeSmallNames(AstNodeModule* modp) {
+    void makeSmallNames(AstNodeModule* modp) {
         std::vector<int> usedLetter;
         usedLetter.resize(256);
+        size_t ordinal = 0;
         // Pass 1, assign first letter to each gparam's name
         for (AstNode* const stmtp : modp->stmtspList()) {
             if (AstVar* const varp = VN_CAST(stmtp, Var)) {
                 if (varp->isGParam() || varp->isIfaceRef()) {
+                    m_paramOrder[varp] = ordinal++;
                     char ch = varp->name()[0];
                     ch = std::toupper(ch);
                     if (ch < 'A' || ch > 'Z') ch = 'Z';
@@ -398,13 +401,14 @@ class ParamProcessor final {
                     usedLetter[static_cast<int>(ch)]++;
                 }
             } else if (AstParamTypeDType* const typep = VN_CAST(stmtp, ParamTypeDType)) {
+                m_paramOrder[typep] = ordinal++;
                 const char ch = 'T';
                 typep->user3(usedLetter[static_cast<int>(ch)] * 256 + ch);
                 usedLetter[static_cast<int>(ch)]++;
             }
         }
     }
-    static string paramSmallName(AstNodeModule* modp, AstNode* varp) {
+    string paramSmallName(AstNodeModule* modp, AstNode* varp) {
         if (varp->user3() <= 1) makeSmallNames(modp);
         int index = varp->user3() / 256;
         const char ch = varp->user3() & 255;
@@ -645,7 +649,7 @@ class ParamProcessor final {
     void collectPins(CloneMap* clonemapp, AstNodeModule* modp, bool originalIsCopy) {
         // Grab all I/O so we can remap our pins later
         for (AstNode* const stmtp : modp->stmtspList()) {
-            const AstNode* originalParamp = nullptr;
+            AstNode* originalParamp = nullptr;
             if (AstVar* const varp = VN_CAST(stmtp, Var)) {
                 if (varp->isIO() || varp->isGParam() || varp->isIfaceRef()) {
                     // Cloning saved a pointer to the new node for us, so just follow that link.
@@ -654,8 +658,14 @@ class ParamProcessor final {
             } else if (AstParamTypeDType* const ptp = VN_CAST(stmtp, ParamTypeDType)) {
                 if (ptp->isGParam()) originalParamp = ptp->clonep();
             }
-            if (originalIsCopy) originalParamp = m_originalParams[originalParamp];
-            if (originalParamp) clonemapp->emplace(originalParamp, stmtp);
+            if (originalIsCopy) {
+                const auto it = m_originalParams.find(originalParamp);
+                originalParamp = it == m_originalParams.end() ? nullptr : it->second;
+            }
+            if (originalParamp) {
+                clonemapp->emplace(originalParamp, stmtp);
+                m_originalParams[stmtp] = originalParamp;
+            }
         }
     }
     void relinkPins(const CloneMap* clonemapp, AstPin* startpinp) {
@@ -679,11 +689,14 @@ class ParamProcessor final {
     }
     void relinkPinsByName(AstPin* startpinp, AstNodeModule* modp) {
         std::map<const string, AstVar*> nameToPin;
+        std::map<const string, AstParamTypeDType*> nameToTypePin;
         for (AstNode* const stmtp : modp->stmtspList()) {
             if (AstVar* const varp = VN_CAST(stmtp, Var)) {
                 if (varp->isIO() || varp->isGParam() || varp->isIfaceRef()) {
                     nameToPin.emplace(varp->name(), varp);
                 }
+            } else if (AstParamTypeDType* const ptp = VN_CAST(stmtp, ParamTypeDType)) {
+                if (ptp->isGParam()) nameToTypePin.emplace(ptp->name(), ptp);
             }
         }
         for (AstPin* const pinp : VNList<AstPin>{startpinp}) {
@@ -692,6 +705,11 @@ class ParamProcessor final {
                 UASSERT_OBJ(varIt != nameToPin.end(), varp,
                             "Not found in " << modp->prettyNameQ());
                 pinp->modVarp(varIt->second);
+            } else if (const AstParamTypeDType* const ptp = pinp->modPTypep()) {
+                const auto ptIt = vlstd::as_const(nameToTypePin).find(ptp->name());
+                UASSERT_OBJ(ptIt != nameToTypePin.end(), ptp,
+                            "Not found in " << modp->prettyNameQ());
+                pinp->modPTypep(ptIt->second);
             }
         }
     }
@@ -1033,76 +1051,6 @@ class ParamProcessor final {
         V3Stats::addStatSum("IfaceCapture, Ledger fixups in V3Param", fixedCount);
     }
 
-    class PinRelinkVisitor final : public VNVisitor {
-        const AstNodeModule* const m_rootp;  // module being cloned
-
-        void visit(AstCell* nodep) override {
-            UINFO(9, "PinRelinkVisitor::visit " << nodep);
-            // Don't relink Pins of the AstCell as:
-            // 1. It's not possible to define module inside another module-like node, so the
-            //   situation this Visitor is fixing cannot occur
-            // 2. Recursive modules are handled elsewhere.
-            //
-            // Although, those pins may internally have pins that need relinking,
-            // so we `iterateChildren`
-            iterateChildren(nodep);
-        }
-
-        void relinkPins(const AstNode* const parentp, VNList<AstPin> list,
-                        bool relinkRoot = false) {
-            if (parentp && (relinkRoot || parentp != m_rootp) && parentp->clonep()) {
-                for (AstPin* const pinp : list) {
-                    UINFO(9, "[PinRelinkVisitor] Relinking: " << pinp);
-                    pinp->cloneRelinkGen();
-                }
-            }
-        }
-
-        void visit(AstClassRefDType* refp) override {
-            UINFO(9, "PinRelinkVisitor::visit " << refp << " parent=" << refp->classp());
-            relinkPins(refp->classp(), refp->paramspList());
-            iterateChildren(refp);
-        }
-
-        void visit(AstIfaceRefDType* refp) override {
-            UINFO(9, "PinRelinkVisitor::visit " << refp << " parent=" << refp->ifacep());
-            relinkPins(refp->ifacep(), refp->paramspList(), true);
-            iterateChildren(refp);
-        }
-
-        void visit(AstClassOrPackageRef* refp) override {
-            UINFO(9,
-                  "PinRelinkVisitor::visit " << refp << " parent=" << refp->classOrPackageNodep());
-            relinkPins(refp->classOrPackageNodep(), refp->paramspList());
-            iterateChildren(refp);
-        }
-
-        void visit(AstRefDType* refp) override {
-            UINFO(9, "PinRelinkVisitor::visit " << refp);
-            relinkPins(refp->classOrPackagep(), refp->paramspList());
-            iterateChildren(refp);
-        }
-
-        void visit(AstConfigUse* nodep) override {  // LCOV_EXCL_START
-            // For now this is impossible (as config with params is unsupported, but developer that
-            // will implement them, should stop here and think about this edge case
-            UINFO(9, "PinRelinkVisitor::visit " << nodep);
-            UASSERT_OBJ(!nodep->paramsp(), nodep,
-                        "Parametrized ConfigUse should be rejected by parser");
-        }  // LCOV_EXCL_STOP
-
-        void visit(AstNode* nodep) override { iterateChildren(nodep); }
-
-        explicit PinRelinkVisitor(AstNodeModule* modp)
-            : m_rootp{modp} {
-            UINFO(9, "PinRelinkVisitor::apply root=" << modp);
-            iterate(modp);
-        }
-
-    public:
-        static void apply(AstNodeModule* modp) { PinRelinkVisitor{modp}; }
-    };
-
     // Return true on success, false on error
     bool deepCloneModule(AstNodeModule* srcModp, AstNode* ifErrorp, AstPin* paramsp,
                          const string& newname, const IfaceRefRefs& ifaceRefRefs) {
@@ -1115,11 +1063,6 @@ class ParamProcessor final {
         } else {
             newModp = srcModp->cloneTree(false);
         }
-        // AstPin normally retains links to external module formals across cloning. For a cloned
-        // module nodes, relink parameter pins whose formals were cloned with that module node
-        // while clonep() is still valid, so nested parameterized classes link to original
-        // module node's parameter formals.
-        PinRelinkVisitor::apply(newModp);
 
         // Mark the source module as a parameterized template now that a specialized
         // clone exists.  This suppresses width/type errors on the unresolved template
@@ -2122,6 +2065,20 @@ class ParamProcessor final {
 
         UASSERT_OBJ(classp, nodep, "Class or interface ref has no classp/ifacep");
 
+        // A self-reference in a specialized class still instantiates its template.
+        // Match cloned formals to that template before filling omitted arguments.
+        for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
+            AstNode* const formalp
+                = pinp->modVarp() ? static_cast<AstNode*>(pinp->modVarp()) : pinp->modPTypep();
+            const auto it = m_originalParams.find(formalp);
+            if (it == m_originalParams.end() || it->second->aboveLoopp() != classp) continue;
+            if (pinp->modVarp()) {
+                pinp->modVarp(VN_AS(it->second, Var));
+            } else {
+                pinp->modPTypep(VN_AS(it->second, ParamTypeDType));
+            }
+        }
+
         // Get the parameter list for this class
         m_classTypeParams.clear();
         m_paramIndex.clear();
@@ -2254,18 +2211,33 @@ class ParamProcessor final {
                     V3Const::constifyParamsEdit(pinp);
                 }
             }
+            // The spelling of named arguments cannot change specialization identity.
+            // Use the formal declaration order for both positional and named arguments.
+            std::vector<std::pair<size_t, string>> parts;
             for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
+                AstNode* formalp = pinp->modVarp();
+                string part;
                 if (AstParamTypeDType* const modptp = pinp->modPTypep()) {
                     if (!overridingTypePins.count(pinp)) continue;
                     AstNodeDType* const typep = VN_AS(pinp->exprp(), NodeDType);
-                    longname += "_" + paramSmallName(srcModp, modptp)
-                                + paramValueNumber(typep->skipRefToNonRefp());
+                    formalp = modptp;
+                    part = "_" + paramSmallName(srcModp, modptp)
+                           + paramValueNumber(typep->skipRefToNonRefp());
                     any_overrides = true;
-                    continue;
+                } else {
+                    cellPinCleanup(nodep, pinp, paramsp, srcModp, part, any_overrides,
+                                   overridingTypePins);
                 }
-                cellPinCleanup(nodep, pinp, paramsp, srcModp, longname /*ref*/,
-                               any_overrides /*ref*/, overridingTypePins /*ref*/);
+                if (!part.empty()) {
+                    const auto it = m_paramOrder.find(formalp);
+                    // Preserve pin order for synthesized formals outside the declaration list.
+                    const size_t rank = it != m_paramOrder.end() ? it->second : SIZE_MAX;
+                    parts.emplace_back(rank, std::move(part));
+                }
             }
+            std::stable_sort(parts.begin(), parts.end(),
+                             [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (const auto& part : parts) longname += part.second;
         }
         IfaceRefRefs ifaceRefRefs;
         cellInterfaceCleanup(pinsp, srcModp, longname /*ref*/, any_overrides /*ref*/,
@@ -2625,6 +2597,28 @@ public:
     void defparamValue(const string& path, AstNodeExpr* valuep) {
         m_deleter.pushDeletep(valuep);
         m_defparamValues[path] = valuep;
+    }
+
+    // Bind nested parameters to the declaration in the selected outer specialization.
+    AstClass* nestedClassp(AstClassOrPackageRef* scopep, const string& name, AstPin* pinsp,
+                           AstNodeModule* modp) {
+        if (!scopep) return nullptr;
+        AstClass* outerp = VN_CAST(scopep->classOrPackageSkipp(), Class);
+        if (!outerp) return nullptr;
+        AstClassRefDType* const typep = classRefDTypeOfNode(scopep->classOrPackageNodep());
+        if (typep && typep->paramsp()) {
+            outerp = VN_CAST(nodeDeparam(typep, outerp, modp, modp->someInstanceName()), Class);
+        } else if (scopep->paramsp()) {
+            outerp = VN_CAST(nodeDeparam(scopep, outerp, modp, modp->someInstanceName()), Class);
+        }
+        if (!outerp) return nullptr;
+        for (AstNode* const memberp : outerp->memberspList()) {
+            if (!VN_IS(memberp, Class) || memberp->name() != name) continue;
+            AstClass* const innerp = VN_AS(memberp, Class);
+            if (pinsp) relinkPinsByName(pinsp, innerp);
+            return innerp;
+        }
+        return nullptr;
     }
 
     // Find 'name' declared in classp or a class it extends, setting memberClassp to the declaring
@@ -3619,6 +3613,18 @@ class ParamVisitor final : public VNVisitor {
     }
 
     void visit(AstRefDType* nodep) override {
+        if (nodep->paramsp() && !nodep->classOrPackagep()) {
+            if (AstClass* const innerp
+                = m_processor.nestedClassp(VN_CAST(nodep->classOrPackageOpp(), ClassOrPackageRef),
+                                           nodep->name(), nodep->paramsp(), m_modp)) {
+                AstClassRefDType* const refp = new AstClassRefDType{
+                    nodep->fileline(), innerp, nodep->paramsp()->unlinkFrBackWithNext()};
+                nodep->replaceWith(refp);
+                pushDeletep(nodep);
+                iterate(refp);
+                return;
+            }
+        }
         const bool isCircular = isCircularType(nodep);
         // A module-body `typedef C#(Cfg)::t alias` the deferred pin/param walk
         // never reached would survive to V3Width unlinked. If its alias chain is
@@ -3929,7 +3935,25 @@ class ParamVisitor final : public VNVisitor {
         }
     }
 
+    bool specializeNestedClass(AstDot* dotp) {
+        if (!dotp->colon()) return false;
+        AstClassOrPackageRef* const innerRefp = VN_CAST(dotp->rhsp(), ClassOrPackageRef);
+        if (!innerRefp || !VN_IS(innerRefp->classOrPackageNodep(), Class)) return false;
+        AstClass* const innerp
+            = m_processor.nestedClassp(VN_CAST(dotp->lhsp(), ClassOrPackageRef), innerRefp->name(),
+                                       innerRefp->paramsp(), m_modp);
+        if (!innerp) return false;
+        innerRefp->classOrPackageNodep(innerp);
+        if (innerRefp->paramsp()) {
+            m_processor.nodeDeparam(innerRefp, innerp, m_modp, m_modp->someInstanceName());
+        }
+        dotp->replaceWith(innerRefp->unlinkFrBack());
+        pushDeletep(dotp);
+        return true;
+    }
+
     void visit(AstDot* nodep) override {
+        if (specializeNestedClass(nodep)) return;
         iterate(nodep->lhsp());
         // Check if it is a reference to a field of a parameterized class.
         // If so, the RHS should be updated, when the LHS is replaced

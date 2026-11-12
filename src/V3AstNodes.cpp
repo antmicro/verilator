@@ -3764,6 +3764,15 @@ void AstPatternItem::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isDefault);
     dumpJsonGen(str);
 }
+void AstPin::cloneRelink() {
+    // A recursive cell still instantiates its original module. Its pins therefore keep
+    // that module's formals even when those formals are part of the tree being cloned.
+    if ((modVarp() && modVarp()->clonep()) || (modPTypep() && modPTypep()->clonep())) {
+        if (VN_IS(aboveLoopp(), Cell)) return;
+    }
+    cloneRelinkGen();
+}
+
 void AstPin::dump(std::ostream& str) const {
     Super::dump(str);
     if (modVarp()) {

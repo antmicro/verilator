@@ -1475,6 +1475,18 @@ class CaptureVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         m_ignore.emplace(taskRefp);
     }
+    void visit(AstStructSel* nodep) override {
+        iterateChildren(nodep);
+        // A scope-randomized unpacked struct retains the value of its unmarked members.
+        if (!m_targetp && !nodep->memberp()->parentp()->packed()
+            && !nodep->memberp()->rand().isRandomizable()) {
+            // A random array index still selects among the stored member values.
+            nodep->user1(nodep->fromp()->exists(
+                [](const AstNodeSel* selp) { return selp->bitp() && selp->bitp()->user1(); }));
+        } else {
+            nodep->user1(anyOpRandDependent(nodep));
+        }
+    }
     void visit(AstNodeExpr* nodep) override {
         iterateChildren(nodep);
         // Recompute random-dependence, as capturing may have changed the children's marking
@@ -1567,39 +1579,31 @@ class RandomizeVisitor final : public VNVisitor {
     const std::unique_ptr<V3SolverLowering> m_solverp;  // Constraint solver lowering
 
     // METHODS
-    // Check if two nodes are semantically equivalent (not pointer equality):
-    static bool isSimilarNode(const AstNodeExpr* withExprp, const AstNodeExpr* argExprp) {
-        // VarRef: compare variable pointers
-        if (VN_IS(argExprp, VarRef) && VN_IS(withExprp, VarRef)) {
-            return VN_AS(withExprp, VarRef)->varp() == VN_AS(argExprp, VarRef)->varp();
+    // Match the read in the constraint to the storage passed by reference to std::randomize.
+    static bool isSimilarNode(const AstNode* readp, const AstNode* argp) {
+        if (!readp || !argp) return readp == argp;
+        if (readp->type() != argp->type()) return false;
+        if (const AstVarRef* const refp = VN_CAST(argp, VarRef)) {
+            return VN_AS(readp, VarRef)->varp() == refp->varp();
         }
-        // MemberRef: compare object and member (obj.y)
-        if (VN_IS(argExprp, MemberRef) && VN_IS(withExprp, MemberRef)) {
-            const AstMemberRef* const withRefp = VN_AS(withExprp, MemberRef);
-            const AstMemberRef* const argRefp = VN_AS(argExprp, MemberRef);
-            if (withRefp->varp() != argRefp->varp()) return false;
-            // Recursively compare the base object expression
-            return isSimilarNode(withRefp->fromp(), argRefp->fromp());
+        if (const AstMemberRef* const refp = VN_CAST(argp, MemberRef)) {
+            const AstMemberRef* const fieldp = VN_AS(readp, MemberRef);
+            return fieldp->varp() == refp->varp() && isSimilarNode(fieldp->fromp(), refp->fromp());
         }
-        // ArraySel: compare array base and index (arr[i])
-        if (VN_IS(argExprp, ArraySel) && VN_IS(withExprp, ArraySel)) {
-            const AstArraySel* const withASp = VN_AS(withExprp, ArraySel);
-            const AstArraySel* const argASp = VN_AS(argExprp, ArraySel);
-            // Before checking Sel type index, check if both are Const
-            if (VN_IS(withASp->bitp(), Const) && VN_IS(argASp->bitp(), Const)) {
-                const AstConst* const withIdxp = VN_AS(withASp->bitp(), Const);
-                const AstConst* const argIdxp = VN_AS(argASp->bitp(), Const);
-                return isSimilarNode(withASp->fromp(), argASp->fromp())
-                       && withIdxp->num().isCaseEq(argIdxp->num());
-            }
-            // Index must be Sel type, extract VarRef using fromp()
-            if (!VN_IS(withASp->bitp(), Sel) || !VN_IS(argASp->bitp(), Sel)) return false;
-            const AstNodeExpr* const withIdxp = VN_AS(withASp->bitp(), Sel)->fromp();
-            const AstNodeExpr* const argIdxp = VN_AS(argASp->bitp(), Sel)->fromp();
-            return isSimilarNode(withASp->fromp(), argASp->fromp())
-                   && isSimilarNode(withIdxp, argIdxp);
+        // Selects and pure index expressions have scalar operands. Compare the entire
+        // index, including any narrowing selects that width resolution inserted.
+        if (VN_IS(argp, Const))
+            return VN_AS(readp, Const)->num().isCaseEq(VN_AS(argp, Const)->num());
+        if (!VN_IS(argp, StructSel) && !VN_IS(argp, NodeUniop) && !VN_IS(argp, NodeBiop)
+            && !VN_IS(argp, NodeTriop))
+            return false;
+        if (const AstNodeSel* const selp = VN_CAST(readp, NodeSel)) {
+            if (!selp->bitp()->isPure()) return false;
         }
-        return false;
+        return readp->width() == argp->width() && readp->isSame(argp)
+               && isSimilarNode(readp->op1p(), argp->op1p())
+               && isSimilarNode(readp->op2p(), argp->op2p())
+               && isSimilarNode(readp->op3p(), argp->op3p());
     }
     AstVar* createStdRandomGenerator(AstNodeModule* const modp) {
         auto it = m_stdMap.find(modp);
@@ -2111,26 +2115,70 @@ class RandomizeVisitor final : public VNVisitor {
         markp->addNext(callp);
         return new AstIf{fl, new AstNot{fl, existsp}, markp};
     }
+    template <typename T_Func>
+    AstNodeStmt* randomizeStructMembers(AstNodeExpr* exprp, const AstStructDType* dtypep,
+                                        const T_Func& randomize) {
+        AstNodeStmt* stmtsp = nullptr;
+        for (AstMemberDType* const memberp : dtypep->memberspList()) {
+            // IEEE 1800-2023 18.4: only declared random members participate.
+            if (!memberp->rand().isRandomizable()) continue;
+            auto* const selp
+                = new AstStructSel{exprp->fileline(), exprp->cloneTree(false), memberp};
+            stmtsp = AstNode::addNextNull(stmtsp, randomize(selp));
+            if (!selp->backp()) pushDeletep(selp);
+        }
+        return stmtsp;
+    }
+
+    AstNodeStmt* newBasicStdStmtsp(AstNodeExpr* exprp, AstVar* stdrandp, AstVar* resultp) {
+        FileLine* const fl = exprp->fileline();
+        AstNodeDType* const dtypep = exprp->dtypep()->skipRefToEnump();
+        AstNodeDType* leafp = dtypep;
+        while (leafp->isNonPackedArray()) leafp = leafp->subDTypep()->skipRefToEnump();
+        if (const auto* const structp = VN_CAST(leafp, StructDType)) {
+            if (!structp->packed()) {
+                auto randomize = [&](AstNodeExpr* fieldp) {
+                    return newBasicStdStmtsp(fieldp, stdrandp, resultp);
+                };
+                if (leafp == dtypep) return randomizeStructMembers(exprp, structp, randomize);
+                AstNodeExpr* elementp = nullptr;
+                AstForeachHeader* const headerp = newArrayHeader(fl, dtypep, exprp, elementp);
+                AstNodeStmt* const bodyp = randomizeStructMembers(elementp, structp, randomize);
+                if (!elementp->backp()) pushDeletep(elementp);
+                return new AstForeach{fl, headerp, bodyp};
+            }
+        }
+        // The runtime handles integral elements and iterates their unpacked dimensions.
+        auto* const callp
+            = new AstCMethodHard{fl, new AstVarRef{fl, stdrandp, VAccess::READWRITE},
+                                 VCMethod::RANDOMIZER_BASIC_STD_RANDOMIZATION, exprp};
+        callp->addPinsp(
+            new AstConst{fl, AstConst::Unsized64{}, static_cast<uint64_t>(leafp->width())});
+        if (AstEnumDType* const enump = VN_CAST(leafp, EnumDType)) {
+            callp->addPinsp(enumValueTabRefp(enump));
+        }
+        callp->dtypeSetBit();
+        return new AstAssign{fl, new AstVarRef{fl, resultp, VAccess::WRITE},
+                             new AstAnd{fl, new AstVarRef{fl, resultp, VAccess::READ}, callp}};
+    }
+
     AstNodeStmt* newRandStmtsp(FileLine* fl, AstNodeExpr* exprp, AstVar* randcVarp,
                                AstVar* const outputVarp, int offset = 0,
                                AstMemberDType* memberp = nullptr) {
         AstNodeDType* const memberDtp
             = memberp ? memberp->subDTypep()->skipRefp() : exprp->dtypep()->skipRefp();
         if (const auto* const structDtp = VN_CAST(memberDtp, StructDType)) {
+            if (!structDtp->packed()) {
+                return randomizeStructMembers(exprp, structDtp, [&](AstNodeExpr* fieldp) {
+                    return newRandStmtsp(fl, fieldp, nullptr, outputVarp);
+                });
+            }
             AstNodeStmt* stmtsp = nullptr;
-            if (structDtp->packed()) offset += memberp ? memberp->lsb() : 0;
+            offset += memberp ? memberp->lsb() : 0;
             for (AstMemberDType* const smemberp : structDtp->memberspList()) {
-                AstNodeStmt* randp = nullptr;
-                if (structDtp->packed()) {
-                    randp = newRandStmtsp(fl, stmtsp ? exprp->cloneTree(false) : exprp, nullptr,
-                                          outputVarp, offset, smemberp);
-                } else if (smemberp->rand().isRandomizable()) {
-                    // IEEE 1800-2023 18.4: an unpacked struct member is only
-                    // randomized if its own declaration carries rand/randc.
-                    AstStructSel* structSelp
-                        = new AstStructSel{fl, exprp->cloneTree(false), smemberp};
-                    randp = newRandStmtsp(fl, structSelp, nullptr, outputVarp);
-                }
+                AstNodeStmt* const randp
+                    = newRandStmtsp(fl, stmtsp ? exprp->cloneTree(false) : exprp, nullptr,
+                                    outputVarp, offset, smemberp);
                 stmtsp = AstNode::addNextNull(stmtsp, randp);
             }
             return stmtsp;
@@ -2651,6 +2699,18 @@ class RandomizeVisitor final : public VNVisitor {
         callp->dtypeSetVoid();
         return AstNode::addNextNull<AstNodeStmt>(startp, callp->makeStmt());
     }
+    // A basic randomizer initializes its result to one. Nested randomizers may
+    // write it again, including from inside a loop over class handles.
+    static bool basicAlwaysSucceeds(const AstFunc* funcp) {
+        const AstAssign* const initp = VN_CAST(funcp->stmtsp(), Assign);
+        if (!initp || !initp->rhsp()->isOne()) return false;
+        const AstVarRef* const resultp = VN_CAST(initp->lhsp(), VarRef);
+        if (!resultp || resultp->varp() != funcp->fvarp()) return false;
+        return !funcp->exists([&](const AstVarRef* refp) {
+            return refp != resultp && refp->varp() == funcp->fvarp()
+                   && refp->access().isWriteOrRW();
+        });
+    }
     // Restore the rand members when the solve failed
     void addFailedRandomizeStmts(AstFunc* const randomizeFuncp, AstClass* const classp,
                                  AstVar* arraysp) {
@@ -3141,10 +3201,8 @@ class RandomizeVisitor final : public VNVisitor {
                 randomizep->addStmtsp(prep);
             }
         }
-
-        AstVar* const arraysp
-            = m_arraySnapshotClasses.count(nodep) ? newArraySnapshot(randomizep, false) : nullptr;
-        randomizep->addStmtsp(newSnapshotCall(randomizep, nodep, false, arraysp));
+        AstNode* const beforeSolvep
+            = randomizep->stmtsp() ? randomizep->stmtsp()->lastp() : nullptr;
 
         // Both IS_RANDOMIZED and IS_RANDOMIZED_GLOBAL classes need full constraint support
         // IS_RANDOMIZED_GLOBAL classes can be randomized independently
@@ -3157,6 +3215,22 @@ class RandomizeVisitor final : public VNVisitor {
         AstFunc* const basicRandomizep
             = V3Randomize::newRandomizeFunc(m_memberMap, nodep, BASIC_RANDOMIZE_FUNC_NAME);
         addBasicRandomizeBody(basicRandomizep, nodep, randModeVarp);
+        // A virtual override or either half of the solve may require rollback.
+        const bool canFail
+            = nodep->isExtended() || !beginValp->isOne() || !basicAlwaysSucceeds(basicRandomizep);
+        AstVar* const arraysp = canFail && m_arraySnapshotClasses.count(nodep)
+                                    ? newArraySnapshot(randomizep, false)
+                                    : nullptr;
+        if (canFail) {
+            AstNodeStmt* const savep = newSnapshotCall(randomizep, nodep, false, arraysp);
+            if (beforeSolvep) {
+                beforeSolvep->addNextHere(savep);
+            } else if (randomizep->stmtsp()) {
+                randomizep->stmtsp()->addHereThisAsNext(savep);
+            } else {
+                randomizep->addStmtsp(savep);
+            }
+        }
         // A basicFirst owner basic-randomizes first, then the solver overrides the
         // constrained leaves, so a globally-constrained leaf (not user3) is still
         // basic-randomized when its type is randomized standalone.
@@ -3189,7 +3263,7 @@ class RandomizeVisitor final : public VNVisitor {
         postp = AstNode::addNextNull(postp, newPrePostCall(nodep, "post_randomize"));
         finishArrays(randomizep, arraysp);
         addPostRandomizeStmts(randomizep, postp);
-        addFailedRandomizeStmts(randomizep, nodep, arraysp);
+        if (canFail) addFailedRandomizeStmts(randomizep, nodep, arraysp);
         m_activeClasses.erase(nodep);
     }
     void visit(AstRandCase* nodep) override {
@@ -3361,10 +3435,6 @@ class RandomizeVisitor final : public VNVisitor {
             AstNodeStmt* basicStmtsp = nullptr;
             for (const AstArg* const argp : nodep->argspList()) {
                 AstNodeExpr* const exprp = argp->exprp();
-                AstCMethodHard* const basicMethodp = new AstCMethodHard{
-                    nodep->fileline(),
-                    new AstVarRef{nodep->fileline(), stdrandp, VAccess::READWRITE},
-                    VCMethod::RANDOMIZER_BASIC_STD_RANDOMIZATION};
                 AstVar* const refvarp
                     = new AstVar{exprp->fileline(), VVarType::MEMBER,
                                  "__Varg"s + std::to_string(++argn), exprp->dtypep()};
@@ -3403,30 +3473,10 @@ class RandomizeVisitor final : public VNVisitor {
                                       new AstVarRef{fl, prevVarp, VAccess::READ}});
                 }
 
-                // The runtime randomizer recurses through every unpacked dimension.
-                AstNodeDType* leafDtp = exprp->dtypep()->skipRefToEnump();
-                while (leafDtp->isNonPackedArray()) {
-                    leafDtp = leafDtp->subDTypep()->skipRefToEnump();
-                }
-                basicMethodp->addPinsp(
-                    new AstVarRef{exprp->fileline(), refvarp, VAccess::READWRITE});
-                basicMethodp->addPinsp(new AstConst{nodep->fileline(), AstConst::Unsized64{},
-                                                    static_cast<uint64_t>(leafDtp->width())});
-                // Enum elements are picked from the table of the item values
-                if (AstEnumDType* const enumDtp = VN_CAST(leafDtp, EnumDType)) {
-                    basicMethodp->addPinsp(enumValueTabRefp(enumDtp));
-                }
-                basicMethodp->dtypeSetBit();
-
+                auto* const refp = new AstVarRef{exprp->fileline(), refvarp, VAccess::READWRITE};
                 basicStmtsp = AstNode::addNextNull(
-                    basicStmtsp,
-                    new AstAssign{
-                        nodep->fileline(),
-                        new AstVarRef{nodep->fileline(), randomizeFuncp->fvarp(), VAccess::WRITE},
-                        new AstAnd{nodep->fileline(),
-                                   new AstVarRef{nodep->fileline(), randomizeFuncp->fvarp(),
-                                                 VAccess::READ},
-                                   basicMethodp}});
+                    basicStmtsp, newBasicStdStmtsp(refp, stdrandp, randomizeFuncp->fvarp()));
+                if (!refp->backp()) pushDeletep(refp);
             }
             if (!withp && basicStmtsp) randomizeFuncp->addStmtsp(basicStmtsp);
             if (withp) {
@@ -3557,6 +3607,10 @@ class RandomizeVisitor final : public VNVisitor {
                 randomizeFuncp->addStmtsp(prep);
             }
         }
+        AstVar* const arraysp = m_arraySnapshotClasses.count(receiverp)
+                                    ? newArraySnapshot(randomizeFuncp, false)
+                                    : nullptr;
+        randomizeFuncp->addStmtsp(newSnapshotCall(randomizeFuncp, receiverp, false, arraysp));
 
         // Detach the expression and prepare variable copies
         // (randomize() in class method is a FuncRef, not a MethodCall)
@@ -3571,11 +3625,6 @@ class RandomizeVisitor final : public VNVisitor {
             = V3Randomize::newRandomizeFunc(m_memberMap, receiverp, BASIC_RANDOMIZE_FUNC_NAME);
         AstFuncRef* const basicRandomizeFuncCallp
             = new AstFuncRef{nodep->fileline(), basicRandomizeFuncp};
-
-        AstVar* const arraysp = m_arraySnapshotClasses.count(receiverp)
-                                    ? newArraySnapshot(randomizeFuncp, false)
-                                    : nullptr;
-        randomizeFuncp->addStmtsp(newSnapshotCall(randomizeFuncp, receiverp, false, arraysp));
 
         // Constraint setup and solver calls, which also set the return value
         m_solverp->lowerInlineRandomize(nodep, receiverp, randomizeFuncp,

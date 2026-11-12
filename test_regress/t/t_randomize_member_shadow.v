@@ -7,9 +7,10 @@
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d: got=%0d exp=%0d\n", `__FILE__, `__LINE__, (gotv), (expv)); `stop; end while (0);
 // verilog_format: on
 
-class Item;
+class RejectItem;
   rand bit [4:0] value;
-  constraint legal { value == 5; }
+  bit reject;
+  constraint legal { value == 5; if (reject) value == 6; }
 endclass
 
 class RandBase;
@@ -19,7 +20,7 @@ endclass
 
 class RandChild extends RandBase;
   rand bit [14:0] value;
-  rand Item item;
+  rand RejectItem item;
   constraint child_range { value inside {[128:255]}; }
   function new();
     item = new;
@@ -32,7 +33,7 @@ endclass
 
 class CyclicChild extends CyclicBase;
   randc bit [4:0] value;
-  rand Item item;
+  rand RejectItem item;
   function new();
     item = new;
   endfunction
@@ -44,7 +45,7 @@ endclass
 
 class MixedChild extends MixedBase;
   randc bit [4:0] value;
-  rand Item item;
+  rand RejectItem item;
   function new();
     item = new;
   endfunction
@@ -52,7 +53,7 @@ endclass
 
 class ReverseChild extends CyclicBase;
   rand bit [6:0] value;
-  rand Item item;
+  rand RejectItem item;
   function new();
     item = new;
   endfunction
@@ -145,6 +146,16 @@ module t;
       `checkd(base_view.value >= 3 && base_view.value <= 23, 1)
       `checkd(child.value >= 128 && child.value <= 255, 1)
     end
+    base_view.value = 17;
+    child.value = 201;
+    child.item.value = 29;
+    child.item.reject = 1;
+    randomize_result = base_view.randomize();
+    `checkd(randomize_result, 0)
+    `checkd(base_view.value, 17)
+    `checkd(child.value, 201)
+    `checkd(child.item.value, 29)
+    child.item.reject = 0;
     randomize_result = child.randomize();
     `checkd(randomize_result, 1)
   end
@@ -171,6 +182,15 @@ module t;
         child_seen = 0;
       end
     end
+    base_view.value = 3;
+    child.value = 21;
+    child.item.value = 29;
+    child.item.reject = 1;
+    randomize_result = base_view.randomize();
+    `checkd(randomize_result, 0)
+    `checkd(base_view.value, 3)
+    `checkd(child.value, 21)
+    `checkd(child.item.value, 29)
   end
 
   initial begin
@@ -193,6 +213,15 @@ module t;
       previous = base_view.value;
     end
     `checkd(changed, 1)
+    base_view.value = 73;
+    child.value = 17;
+    child.item.value = 29;
+    child.item.reject = 1;
+    randomize_result = child.randomize();
+    `checkd(randomize_result, 0)
+    `checkd(base_view.value, 73)
+    `checkd(child.value, 17)
+    `checkd(child.item.value, 29)
   end
 
   initial begin
@@ -215,6 +244,15 @@ module t;
       previous = child.value;
     end
     `checkd(changed, 1)
+    base_view.value = 5;
+    child.value = 103;
+    child.item.value = 29;
+    child.item.reject = 1;
+    randomize_result = child.randomize();
+    `checkd(randomize_result, 0)
+    `checkd(base_view.value, 5)
+    `checkd(child.value, 103)
+    `checkd(child.item.value, 29)
   end
 
   initial begin

@@ -777,6 +777,20 @@ public:
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { V3ERROR_NA_RETURN(true); }
 };
+class AstCArgDefault final : public AstNodeExpr {
+    // Unused value passed when a constructor evaluates its default argument on the new object.
+public:
+    AstCArgDefault(FileLine* fl, AstNodeDType* dtp)
+        : ASTGEN_SUPER_CArgDefault(fl) {
+        dtypep(dtp);
+        didWidth(true);
+    }
+    ASTGEN_MEMBERS_AstCArgDefault;
+    string emitVerilog() override { return "/* omitted argument */"; }
+    string emitC() override { V3ERROR_NA_RETURN(""); }
+    bool cleanOut() const override { return true; }
+    bool sameNode(const AstNode*) const override { return true; }
+};
 class AstCExpr final : public AstNodeExpr {
     // C expression emitted into output, with some arbitrary nodes interspersed
     // @astgen op1 := nodesp : List[AstNode<AstNodeExpr|AstText>]

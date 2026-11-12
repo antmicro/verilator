@@ -2702,6 +2702,18 @@ class RandomizeVisitor final : public VNVisitor {
         callp->dtypeSetVoid();
         return AstNode::addNextNull<AstNodeStmt>(startp, callp->makeStmt());
     }
+    // A basic randomizer initializes its result to one. Nested randomizers may
+    // write it again, including from inside a loop over class handles.
+    static bool basicAlwaysSucceeds(const AstFunc* funcp) {
+        const AstAssign* const initp = VN_CAST(funcp->stmtsp(), Assign);
+        if (!initp || !initp->rhsp()->isOne()) return false;
+        const AstVarRef* const resultp = VN_CAST(initp->lhsp(), VarRef);
+        if (!resultp || resultp->varp() != funcp->fvarp()) return false;
+        return !funcp->exists([&](const AstVarRef* refp) {
+            return refp != resultp && refp->varp() == funcp->fvarp()
+                   && refp->access().isWriteOrRW();
+        });
+    }
     // Restore the rand members when the solve failed
     void addFailedRandomizeStmts(AstFunc* const randomizeFuncp, AstClass* const classp,
                                  AstVar* arraysp) {
@@ -3192,10 +3204,8 @@ class RandomizeVisitor final : public VNVisitor {
                 randomizep->addStmtsp(prep);
             }
         }
-
-        AstVar* const arraysp
-            = m_arraySnapshotClasses.count(nodep) ? newArraySnapshot(randomizep, false) : nullptr;
-        randomizep->addStmtsp(newSnapshotCall(randomizep, nodep, false, arraysp));
+        AstNode* const beforeSolvep
+            = randomizep->stmtsp() ? randomizep->stmtsp()->lastp() : nullptr;
 
         // Both IS_RANDOMIZED and IS_RANDOMIZED_GLOBAL classes need full constraint support
         // IS_RANDOMIZED_GLOBAL classes can be randomized independently
@@ -3208,6 +3218,22 @@ class RandomizeVisitor final : public VNVisitor {
         AstFunc* const basicRandomizep
             = V3Randomize::newRandomizeFunc(m_memberMap, nodep, BASIC_RANDOMIZE_FUNC_NAME);
         addBasicRandomizeBody(basicRandomizep, nodep, randModeVarp);
+        // A virtual override or either half of the solve may require rollback.
+        const bool canFail
+            = nodep->isExtended() || !beginValp->isOne() || !basicAlwaysSucceeds(basicRandomizep);
+        AstVar* const arraysp = canFail && m_arraySnapshotClasses.count(nodep)
+                                    ? newArraySnapshot(randomizep, false)
+                                    : nullptr;
+        if (canFail) {
+            AstNodeStmt* const savep = newSnapshotCall(randomizep, nodep, false, arraysp);
+            if (beforeSolvep) {
+                beforeSolvep->addNextHere(savep);
+            } else if (randomizep->stmtsp()) {
+                randomizep->stmtsp()->addHereThisAsNext(savep);
+            } else {
+                randomizep->addStmtsp(savep);
+            }
+        }
         // A basicFirst owner basic-randomizes first, then the solver overrides the
         // constrained leaves, so a globally-constrained leaf (not user3) is still
         // basic-randomized when its type is randomized standalone.
@@ -3240,7 +3266,7 @@ class RandomizeVisitor final : public VNVisitor {
         postp = AstNode::addNextNull(postp, newPrePostCall(nodep, "post_randomize"));
         finishArrays(randomizep, arraysp);
         addPostRandomizeStmts(randomizep, postp);
-        addFailedRandomizeStmts(randomizep, nodep, arraysp);
+        if (canFail) addFailedRandomizeStmts(randomizep, nodep, arraysp);
         m_activeClasses.erase(nodep);
     }
     void visit(AstRandCase* nodep) override {
@@ -3584,6 +3610,10 @@ class RandomizeVisitor final : public VNVisitor {
                 randomizeFuncp->addStmtsp(prep);
             }
         }
+        AstVar* const arraysp = m_arraySnapshotClasses.count(receiverp)
+                                    ? newArraySnapshot(randomizeFuncp, false)
+                                    : nullptr;
+        randomizeFuncp->addStmtsp(newSnapshotCall(randomizeFuncp, receiverp, false, arraysp));
 
         // Detach the expression and prepare variable copies
         // (randomize() in class method is a FuncRef, not a MethodCall)
@@ -3598,11 +3628,6 @@ class RandomizeVisitor final : public VNVisitor {
             = V3Randomize::newRandomizeFunc(m_memberMap, receiverp, BASIC_RANDOMIZE_FUNC_NAME);
         AstFuncRef* const basicRandomizeFuncCallp
             = new AstFuncRef{nodep->fileline(), basicRandomizeFuncp};
-
-        AstVar* const arraysp = m_arraySnapshotClasses.count(receiverp)
-                                    ? newArraySnapshot(randomizeFuncp, false)
-                                    : nullptr;
-        randomizeFuncp->addStmtsp(newSnapshotCall(randomizeFuncp, receiverp, false, arraysp));
 
         // Constraint setup and solver calls, which also set the return value
         m_solverp->lowerInlineRandomize(nodep, receiverp, randomizeFuncp,

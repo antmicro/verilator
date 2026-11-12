@@ -403,15 +403,18 @@ class PremitVisitor final : public VNVisitor {
         }
         checkNode(nodep);
     }
-    void visit(AstArraySel* nodep) override {
+    void visitArraySelect(AstNodeSel* nodep) {
         iterateAndNextNull(nodep->fromp());
         {  // Only the 'from' is part of the assignment LHS
             VL_RESTORER(m_assignLhs);
             m_assignLhs = false;
             iterateAndNextNull(nodep->bitp());
         }
-        // ArraySel are just pointer arithmetic and should never be replaced
+        // Keep the selected element as a reference when it is passed to a call.
     }
+    void visit(AstArraySel* nodep) override { visitArraySelect(nodep); }
+    void visit(AstDynArraySel* nodep) override { visitArraySelect(nodep); }
+    void visit(AstQueueSel* nodep) override { visitArraySelect(nodep); }
     void visit(AstAssocSel* nodep) override {
         iterateAndNextNull(nodep->fromp());
         {  // Only the 'from' is part of the assignment LHS

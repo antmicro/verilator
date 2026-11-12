@@ -43,6 +43,7 @@ public:
 private:
     // STATE
     AstScope* const m_scopep;  // The scope
+    const bool m_dynamic;  // Triggers of one waiting process
 
     Results m_results;  // The builder result
 
@@ -95,8 +96,9 @@ public:
 
     // CONSTRUCTOR
     // The prefix must differ between builders that add temporaries to the same module
-    SenExprBuilder(AstScope* scopep, const std::string& prevNamePrefix)
+    SenExprBuilder(AstScope* scopep, const std::string& prevNamePrefix, bool dynamic = false)
         : m_scopep{scopep}
+        , m_dynamic{dynamic}
         , m_prevNames{prevNamePrefix} {}
 };
 

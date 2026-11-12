@@ -1608,18 +1608,22 @@ void VlRandomizer::relaxSoftConstraints(VlSolverSession& sess) VL_REQUIRES(sess.
     if (m_softConstraints.empty()) return;
     std::iostream& os = sess.os();
     os << "(push 1)\n";
-    for (const auto& s : m_softConstraints) os << "(assert (= #b1 " << s << "))\n";
+    for (const auto& soft : m_softConstraints) os << "(assert (= #b1 " << soft.term << "))\n";
     os << "(check-sat)\n";
     const VlSolverStatus status = sess.readStatus();
     if (status == VlSolverStatus::SAT || status == VlSolverStatus::FAIL) return;
     os << "(pop 1)\n";
-    for (auto it = m_softConstraints.rbegin(); it != m_softConstraints.rend(); ++it) {
-        os << "(push 1)\n";
-        os << "(assert (= #b1 " << *it << "))\n";
-        os << "(check-sat)\n";
-        const VlSolverStatus probe = sess.readStatus();
-        if (probe == VlSolverStatus::FAIL) return;
-        if (probe != VlSolverStatus::SAT) os << "(pop 1)\n";
+    // IEEE 18.5.13.2: even a lower-priority source soft precedes a bucket draw.
+    for (const bool choices : {false, true}) {
+        for (auto it = m_softConstraints.rbegin(); it != m_softConstraints.rend(); ++it) {
+            if ((it->kind != SoftKind::SOURCE) != choices) continue;
+            os << "(push 1)\n";
+            os << "(assert (= #b1 " << it->term << "))\n";
+            os << "(check-sat)\n";
+            const VlSolverStatus probe = sess.readStatus();
+            if (probe == VlSolverStatus::FAIL) return;
+            if (probe != VlSolverStatus::SAT) os << "(pop 1)\n";
+        }
     }
 }
 
@@ -1868,15 +1872,18 @@ void VlRandomizer::hard(std::string constraint, std::initializer_list<const char
 
 void VlRandomizer::soft(std::string constraint, const char* /*filename*/, uint32_t /*linenum*/,
                         const char* /*source*/) {
-    m_softConstraints.emplace_back(std::move(constraint));
+    m_softConstraints.push_back({std::move(constraint), SoftKind::SOURCE});
 }
 
 void VlRandomizer::disable_soft(const std::string& varName) {
     // IEEE 1800-2023 18.5.13: Remove all soft constraints referencing the variable
-    m_softConstraints.erase(
-        std::remove_if(m_softConstraints.begin(), m_softConstraints.end(),
-                       [&](const std::string& c) { return c.find(varName) != std::string::npos; }),
-        m_softConstraints.end());
+    m_softConstraints.erase(std::remove_if(m_softConstraints.begin(), m_softConstraints.end(),
+                                           [&](const SoftConstraint& soft) {
+                                               return soft.kind != SoftKind::DIST
+                                                      && soft.term.find(varName)
+                                                             != std::string::npos;
+                                           }),
+                            m_softConstraints.end());
 }
 
 void VlRandomizer::recordObjectFields(const std::string& name) {

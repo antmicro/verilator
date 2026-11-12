@@ -974,7 +974,10 @@ public:
         int argNum = 0;
         for (AstNode* const subnodep : nodep->pinspList()) {
             if (comma) puts(", ");
-            if (nodep->method() == VCMethod::RANDOMIZER_HARD && argNum == 2) {
+            // Both the hard call and the generated bucket draw place the filename at index 2.
+            if ((nodep->method() == VCMethod::RANDOMIZER_HARD
+                 || nodep->method() == VCMethod::RANDOMIZER_DIST)
+                && argNum == 2) {
                 // For RANDOMIZER_HARD's filename argument (after the constraint and the
                 // variables it names), apply protect() similar to VL_STOP for --protected
                 if (const AstCExpr* const cexprp = VN_CAST(subnodep, CExpr)) {

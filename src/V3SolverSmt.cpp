@@ -2503,6 +2503,69 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
     }
     void visit(AstSFormatF* nodep) override {}
+    // One-bit copy of a constraint if condition, inverted for the else branch
+    static AstNodeExpr* newGuardp(AstNodeExpr* condp, bool invert) {
+        FileLine* const fl = condp->fileline();
+        AstNodeExpr* guardp = condp->cloneTreePure(false);
+        if (guardp->width() != 1) {
+            guardp = new AstNeq{fl, guardp, new AstConst{fl, V3Number{fl, condp->width(), 0}}};
+            guardp->dtypeSetBit();
+            guardp->user1(condp->user1());
+        }
+        if (invert) {
+            guardp = new AstLogNot{fl, guardp};
+            guardp->dtypeSetBit();
+            guardp->user1(condp->user1());
+        }
+        return guardp;
+    }
+    // Hoist soft constraints and disable directives in source order. The guard becomes
+    // an SMT implication for a soft expression or a procedural condition for a directive.
+    static void hoistSoft(AstNode* itemsp, AstNodeExpr* guardp, AstNode*& hoistedp) {
+        for (AstNode *itemp = itemsp, *nextp; itemp; itemp = nextp) {
+            nextp = itemp->nextp();
+            FileLine* const fl = itemp->fileline();
+            if (AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf)) {
+                AstNodeExpr* const thenGuardp = new AstLogAnd{fl, guardp->cloneTreePure(false),
+                                                              newGuardp(ifp->condp(), false)};
+                AstNodeExpr* const elseGuardp = new AstLogAnd{fl, guardp->cloneTreePure(false),
+                                                              newGuardp(ifp->condp(), true)};
+                for (AstNodeExpr* const exprp : {thenGuardp, elseGuardp}) {
+                    exprp->dtypeSetBit();
+                    exprp->user1(true);
+                }
+                hoistSoft(ifp->thensp(), thenGuardp, hoistedp);
+                hoistSoft(ifp->elsesp(), elseGuardp, hoistedp);
+                VL_DO_DANGLING(thenGuardp->deleteTree(), thenGuardp);
+                VL_DO_DANGLING(elseGuardp->deleteTree(), elseGuardp);
+                continue;
+            }
+            if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
+                AstNode* softp = nullptr;
+                hoistSoft(foreachp->bodyp(), guardp, softp);
+                if (!softp) continue;
+                // Clone the header together with its soft items so their index references
+                // relink to the new loop. Keep the hard items on their original header.
+                AstNodeConstraintItem* const hardp = foreachp->bodyp();
+                if (hardp) hardp->unlinkFrBackWithNext();
+                foreachp->addBodyp(VN_AS(softp, NodeConstraintItem));
+                AstConstraintForeach* const clonep = foreachp->cloneTree(false);
+                foreachp->bodyp()->unlinkFrBackWithNext()->deleteTree();
+                if (hardp) foreachp->addBodyp(hardp);
+                foreachp->user3p(nullptr);  // Draws belong to the hoisted copy.
+                hoistedp = AstNode::addNextNull(hoistedp, clonep);
+                continue;
+            }
+            AstConstraintExpr* const cexprp = VN_CAST(itemp, ConstraintExpr);
+            if (!cexprp || !(cexprp->isSoft() || cexprp->isDisableSoft())) continue;
+            AstNodeExpr* const logIfp
+                = new AstLogIf{fl, guardp->cloneTreePure(false), cexprp->exprp()->unlinkFrBack()};
+            logIfp->dtypeSetBit();
+            logIfp->user1(true);
+            cexprp->exprp(logIfp);
+            hoistedp = AstNode::addNextNull(hoistedp, cexprp->unlinkFrBack());
+        }
+    }
     void visit(AstConstraintIf* nodep) override {
         // Outside a fold, this if's branches are folded here and m_constraintVars collects
         // their names for the constraint replacing it; a nested if adds to its parent's fold
@@ -2547,6 +2610,16 @@ class ConstraintExprVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return;
         }
+        if (foldOwner) {
+            AstNodeExpr* const thenGuardp = newGuardp(nodep->condp(), false);
+            AstNodeExpr* const elseGuardp = newGuardp(nodep->condp(), true);
+            AstNode* hoistedp = nullptr;
+            hoistSoft(nodep->thensp(), thenGuardp, hoistedp);
+            hoistSoft(nodep->elsesp(), elseGuardp, hoistedp);
+            VL_DO_DANGLING(thenGuardp->deleteTree(), thenGuardp);
+            VL_DO_DANGLING(elseGuardp->deleteTree(), elseGuardp);
+            if (hoistedp) nodep->addNextHere(hoistedp);
+        }
         UASSERT_OBJ(!foldOwner || m_constraintVars.empty(), nodep,
                     "Constraint names of an earlier fold were not taken over");
         AstNodeExpr* newp = nullptr;
@@ -2556,12 +2629,9 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (thenp && elsep) {
             newp = new AstCond{fl, nodep->condp()->unlinkFrBack(), thenp, elsep};
         } else if (thenp) {
-            newp = new AstLogIf{fl, nodep->condp()->unlinkFrBack(), thenp};
+            newp = new AstLogIf{fl, newGuardp(nodep->condp(), false), thenp};
         } else if (elsep) {
-            AstNodeExpr* const condp = nodep->condp()->unlinkFrBack();
-            AstNodeExpr* const notp = new AstLogNot{fl, condp};
-            notp->user1(condp->user1());  // Solver-dependent exactly when the condition is.
-            newp = new AstLogIf{fl, notp, elsep};
+            newp = new AstLogIf{fl, newGuardp(nodep->condp(), true), elsep};
         }
         if (newp) {
             newp->dtypeSetBit();  // Result is boolean (prevents bare-var != 0 wrapping)
@@ -2870,10 +2940,8 @@ class ConstraintExprVisitor final : public VNVisitor {
 
     void visit(AstConstraintExpr* nodep) override {
         // IEEE 1800-2023 18.5.13: 'disable soft' is a meta-level directive on
-        // the constraint graph, lowered to a void RANDOMIZER_DISABLE_SOFT
-        // call.  Conditional occurrences (if / foreach / implication body)
-        // are rewritten by extractConditionalDisableSofts() before this
-        // visitor runs, so anything we see here is unconditional.
+        // the constraint graph. Hoisted directives carry their enclosing guard and
+        // retain their order relative to the surrounding soft constraints.
         VL_RESTORER(m_firstExpressionInsideIndexp);
         // Outside a fold this constraint is emitted here with only its own names: those it
         // records, plus the folded names when it replaces an if (see visit(AstConstraintIf*))
@@ -2914,14 +2982,19 @@ class ConstraintExprVisitor final : public VNVisitor {
             return;
         }
         // Emit as soft or hard constraint per IEEE 1800-2023 18.5.13
-        const VCMethod method
-            = nodep->isSoft() ? VCMethod::RANDOMIZER_SOFT : VCMethod::RANDOMIZER_HARD;
+        const VCMethod method = nodep->isDistChoice() ? VCMethod::RANDOMIZER_DIST
+                                : nodep->isSoft()     ? VCMethod::RANDOMIZER_SOFT
+                                                      : VCMethod::RANDOMIZER_HARD;
         AstCMethodHard* const callp = new AstCMethodHard{
             nodep->fileline(),
             new AstVarRef{nodep->fileline(), VN_AS(m_genp->user2p(), NodeModule), m_genp,
                           VAccess::READWRITE},
             method, nodep->exprp()->unlinkFrBack()};
         callp->dtypeSetVoid();
+        if (nodep->isDistChoice()) {
+            callp->addPinsp(
+                new AstConst{nodep->fileline(), AstConst::BitTrue{}, nodep->isSoftDistChoice()});
+        }
         if (method == VCMethod::RANDOMIZER_HARD) {
             // hard() pin layout is asserted in EmitCFunc: the variable list is always pin 2
             callp->addPinsp(
@@ -3332,10 +3405,12 @@ class ConstraintExprVisitor final : public VNVisitor {
     // variable referenced by the given AstConstraintExpr.  Parser enforces
     // constraint_primary operand (verilog.y, IEEE 1800-2023 18.5.13).
     AstNodeStmt* buildDisableSoftCallStmt(AstConstraintExpr* nodep) {
+        AstLogIf* const guardp = VN_CAST(nodep->exprp(), LogIf);
+        AstNodeExpr* const targetp = guardp ? guardp->rhsp() : nodep->exprp();
         std::string varName;
-        if (const AstNodeVarRef* const vrefp = VN_CAST(nodep->exprp(), NodeVarRef)) {
+        if (const AstNodeVarRef* const vrefp = VN_CAST(targetp, NodeVarRef)) {
             varName = m_varNames.name(vrefp);
-        } else if (const AstMemberRef* const memberRefp = VN_CAST(nodep->exprp(), MemberRef)) {
+        } else if (const AstMemberRef* const memberRefp = VN_CAST(targetp, MemberRef)) {
             varName = m_varNames.name(memberRefp);
         } else {
             nodep->v3fatalSrc("Unexpected expression type in disable soft");
@@ -3347,72 +3422,10 @@ class ConstraintExprVisitor final : public VNVisitor {
             VCMethod::RANDOMIZER_DISABLE_SOFT,
             new AstConst{nodep->fileline(), AstConst::String{}, varName}};
         callp->dtypeSetVoid();
-        return callp->makeStmt();
-    }
-
-    // Pre-pass: for every AstConstraintExpr(isDisableSoft) nested inside an
-    // AstConstraintIf subtree (any depth), return a list of runtime AstIf
-    // statements `if (accumulated_cond) randomizer.disable_soft(var);` where
-    // accumulated_cond AND-folds the enclosing then/else branch conditions.
-    // The original ConstraintExpr is replaced with `1'b1` so editSingle()
-    // folds the surrounding boolean cleanly.  Caller appends the returned
-    // list to the constraint-items chain; that chain becomes the setup task
-    // body, which runs before the solver on every randomize() call -- giving
-    // disable-soft real conditional semantics per IEEE 1800-2023 18.5.13.
-    AstNode* extractConditionalDisableSofts(AstNode* itemsp, AstNodeExpr* outerCondp) {
-        // Check purity only when a disable-soft directive actually duplicates a guard.
-        AstNode* hoistListp = nullptr;
-        for (AstNode* const stmtp : VNList<AstNode>{itemsp}) {
-            if (AstConstraintIf* const ifp = VN_CAST(stmtp, ConstraintIf)) {
-                FileLine* const fl = ifp->fileline();
-                // then branch: accumulated = outer && this.cond
-                AstNodeExpr* const thenCondp
-                    = outerCondp
-                          ? static_cast<AstNodeExpr*>(new AstLogAnd{
-                                fl, outerCondp->cloneTree(false), ifp->condp()->cloneTree(false)})
-                          : ifp->condp()->cloneTree(false);
-                if (AstNode* const thenHoistp
-                    = extractConditionalDisableSofts(ifp->thensp(), thenCondp)) {
-                    hoistListp
-                        = hoistListp ? AstNode::addNext(hoistListp, thenHoistp) : thenHoistp;
-                }
-                VL_DO_DANGLING(thenCondp->deleteTree(), thenCondp);
-                if (ifp->elsesp()) {
-                    // else branch: accumulated = outer && !this.cond
-                    AstNodeExpr* const notInnerp
-                        = new AstLogNot{fl, ifp->condp()->cloneTree(false)};
-                    AstNodeExpr* const elseCondp
-                        = outerCondp ? static_cast<AstNodeExpr*>(new AstLogAnd{
-                                           fl, outerCondp->cloneTree(false), notInnerp})
-                                     : notInnerp;
-                    if (AstNode* const elseHoistp
-                        = extractConditionalDisableSofts(ifp->elsesp(), elseCondp)) {
-                        hoistListp
-                            = hoistListp ? AstNode::addNext(hoistListp, elseHoistp) : elseHoistp;
-                    }
-                    VL_DO_DANGLING(elseCondp->deleteTree(), elseCondp);
-                }
-            } else if (AstConstraintExpr* const exprp = VN_CAST(stmtp, ConstraintExpr)) {
-                if (exprp->isDisableSoft() && outerCondp) {
-                    FileLine* const fl = exprp->fileline();
-                    AstIf* const hoistIfp = new AstIf{fl, outerCondp->cloneTreePure(false),
-                                                      buildDisableSoftCallStmt(exprp), nullptr};
-                    hoistListp = hoistListp ? AstNode::addNext(hoistListp,
-                                                               static_cast<AstNode*>(hoistIfp))
-                                            : static_cast<AstNode*>(hoistIfp);
-                    // Replace in-tree disable-soft with a no-op boolean
-                    // constraint so editSingle() folds cleanly.
-                    AstConstraintExpr* const truep
-                        = new AstConstraintExpr{fl, new AstConst{fl, AstConst::BitTrue{}}};
-                    exprp->replaceWith(truep);
-                    VL_DO_DANGLING(exprp->deleteTree(), exprp);
-                }
-            }
-            // foreach/unique bodies are left untouched: disable-soft inside
-            // a foreach would need per-iteration condition support, and
-            // unique cannot legally contain disable-soft.
+        if (guardp) {
+            return new AstIf{nodep->fileline(), guardp->lhsp()->unlinkFrBack(), callp->makeStmt()};
         }
-        return hoistListp;
+        return callp->makeStmt();
     }
 
 public:
@@ -3445,10 +3458,6 @@ public:
         // directives as runtime AstIf statements and append them to the
         // constraint-items chain so they reach the setup task body.  The SMT
         // visitor skips these via visit(AstNodeStmt) above.
-        if (AstNode* const hoistListp
-            = nodep ? extractConditionalDisableSofts(nodep, nullptr) : nullptr) {
-            nodep->addNext(hoistListp);
-        }
         iterateAndNextNull(nodep);
     }
 };
@@ -4101,7 +4110,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             }
         }
         AstConstraintExpr* const chainExprp = new AstConstraintExpr{fl, chainp};
-        chainExprp->isSoft(true);
+        chainExprp->isDistChoice(true);
         return chainExprp;
     }
 
@@ -4180,6 +4189,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             }
 
             AstConstraintExpr* const membershipp = buildDistMembership(distp, buckets);
+            membershipp->isSoft(constrExprp->isSoft());
 
             // Build totalWeight expression: w[0] + w[1] + ... + w[N-1]
             AstNodeExpr* totalWeightExprp = nullptr;
@@ -4238,10 +4248,21 @@ class SolverSmtLowering final : public V3SolverLowering {
                 cumSums.push_back(runningSump->cloneTreePure(true));
             }
 
-            AstNodeConstraintItem* chainp
+            AstConstraintExpr* const choicep
                 = buildWeightedBucketChain(distp, buckets, bucketVarp, cumSums);
-
-            chainp = gateFrozenDist(chainp, distp, buckets, randModeVarp);
+            if (constrExprp->isSoft()) {
+                // A relaxed or disabled distribution cannot select a value outside its own
+                // positive-weight set. Keep its membership and its source-variable references
+                // on the preference too, including state used only by a bucket weight.
+                AstNodeExpr* const exprp
+                    = new AstLogAnd{fl, membershipp->exprp()->cloneTreePure(false),
+                                    choicep->exprp()->unlinkFrBack()};
+                exprp->user1(true);
+                choicep->exprp(exprp);
+                choicep->isSoft(true);
+            }
+            AstNodeConstraintItem* const chainp
+                = gateFrozenDist(choicep, distp, buckets, randModeVarp);
 
             constrExprp->replaceWith(chainp);
             VL_DO_DANGLING(pushDeletep(constrExprp), constrExprp);

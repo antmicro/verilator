@@ -328,7 +328,12 @@ class VlRandomizer VL_NOT_FINAL {
     std::vector<size_t> m_constraintVarEnds;
     std::vector<std::string>
         m_constraints_line;  // fileline content of the constraint for unsat constraints
-    std::vector<std::string> m_softConstraints;  // Soft constraints
+    enum class SoftKind : uint8_t { SOURCE, DIST, SOFT_DIST };
+    struct SoftConstraint final {
+        std::string term;
+        SoftKind kind;
+    };
+    std::vector<SoftConstraint> m_softConstraints;
     std::map<std::string, std::shared_ptr<const VlRandomVar>> m_vars;  // Solver-dependent
     // Scratch buffer for randomConstraint(), reused across calls
     std::vector<const VlRandomVar*> m_randomConstraintVars;
@@ -1043,6 +1048,10 @@ public:
     // clearConstraints(), so they must live that long (the generated code passes literals)
     void hard(std::string constraint, std::initializer_list<const char*> varNames = {},
               const char* filename = "", uint32_t linenum = 0, const char* source = "");
+    void dist(std::string choice, bool sourceSoft, const char*, uint32_t, const char*) {
+        m_softConstraints.push_back(
+            {std::move(choice), sourceSoft ? SoftKind::SOFT_DIST : SoftKind::DIST});
+    }
     void soft(std::string constraint, const char* filename = "", uint32_t linenum = 0,
               const char* source = "");
     // name is kept without copying until clearConstraints(), like hard()'s varNames, so it

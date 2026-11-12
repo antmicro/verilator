@@ -293,6 +293,23 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
         return {guardExpr(lsb(new AstAnd{flp, new AstNot{flp, currp()}, prevp()})), false};
     case VEdgeType::ET_EVENT: {
         UASSERT_OBJ(v3Global.hasEvents(), senItemp, "Inconsistent");
+        // Do not trigger user named-event processes after $finish.
+        const auto notFinishp = [flp]() {
+            return new AstCExpr{flp,
+                                "VL_LIKELY(!vlSymsp->_vm_contextp__->gotFinish() && "
+                                "!vlSymsp->_vm_contextp__->finishPending())",
+                                1};
+        };
+        if (m_dynamic) {
+            // A waiting process triggers on a fire() after it started waiting. It compares
+            // the fire count with its own copy, the shared 'fired' state is not cleared.
+            AstCMethodHard* const countp
+                = new AstCMethodHard{flp, currp(), VCMethod::EVENT_FIRE_COUNT};
+            countp->dtypeSetUInt64();
+            AstVarRef* const prevCountp = new AstVarRef{flp, getPrev(countp), VAccess::READ};
+            AstNodeExpr* const changedp = guardExpr(new AstNeq{flp, countp, prevCountp});
+            return {new AstLogAnd{flp, notFinishp(), changedp}, false};
+        }
 
         // Clear 'fired' state when done (guarded if through a nullable reference)
         // The event is modified, so the select (e.g. assoc array) must be an lvalue
@@ -315,13 +332,7 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
         AstCMethodHard* const callp = new AstCMethodHard{flp, currp(), VCMethod::EVENT_IS_FIRED};
         callp->dtypeSetBit();
         AstNodeExpr* const firedp = guardExpr(callp);
-        // Do not trigger user named-event processes after $finish.
-        AstNodeExpr* const notFinishp
-            = new AstCExpr{flp,
-                           "VL_LIKELY(!vlSymsp->_vm_contextp__->gotFinish() && "
-                           "!vlSymsp->_vm_contextp__->finishPending())",
-                           1};
-        return {new AstLogAnd{flp, notFinishp, firedp}, false};
+        return {new AstLogAnd{flp, notFinishp(), firedp}, false};
     }
     case VEdgeType::ET_TRUE:
         // An unevaluable level is false, not the value from a previous evaluation

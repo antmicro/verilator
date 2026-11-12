@@ -3159,7 +3159,8 @@ class AstConstraintExpr final : public AstNodeConstraintItem {
     // Constraint expression
     // @astgen op1 := exprp : AstNodeExpr
     bool m_isDisableSoft = false;  // Disable soft constraint expression
-    bool m_isSoft = false;  // Soft constraint expression
+    bool m_isSoft = false;  // Source soft constraint
+    bool m_isDistChoice = false;  // Weighted preference after satisfying source constraints
 public:
     AstConstraintExpr(FileLine* fl, AstNodeExpr* exprp)
         : ASTGEN_SUPER_ConstraintExpr(fl) {
@@ -3170,13 +3171,17 @@ public:
     void dumpJson(std::ostream& str) const override;
     bool isDisableSoft() const { return m_isDisableSoft; }
     void isDisableSoft(bool flag) { m_isDisableSoft = flag; }
-    bool isSoft() const { return m_isSoft; }
+    bool isSoft() const { return m_isSoft || m_isDistChoice; }
     void isSoft(bool flag) { m_isSoft = flag; }
+    bool isDistChoice() const { return m_isDistChoice; }
+    void isDistChoice(bool flag) { m_isDistChoice = flag; }
+    bool isSoftDistChoice() const { return m_isDistChoice && m_isSoft; }
 };
 class AstConstraintForeach final : public AstNodeConstraintItem {
     // Constraint foreach item
     // @astgen op1 := headerp : AstForeachHeader
     // @astgen op2 := bodyp : List[AstNodeConstraintItem]
+    // @astgen op3 := precondsp : List[AstNodeStmt]  // Per-element dist draws during SMT lowering
     bool m_soft;  // is soft foreach, non-standard extension
 public:
     AstConstraintForeach(FileLine* fl, AstForeachHeader* headerp, AstNodeConstraintItem* bodyp,

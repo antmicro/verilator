@@ -1650,10 +1650,12 @@ void AstConstraint::dumpJson(std::ostream& str) const {
 void AstConstraintExpr::dump(std::ostream& str) const {
     Super::dump(str);
     if (isDisableSoft()) str << " [DISSOFT]";
+    if (isDistChoice()) str << " [DIST_CHOICE]";
     if (isSoft()) str << " [SOFT]";
 }
 void AstConstraintExpr::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isDisableSoft);
+    dumpJsonBoolFuncIf(str, isDistChoice);
     dumpJsonBoolFuncIf(str, isSoft);
     dumpJsonGen(str);
 }

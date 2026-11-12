@@ -1984,6 +1984,10 @@ public:
         }
     }
     void visit(AstNodeCons* nodep) override { emitValCons(nodep); }
+    void visit(AstCArgDefault* nodep) override {
+        putnbs(nodep, nodep->dtypep()->cType("", false, false));
+        puts("{}");
+    }
     void visit(AstThisRef* nodep) override {
         putnbs(nodep, nodep->dtypep()->cType("", false, false));
         puts("{");

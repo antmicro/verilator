@@ -709,11 +709,19 @@ class TaskVisitor final : public VNVisitor {
             if (portp->isRef() || portp->isConstRef()) {
                 const bool refArgOk = VN_IS(pinp, VarRef) || VN_IS(pinp, MemberRef)
                                       || VN_IS(pinp, StructSel) || VN_IS(pinp, ArraySel)
-                                      || VN_IS(pinp, AssocSel) || VN_IS(pinp, DynArraySel)
-                                      || VN_IS(pinp, QueueSel);
+                                      || VN_IS(pinp, AssocSel) || VN_IS(pinp, WildcardSel)
+                                      || VN_IS(pinp, DynArraySel) || VN_IS(pinp, QueueSel);
                 if (refArgOk) {
                     if (AstVarRef* const varrefp = VN_CAST(pinp, VarRef)) {
                         varrefp->access(VAccess::READWRITE);
+                    } else if (VN_IS(pinp, AssocSel) || VN_IS(pinp, WildcardSel)) {
+                        // Reference the stored element, created if missing, not the default
+                        AstNodeExpr* const targetp = pinp->getVAccessTargetRecurse();
+                        if (AstNodeVarRef* const refp = VN_CAST(targetp, NodeVarRef)) {
+                            refp->access(VAccess::READWRITE);
+                        } else if (AstMemberRef* const memberRefp = VN_CAST(targetp, MemberRef)) {
+                            memberRefp->access(VAccess::READWRITE);
+                        }
                     }
                 } else {
                     pinp->v3error("Function/task ref argument is not of allowed type");

@@ -720,7 +720,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         return new AstSFormatF{fl, fmt.str(), false, exprsp};
     }
 
-    static AstNodeExpr* newSel(FileLine* fl, AstNodeExpr* arrayp, AstNodeExpr* idxp) {
+    static AstNodeExpr* newSel(FileLine* fl, AstNodeExpr* arrayp, AstNodeExpr* idxp,
+                               bool fromBack = false) {
         // similar to V3WidthSel.cpp
         // skipRefp() unwraps typedef wrappers (AstRefDType) so the dtype kind
         // checks below recognize types spelled as `typedef <scalar> <name>[$]`.
@@ -729,7 +730,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (VN_IS(arrDtp, DynArrayDType))
             selp = new AstDynArraySel{fl, arrayp, idxp};
         else if (VN_IS(arrDtp, QueueDType))
-            selp = new AstQueueSel{fl, arrayp, idxp};
+            selp = new AstQueueSel{fl, arrayp, idxp, fromBack};
         else if (VN_IS(arrDtp, UnpackArrayDType))
             selp = new AstArraySel{fl, arrayp, idxp};
         else if (VN_IS(arrDtp, AssocArrayDType))
@@ -738,6 +739,80 @@ class ConstraintExprVisitor final : public VNVisitor {
             selp = new AstWildcardSel{fl, arrayp, idxp};
         UASSERT_OBJ(selp, arrayp, "Selecting from non-array?");
         return selp;
+    }
+
+    // Index of a queue or dynamic array extended to at least 32 bits
+    static AstNodeExpr* newIndex32p(AstNodeExpr* indexp) {
+        // A std::randomize() argument is referenced with write access
+        indexp->foreach([](AstNodeVarRef* refp) { refp->access(VAccess::READ); });
+        if (indexp->width() >= 32) return indexp;
+        FileLine* const fl = indexp->fileline();
+        const bool rand = indexp->user1();
+        AstNodeExpr* const newp = indexp->isSigned()
+                                      ? static_cast<AstNodeExpr*>(new AstExtendS{fl, indexp, 32})
+                                      : static_cast<AstNodeExpr*>(new AstExtend{fl, indexp, 32});
+        newp->user1(rand);
+        return newp;
+    }
+    // True if nodep selects an element of a state queue or dynamic array with a random index
+    static bool isStateSelRandIndex(const AstNodeExpr* nodep) {
+        if (!VN_IS(nodep, DynArraySel) && !VN_IS(nodep, QueueSel)) return false;
+        const AstNodeSel* const selp = VN_AS(nodep, NodeSel);
+        return !selp->fromp()->user1() && selp->dtypep()->skipRefp()->isIntegralOrPacked()
+               && selp->bitp()->user1();
+    }
+    // New condition that the random indices of state array selects under nodep are in
+    // bounds, or nullptr if there is no such select. A select in a branch that is not
+    // taken, or under an implication that does not hold, is not checked.
+    static AstNodeExpr* newIndexValidp(AstNodeExpr* nodep) {
+        FileLine* const fl = nodep->fileline();
+        const auto mark = [](AstNodeExpr* exprp) {
+            exprp->dtypeSetBit();
+            exprp->user1(true);
+            return exprp;
+        };
+        const auto join = [&](AstNodeExpr* ap, AstNodeExpr* bp) -> AstNodeExpr* {
+            if (!ap || !bp) return ap ? ap : bp;
+            return mark(new AstLogAnd{fl, ap, bp});
+        };
+        if (AstCond* const condp = VN_CAST(nodep, Cond)) {
+            AstNodeExpr* thenp = newIndexValidp(condp->thenp());
+            AstNodeExpr* elsep = newIndexValidp(condp->elsep());
+            AstNodeExpr* validp = nullptr;
+            if (thenp || elsep) {
+                if (!thenp) thenp = new AstConst{fl, AstConst::BitTrue{}};
+                if (!elsep) elsep = new AstConst{fl, AstConst::BitTrue{}};
+                validp = mark(new AstCond{fl, condp->condp()->cloneTree(false), thenp, elsep});
+            }
+            return join(newIndexValidp(condp->condp()), validp);
+        }
+        if (AstLogIf* const ifp = VN_CAST(nodep, LogIf)) {
+            AstNodeExpr* validp = newIndexValidp(ifp->rhsp());
+            if (validp) validp = mark(new AstLogIf{fl, ifp->lhsp()->cloneTree(false), validp});
+            return join(newIndexValidp(ifp->lhsp()), validp);
+        }
+        AstNodeExpr* validp = nullptr;
+        if (isStateSelRandIndex(nodep)) {
+            const AstNodeSel* const selp = VN_AS(nodep, NodeSel);
+            AstCMethodHard* const sizep
+                = new AstCMethodHard{fl, selp->fromp()->cloneTree(false), VCMethod::DYN_SIZE};
+            sizep->dtypeSetInt();
+            // Unsigned, so a negative index is out of bounds
+            AstNodeExpr* const indexp = newIndex32p(selp->bitp()->cloneTree(false));
+            validp
+                = mark(new AstLt{fl, indexp,
+                                 indexp->width() > 32 ? new AstExtend{fl, sizep, indexp->width()}
+                                                      : static_cast<AstNodeExpr*>(sizep)});
+        }
+        for (AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (AstNode* itemp = childp; itemp; itemp = itemp->nextp()) {
+                if (AstNodeExpr* const exprp = VN_CAST(itemp, NodeExpr)) {
+                    validp = join(validp, newIndexValidp(exprp));
+                }
+            }
+        }
+        return validp;
     }
 
     // Convert expression to target width using extend or truncate as needed
@@ -1620,6 +1695,32 @@ class ConstraintExprVisitor final : public VNVisitor {
                 VL_DO_DANGLING(origp->deleteTree(), origp);
             }
 
+        } else if (isStateSelRandIndex(nodep)) {
+            // State array with a random index: OR of the elements, each selected by an
+            // index comparison; newIndexValidp() excludes an index out of bounds
+            AstVar* const loopVarp
+                = new AstVar{fl, VVarType::BLOCKTEMP, "__Vindex", nodep->findIntDType()};
+            AstForeachHeader* const headerp
+                = new AstForeachHeader{fl, nodep->fromp()->cloneTreePure(false), loopVarp};
+            AstNodeExpr* const indexp = newIndex32p(nodep->bitp()->unlinkFrBack());
+            AstNodeExpr* offsetp = new AstVarRef{fl, loopVarp, VAccess::READ};
+            if (indexp->width() > 32) offsetp = new AstExtend{fl, offsetp, indexp->width()};
+            AstNodeExpr* const eqp = new AstEq{fl, indexp, offsetp};
+            eqp->user1(true);
+            const AstQueueSel* const queuep = VN_CAST(nodep, QueueSel);
+            AstNodeExpr* const elemp
+                = newSel(fl, nodep->fromp()->unlinkFrBack(),
+                         new AstVarRef{fl, loopVarp, VAccess::READ}, queuep && queuep->fromBack());
+            AstNodeExpr* const termp = new AstCond{
+                fl, eqp, elemp, new AstConst{fl, AstConst::WidthedValue{}, nodep->width(), 0}};
+            termp->user1(true);
+            AstVar* const textVarp = newTextVarp(nodep);
+            AstStmtExpr* const appendp
+                = newTermAppendp(fl, textVarp, VN_AS(iterateSubtreeReturnEdits(termp), NodeExpr));
+            nodep->replaceWith(newTextBuildp(
+                fl, textVarp, "", new AstForeach{fl, headerp, appendp},
+                newTextApplyp(fl, textVarp, "bvor", "(_ bv0 " + cvtToStr(nodep->width()) + ")")));
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
         } else if (indexIsRand) {
             nodep->v3warn(E_UNSUPPORTED,
                           "Unsupported: Randomization of an index to a non-random variable");
@@ -3306,6 +3407,13 @@ class ConstraintExprVisitor final : public VNVisitor {
                 nodep->exprp(neqp);
             }
         }
+        if (AstNodeExpr* const validp = newIndexValidp(nodep->exprp())) {
+            AstNodeExpr* const andp
+                = new AstLogAnd{nodep->fileline(), validp, nodep->exprp()->unlinkFrBack()};
+            andp->dtypeSetBit();
+            andp->user1(true);
+            nodep->exprp(andp);
+        }
         // Save the bucket alternatives before converting the main preference. Only that
         // main expression records variable names, solve ordering and soft references.
         AstDistItem* const retriesp
@@ -3375,6 +3483,11 @@ class ConstraintExprVisitor final : public VNVisitor {
                 if (itemp != retriesp) listp->add(", ");
                 listp->add("{");
                 AstNodeExpr* termp = itemp->rangep()->unlinkFrBack();
+                if (AstNodeExpr* const validp = newIndexValidp(termp)) {
+                    termp = new AstLogAnd{itemp->fileline(), validp, termp};
+                    termp->dtypeSetBit();
+                    termp->user1(true);
+                }
                 listp->add(VN_AS(iterateSubtreeReturnEdits(termp), NodeExpr));
                 listp->add(", ");
                 addValue(listp, itemp->weightp()->unlinkFrBack());
@@ -3432,7 +3545,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     }
     void visit(AstDynArraySel* nodep) override { visitElementSel(nodep); }
     void visit(AstQueueSel* nodep) override {
-        if (!nodep->fromBack()) {
+        if (!nodep->fromBack() || isStateSelRandIndex(nodep)) {
             visitElementSel(nodep);
             return;
         }

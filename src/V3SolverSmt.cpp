@@ -54,6 +54,8 @@
 #include "V3Task.h"
 #include "V3UniqueNames.h"
 
+#include <unordered_map>
+
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 //######################################################################
@@ -257,8 +259,6 @@ class ConstraintExprVisitor final : public VNVisitor {
     uint32_t* m_uniqueConstraintIdp = nullptr;  // Current ID of unique call
     V3UniqueNames& m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
     std::vector<AstVar*> m_rangeConstrainedEnums;  // Enums that are already range-constrained
-    // First expression found under an inside index
-    AstNode* m_firstExpressionInsideIndexp = nullptr;
     AstBegin* m_objectElementBodyp = nullptr;  // Active, non-null object element
     AstBegin* m_foreachBodyp = nullptr;  // Holder of the body of the innermost constraint-foreach
     std::set<const AstVar*> m_foreachIdxVars;  // Index vars of all enclosing constraint-foreaches
@@ -272,14 +272,24 @@ class ConstraintExprVisitor final : public VNVisitor {
     // constraint items either move their expressions into one or never iterate them.
     std::set<std::string>* m_constraintVarsp = nullptr;
 
+    // Compare complete index expressions, including selected bits and referenced declarations.
+    // The corresponding solver name is still formatted with the evaluated index at run time.
+    std::unordered_map<VNRef<AstNodeExpr>, string> m_indexNames;
+    std::set<string> m_loopWrittenVars;  // Registrations in the current foreach or type guard
+
+    string indexName(AstNodeExpr* const indexp) {
+        const auto it = m_indexNames.find(*indexp);
+        if (it != m_indexNames.end()) return it->second;
+        AstNodeExpr* const keyp = indexp->cloneTree(false);
+        pushDeletep(keyp);  // Keep the key stable as the original expression is lowered
+        return m_indexNames.emplace(*keyp, m_uniqueNames.get("__Vindex")).first->second;
+    }
+
     class NestedAccessPath final {
         AstMemberRef* m_topNestedArrayMemberRefp
             = nullptr;  // Top node of nested array/member access
         AstSFormatF* m_nestedNameFormatTopp = nullptr;  // Top node of variable's name format
         AstSFormatF* m_nestedNameFormatp = nullptr;  // Last node of variable's name format
-        AstNode** m_firstExpressionInsideIndexPointerp
-            = nullptr;  // First expression with no name, used for "Multiple expressions inside
-                        // indices of complex expression in constraint" error
 
         std::string m_smtName;  // string name for shouldWriteVar checking
 
@@ -294,21 +304,6 @@ class ConstraintExprVisitor final : public VNVisitor {
             m_nestedNameFormatp = nodep;
 
             m_smtName.insert(0, "." + name);
-            // Some expressions have empty name which can cause some variables to have the same
-            // name and only first one will be written
-            if (name == "") {
-                if (*m_firstExpressionInsideIndexPointerp) {
-                    (*m_firstExpressionInsideIndexPointerp)
-                        ->v3warn(
-                            E_UNSUPPORTED,
-                            "Unsupported: Multiple expressions inside indices of complex "
-                            "expression in constraint\n"
-                                << (*m_firstExpressionInsideIndexPointerp)->warnContextPrimary()
-                                << nodep->warnOther() << "... Location of second expression\n"
-                                << nodep->warnContextSecondary());
-                }
-                *m_firstExpressionInsideIndexPointerp = nodep;
-            }
         }
 
         AstMemberRef* accessTree() { return m_topNestedArrayMemberRefp; }
@@ -345,9 +340,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             VL_DO_DANGLING(m_topNestedArrayMemberRefp->deleteTree(), m_topNestedArrayMemberRefp);
         }
 
-        NestedAccessPath(AstMemberRef* topMemberRefp, AstNode** pointerToFirstExprp)
-            : m_topNestedArrayMemberRefp{topMemberRefp}
-            , m_firstExpressionInsideIndexPointerp{pointerToFirstExprp} {}
+        explicit NestedAccessPath(AstMemberRef* topMemberRefp)
+            : m_topNestedArrayMemberRefp{topMemberRefp} {}
         ~NestedAccessPath() {
             if (m_nestedNameFormatp) {
                 VL_DO_CLEAR(m_nestedNameFormatTopp->deleteTree(),
@@ -1620,7 +1614,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         const bool loopBinding
             = m_nestedAccessp && m_foreachBodyp && referencesForeachIdx(memberRefp);
         auto& writtenVars = perConstraint ? m_inlineWrittenVars : m_writtenVars;
-        if (loopBinding || writtenVars.insert(smtName).second) {
+        auto& bindings = loopBinding ? m_loopWrittenVars : writtenVars;
+        if (bindings.insert(smtName).second) {
             // For global constraints, delete nodep after processing
             if (isGlobalConstrained && !nodep->backp()) VL_DO_DANGLING(pushDeletep(nodep), nodep);
 
@@ -2137,7 +2132,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstNodeExpr* const bitFormatp = new AstSFormatF{bitp->fileline(), fmt, false, bitp};
             AstSFormatF* const herep
                 = new AstSFormatF{indexp->fileline(), "%s.%s", false, bitFormatp};
-            m_nestedAccessp->addVarNamePart(herep, m_varNames.name(indexp));
+            m_nestedAccessp->addVarNamePart(herep, indexName(indexp));
         }
     }
     void visit(AstAssocSel* nodep) override {
@@ -2237,11 +2232,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                       : new AstSFormatF{bitp->fileline(), "%x", false, bitp};
             AstSFormatF* const herep
                 = new AstSFormatF{nodep->fileline(), "%s.%s", false, bitFormatp};
-            if (AstSel* const selp = VN_CAST(bitp, Sel)) {
-                m_nestedAccessp->addVarNamePart(herep, m_varNames.name(selp->fromp()));
-            } else {
-                m_nestedAccessp->addVarNamePart(herep, m_varNames.name(bitp));
-            }
+            m_nestedAccessp->addVarNamePart(herep, indexName(bitp));
             if (indexIsRand) {
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: Randomized index in complex expression");
@@ -2446,8 +2437,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                     const bool isSimple
                         = nodep->fromp() == rootNodep && VN_IS(arraySelp->fromp(), VarRef);
                     if (!isSimple && !m_nestedAccessp) {
-                        m_nestedAccessp = new NestedAccessPath(nodep->cloneTree(false),
-                                                               &m_firstExpressionInsideIndexp);
+                        m_nestedAccessp = new NestedAccessPath(nodep->cloneTree(false));
                         AstSFormatF* const formatp = new AstSFormatF{fl, name, false, nullptr};
                         m_nestedAccessp->addVarNamePart(
                             new AstSFormatF{fl, "%s.%s", false, formatp}, name);
@@ -2620,6 +2610,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             {
                 VL_RESTORER(m_objectElementBodyp);
                 VL_RESTORER(m_foreachBodyp);
+                VL_RESTORER_CLEAR(m_loopWrittenVars);
                 if (nodep->user4()) {
                     m_objectElementBodyp = thenp;
                     // An indexed registration must also respect the element's type and mode.
@@ -2725,6 +2716,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             VL_DO_DANGLING(registrationsp->deleteTree(), registrationsp);
         } else {
             VL_RESTORER(m_foreachBodyp);
+            VL_RESTORER_CLEAR(m_loopWrittenVars);
             VL_RESTORER_COPY(m_foreachIdxVars);
             for (AstNode* const elemp : nodep->headerp()->elementspList()) {
                 if (const AstVar* const varp = VN_CAST(elemp, Var)) m_foreachIdxVars.insert(varp);
@@ -2965,7 +2957,6 @@ class ConstraintExprVisitor final : public VNVisitor {
         // IEEE 1800-2023 18.5.13: 'disable soft' is a meta-level directive on
         // the constraint graph. Hoisted directives carry their enclosing guard and
         // retain their order relative to the surrounding soft constraints.
-        VL_RESTORER(m_firstExpressionInsideIndexp);
         // Outside a fold this constraint is emitted here with only its own names: those it
         // records, plus the folded names when it replaces an if (see visit(AstConstraintIf*))
         std::set<std::string> vars;

@@ -10,9 +10,11 @@
 class item;
   rand int unsigned value;
   rand int unsigned other;
+  rand int unsigned sliced;
 endclass
 
 class holder;
+  rand item slots[4];
   rand item dynamic_items[];
   rand int dynamic_values[];
   rand item queued_items[$];
@@ -38,6 +40,7 @@ class holder;
     }
   }
   function new;
+    foreach (slots[i]) slots[i] = new;
     dynamic_items = new[3];
     dynamic_values = new[2];
     associative_items[3] = new;
@@ -54,24 +57,51 @@ class holder;
   endfunction
 endclass
 
+class collection;
+  rand holder h;
+  int offset;
+  bit [3:0] indices;
+  function new;
+    h = new;
+  endfunction
+  constraint c {
+    h.slots[indices[1:0]].sliced == 13;
+    h.slots[indices[3:2]].sliced == 29;
+    h.slots[indices[1:0]].sliced + h.slots[indices[3:2]].sliced == 42;
+    h.slots[offset+1].value == 10;
+    h.slots[offset+2].value + h.slots[offset+1].value == 35;
+    foreach (h.slots[i])
+      if (i > 0) h.slots[i-1].other + h.slots[i-1].value == 40 + i;
+  }
+endclass
+
 module t;
   initial begin
-    automatic holder h = new;
-    if (h.randomize() == 0) $fatal;
-    foreach (h.dynamic_values[i]) begin
-      `checkd(h.dynamic_values[i], 17 + 3 * i);
-      `checkd(h.dynamic_items[i].value, 16 + 3 * i);
+    automatic collection c = new;
+    for (int j = 0; j < 2; ++j) begin
+      c.offset = j;
+      c.indices = j == 0 ? 4'b1001 : 4'b0011;
+      if (c.randomize() == 0) $fatal;
+      `checkd(c.h.slots[c.indices[1:0]].sliced, 13);
+      `checkd(c.h.slots[c.indices[3:2]].sliced, 29);
+      if (c.h.slots[j+1].value != 10 || c.h.slots[j+2].value != 25) $fatal;
+      for (int i = 1; i < 4; ++i)
+        if (c.h.slots[i-1].other + c.h.slots[i-1].value != 40 + i) $fatal;
     end
-    foreach (h.queued_values[i]) begin
-      `checkd(h.queued_values[i], 34 + 3 * i);
-      `checkd(h.queued_items[i].other, 32 + 3 * i);
+    foreach (c.h.dynamic_values[i]) begin
+      `checkd(c.h.dynamic_values[i], 17 + 3 * i);
+      `checkd(c.h.dynamic_items[i].value, 16 + 3 * i);
     end
-    foreach (h.associative_values[i]) begin
-      `checkd(h.associative_values[i], 60 + i);
-      `checkd(h.associative_items[i].value, 57 + i);
+    foreach (c.h.queued_values[i]) begin
+      `checkd(c.h.queued_values[i], 34 + 3 * i);
+      `checkd(c.h.queued_items[i].other, 32 + 3 * i);
     end
-    `checkd(h.dynamic_items[2] == null, 1);
-    `checkd(h.associative_items[22] == null, 1);
+    foreach (c.h.associative_values[i]) begin
+      `checkd(c.h.associative_values[i], 60 + i);
+      `checkd(c.h.associative_items[i].value, 57 + i);
+    end
+    `checkd(c.h.dynamic_items[2] == null, 1);
+    `checkd(c.h.associative_items[22] == null, 1);
     $display("*-* All Finished *-*");
     $finish;
   end

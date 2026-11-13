@@ -1162,6 +1162,15 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
             }
         }
     }
+    // A witness selects a matching element if one exists. Expose the value at this
+    // concrete index to the model, including when a random scalar depends on membership.
+    for (size_t i = 0; i < m_membershipPredicates.size(); ++i) {
+        os << "(define-fun __Vmembership" << i << " ((__VmemberIdx (_ BitVec 32))) Bool "
+           << m_membershipPredicates[i] << ")\n";
+        os << "(declare-fun __Vwitness" << i << " () (_ BitVec 32))\n";
+        os << "(assert (forall ((i (_ BitVec 32))) (=> (__Vmembership" << i << " i) (__Vmembership"
+           << i << " __Vwitness" << i << "))))\n";
+    }
 }
 
 void VlRandomizer::emitAsserts(std::ostream& os, const std::vector<std::string>& extras,
@@ -2357,9 +2366,10 @@ void VlRandomizer::appendSizeFallbacks(std::vector<std::string>& terms) const {
 }
 
 void VlRandomizer::clearConstraints() {
+    m_quantifiedSize = false;
+    m_membershipPredicates.clear();
     m_scopeSizes.clear();
     m_nextSizeRule = 0;
-    m_quantifiedSize = false;
     for (const auto& name : m_objectFields) {
         const auto it = m_vars.find(name);
         if (it != m_vars.end()) {

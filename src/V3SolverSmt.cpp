@@ -255,6 +255,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     VInsertionSet<AstVar*>* m_sizeConstrainedArraysp = nullptr;  // Arrays with size constraints
     std::set<std::string> m_reducedSizes;  // Sizes that determine a reduction's element terms
     bool m_rowSizeText = false;  // The constraint names a row whose enclosing array may resize
+    bool m_elemSetText = false;  // Constraint text is built from the elements of a rand array
     AstNodeExpr* m_conditionp = nullptr;  // Condition under which current expression is defined
                                           // (nullptr == always defined)
     AstNodeFTask* m_prepareConstrainedArraysp = nullptr;  // Grow arrays for indexed struct access
@@ -3523,20 +3524,26 @@ class ConstraintExprVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(retriesp), retriesp);
         }
         AstNodeStmt* stmtp = callp->makeStmt();
-        if (m_rowSizeText || !m_reducedSizes.empty()) {
+        if (m_rowSizeText || m_elemSetText || !m_reducedSizes.empty()) {
             // Element terms expand using the current array bounds; rebuild them after resize.
             AstCExpr* const phasep = new AstCExpr{nodep->fileline()};
             phasep->dtypeSetBit();
             phasep->add(new AstVarRef{nodep->fileline(), VN_AS(m_genp->user2p(), NodeModule),
                                       m_genp, VAccess::READ});
-            phasep->add(".sizingAny(" + constraintVarsList(m_reducedSizes) + ")");
-            if (m_rowSizeText) {
-                phasep->add(" || ");
-                phasep->add(new AstVarRef{nodep->fileline(), VN_AS(m_genp->user2p(), NodeModule),
-                                          m_genp, VAccess::READ});
-                phasep->add(".outerSizePhase()");
+            if (m_elemSetText) {
+                phasep->add(".sizePhase()");
+            } else {
+                phasep->add(".sizingAny(" + constraintVarsList(m_reducedSizes) + ")");
+                if (m_rowSizeText) {
+                    phasep->add(" || ");
+                    phasep->add(new AstVarRef{nodep->fileline(),
+                                              VN_AS(m_genp->user2p(), NodeModule), m_genp,
+                                              VAccess::READ});
+                    phasep->add(".outerSizePhase()");
+                }
             }
             m_rowSizeText = false;
+            m_elemSetText = false;
             m_reducedSizes.clear();
             stmtp = new AstIf{nodep->fileline(), new AstLogNot{nodep->fileline(), phasep}, stmtp};
         }
@@ -3555,6 +3562,33 @@ class ConstraintExprVisitor final : public VNVisitor {
             nodep->user1(false);
         }
         editFormat(nodep);
+    }
+    AstNodeExpr* newSizedMembershipTerm(FileLine* fl, const std::string& arrayName,
+                                        const std::string& sizeName, AstNodeExpr* elementp,
+                                        AstNodeExpr* valuep) {
+        // A size solve operates on the possible indices, before storage is resized.
+        const bool sign = elementp->isSigned() && valuep->isSigned();
+        const int width = std::max(elementp->width(), valuep->width());
+        auto extend = [&](const std::string& expr, int origWidth) {
+            if (origWidth == width) return expr;
+            return "((_ " + std::string{sign ? "sign_extend " : "zero_extend "}
+                   + cvtToStr(width - origWidth) + ") " + expr + ")";
+        };
+        const std::string idx = "__VmemberIdx";
+        const std::string fmt
+            = "(and (bvult " + idx + " " + sizeName
+              + ") (= " + extend("(select " + arrayName + " " + idx + ")", elementp->width()) + " "
+              + extend("%s", valuep->width()) + "))";
+        AstNodeExpr* const keyp
+            = VN_AS(iterateSubtreeReturnEdits(valuep->cloneTree(false)), NodeExpr);
+        AstCExpr* const termp = new AstCExpr{fl};
+        termp->dtypeSetString();
+        termp->add(
+            new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE});
+        termp->add(".membershipTerm(");
+        termp->add(new AstSFormatF{fl, fmt, false, keyp});
+        termp->add(")");
+        return termp;
     }
     void visit(AstCMethodHard* nodep) override {
         if (editFormat(nodep)) return;
@@ -3642,8 +3676,23 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         if (nodep->method() == VCMethod::ARRAY_INSIDE) {
             const bool randArr = nodep->fromp()->user1();
-
             const AstNodeDType* const arrDtp = nodep->fromp()->dtypep()->skipRefp();
+            std::string arrayName;
+            std::string sizeName;
+            if (randArr && (VN_IS(arrDtp, DynArrayDType) || VN_IS(arrDtp, QueueDType))) {
+                if (const AstVarRef* const refp = VN_CAST(nodep->fromp(), VarRef)) {
+                    arrayName = m_varNames.name(refp);
+                    sizeName = SmtUtil::sizeVarName(m_varNames, refp->varp());
+                } else if (const AstMemberRef* const refp = VN_CAST(nodep->fromp(), MemberRef)) {
+                    arrayName = buildMemberPath(refp);
+                    sizeName = SmtUtil::sizeVarName(m_varNames, refp);
+                }
+            }
+            if (randArr && sizeName.empty() && !VN_IS(arrDtp, UnpackArrayDType)) {
+                m_elemSetText = true;
+            }
+            AstNodeExpr* const gatep
+                = sizeName.empty() ? nullptr : enabledMemberPath(nodep->fromp());
             AstNodeDType* idxDtp;
             if (const AstAssocArrayDType* const adtp = VN_CAST(arrDtp, AssocArrayDType)) {
                 idxDtp = adtp->keyDTypep();
@@ -3659,6 +3708,18 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstNodeExpr* selp = newSel(nodep->fileline(), nodep->fromp()->unlinkFrBack(), idxRefp);
             selp->user1(randArr);
             AstNodeExpr* const valuep = nodep->pinsp()->unlinkFrBack();
+            AstNodeExpr* symbolicp = nullptr;
+            AstNodeExpr* samplingp = nullptr;
+            if (!sizeName.empty()) {
+                symbolicp = newSizedMembershipTerm(fl, arrayName, sizeName, selp, valuep);
+                AstCExpr* const choosep = new AstCExpr{fl};
+                choosep->dtypeSetBit();
+                choosep->add(new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp,
+                                           VAccess::READWRITE});
+                choosep->add(".sizingAny({\"" + sizeName + "\"})");
+                samplingp = gatep ? static_cast<AstNodeExpr*>(new AstLogAnd{fl, gatep, choosep})
+                                  : choosep;
+            }
             if (valuep->width() > selp->width()) {
                 // Equality sign-extends only when both operands are signed (IEEE 11.8.1).
                 const bool isSigned = selp->isSigned() && valuep->isSigned();
@@ -3673,9 +3734,14 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstVar* const textVarp = newTextVarp(nodep);
             AstStmtExpr* const appendp
                 = newTermAppendp(fl, textVarp, VN_AS(iterateSubtreeReturnEdits(itemp), NodeExpr));
-            nodep->replaceWith(newTextBuildp(fl, textVarp, "",
-                                             new AstForeach{fl, headerp, appendp},
-                                             newTextApplyp(fl, textVarp, "bvor", "#b0")));
+            AstNodeExpr* resultp
+                = newTextBuildp(fl, textVarp, "", new AstForeach{fl, headerp, appendp},
+                                newTextApplyp(fl, textVarp, "bvor", "#b0"));
+            if (symbolicp) {
+                resultp = new AstSFormatF{fl, "%s", false,
+                                          new AstCond{fl, samplingp, symbolicp, resultp}};
+            }
+            nodep->replaceWith(resultp);
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
         }

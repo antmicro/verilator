@@ -412,6 +412,7 @@ private:
     std::map<std::string, std::shared_ptr<RowSize>> m_rowSizes;
     std::map<const void*, std::string> m_rowNames;  // Multiple paths can refer to the same row
     bool m_rowPhase = false;
+    std::vector<std::string> m_membershipPredicates;  // Symbolic element tests during sizing
     bool m_quantifiedSize = false;  // A constraint ranges over a future array dimension
     bool m_sizePhase = false;  // Solving for the array sizes, the arrays have their old sizes
     std::set<std::string> m_sizePhaseVars;  // Arrays being resized in this solve
@@ -505,7 +506,9 @@ private:
     void solveDiversityXor(VlRNG& rngr, VlSolverSession& sess);
     // Layers of solve...before variables in dependency order
     bool buildSolveLayers(std::vector<std::vector<std::string>>& layersr);
-    const char* flatLogic() const { return m_quantifiedSize ? "ABV" : "QF_ABV"; }
+    const char* flatLogic() const {
+        return !m_quantifiedSize && m_membershipPredicates.empty() ? "QF_ABV" : "ABV";
+    }
     const char* phasedLogic() const;
     bool nextPhased(VlRNG& rngr, VlSolverSession& sess,
                     const std::vector<std::string>& uniqueExprs);
@@ -1165,11 +1168,17 @@ public:
         m_randcUsedValues = other.m_randcUsedValues;
         m_randcConstraintHash = other.m_randcConstraintHash;
     }
+    std::string membershipTerm(std::string predicate) {
+        const std::string suffix = std::to_string(m_membershipPredicates.size());
+        m_membershipPredicates.emplace_back(std::move(predicate));
+        return "(__Vbv (__Vmembership" + suffix + " __Vwitness" + suffix + "))";
+    }
     std::string foreachSizeTerm(const std::string& predicate) {
         if (!m_sizePhase) return "#b1";
         m_quantifiedSize = true;
         return "(__Vbv (forall ((__VforeachIdx (_ BitVec 32))) (__Vbool " + predicate + ")))";
     }
+    bool sizePhase() const { return m_sizePhase; }
     void sizePhase(bool flag, std::initializer_list<const char*> sizes = {}) {
         m_sizePhase = flag;
         m_sizePhaseVars.clear();

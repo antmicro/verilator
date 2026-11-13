@@ -20,14 +20,19 @@ class OrderedItem extends Item;
 endclass
 
 module t;
-  task automatic exercise(Item item);
+  task automatic exercise(Item item, bit inline_solve);
     bit [1:0] narrow_seen;
     bit [3:0] wide_seen;
     int ok;
     for (int i = 0; i < 12; ++i) begin
       if (i % 2 == 0) narrow_seen = 0;
       if (i % 4 == 0) wide_seen = 0;
-      ok = item.randomize();
+      if (inline_solve) begin
+        ok = item.randomize() with {wide != 7;};
+      end
+      else begin
+        ok = item.randomize();
+      end
       if (ok != 1 || item.narrow > 1 || item.wide > 3) $stop;
       if (narrow_seen[item.narrow[0]] || wide_seen[item.wide[1:0]]) $stop;
       narrow_seen[item.narrow[0]] = 1;
@@ -60,10 +65,12 @@ module t;
   initial begin
     automatic Item frozen = new;
     automatic Item flat = new;
+    automatic Item inlined = new;
     automatic OrderedItem ordered = new;
     exercise_freeze(frozen);
-    exercise(flat);
-    exercise(ordered);
+    exercise(flat, 0);
+    exercise(inlined, 1);
+    exercise(ordered, 0);
     if (ordered.first != ordered.wide[1:0] || ordered.second != ~ordered.first) $stop;
     $write("*-* All Finished *-*\n");
     $finish;

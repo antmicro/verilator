@@ -2,7 +2,4 @@
    23 |       value == matrix[row][1];
       |                      ^
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_constraint_caller_array_unsup.v:30:55: Unsupported: Randomization of an index to a non-random variable
-   30 |     ok = p.randomize() with {row == 0; value == values[row]; value == 22;};
-      |                                                       ^
 %Error: Exiting due to

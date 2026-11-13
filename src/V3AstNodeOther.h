@@ -569,20 +569,41 @@ public:
 class AstBind final : public AstNode {
     // Parents: MODULE
     // Children: CELL
-    // @astgen op1 := targetp : AstNode
+    // @astgen op1 := targetsp : List[AstNode]
     // @astgen op2 := cellsp : List[AstNode]
     string m_name;  // Binding to name
 public:
     AstBind(FileLine* fl, AstNode* targetp, AstNode* cellsp)
         : ASTGEN_SUPER_Bind(fl) {
         UASSERT_OBJ(VN_IS(cellsp, Cell), cellsp, "Only instances allowed to be bound");
-        this->targetp(targetp);
+        addTargetsp(targetp);
         addCellsp(cellsp);
     }
     ASTGEN_MEMBERS_AstBind;
     // ACCESSORS
     string name() const override VL_MT_STABLE { return m_name; }  // * = Bind Target name
     void name(const string& name) override { m_name = name; }
+};
+class AstBindTarget final : public AstNode {
+    // From V3LinkCells to V3Param. At least one of these paths must survive elaboration.
+    string m_leafName;
+    int m_first;  // First candidate bind path ID, inclusive
+    int m_last;  // Last candidate bind path ID, inclusive
+    std::vector<int> m_effects;  // Declaration installed by each candidate, in path order
+public:
+    AstBindTarget(FileLine* fl, const string& leafName, int first, int last)
+        : ASTGEN_SUPER_BindTarget(fl)
+        , m_leafName{leafName}
+        , m_first{first}
+        , m_last{last} {}
+    ASTGEN_MEMBERS_AstBindTarget;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    const string& leafName() const { return m_leafName; }
+    void addEffect(int effect) { m_effects.push_back(effect); }
+    const std::vector<int>& effects() const { return m_effects; }
+    int first() const { return m_first; }
+    int last() const { return m_last; }
 };
 class AstCFunc final : public AstNode {
     // C++ function
@@ -1827,6 +1848,7 @@ class AstPin final : public AstNode {
     // @astgen ptr := m_modVarp : Optional[AstVar]  // Input/output connects to on submodule
     // @astgen ptr := m_modPTypep : Optional[AstParamTypeDType]  // Param type connects to on sub
     int m_pinNum;  // Pin number
+    int m_bindOrigin = 0;  // Bind directive that must survive generate selection for this pin
     string m_name;  // Pin name, or "" for number based interconnect
     string m_paramPath;  // Original defparam cell path, if this pin came from a defparam
     bool m_param = false;  // Pin connects to parameter
@@ -1859,6 +1881,8 @@ public:
     // [After Link] Pointer to variable
     AstParamTypeDType* modPTypep() const { return m_modPTypep; }
     void modPTypep(AstParamTypeDType* nodep) { m_modPTypep = nodep; }
+    int bindOrigin() const { return m_bindOrigin; }
+    void bindOrigin(int id) { m_bindOrigin = id; }
     bool param() const { return m_param; }
     void param(bool flag) { m_param = flag; }
     const string& paramPath() const { return m_paramPath; }

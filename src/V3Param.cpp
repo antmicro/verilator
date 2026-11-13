@@ -294,6 +294,8 @@ static AstVarXRef* unlinkedGenBlockPinRef(AstNode* exprp) {
 //######################################################################
 // Remove parameters from cells and build new modules
 
+using BindMatches = std::unordered_map<const AstNodeModule*, std::set<int>>;
+
 class ParamProcessor final {
     // NODE STATE - Local
     //   AstVar::user3()        // int    Global parameter number (for naming new module)
@@ -352,6 +354,13 @@ class ParamProcessor final {
     static constexpr std::string::size_type DIGEST_DIGITS = 8;
 
     const AstNodeModule* m_modp = nullptr;  // Current module being processed
+
+    struct BindPath final {
+        int path;
+        int effect;
+    };
+    std::unordered_map<std::string, BindPath> m_bindPaths;
+    BindMatches& m_bindMatches;  // Actual terminal selections, before equivalent leaves are shared
 
     // Database to get lib-create wrapper that matches parameters in hierarchical Verilation
     ParameterizedHierBlocks m_hierBlocks;
@@ -2352,7 +2361,53 @@ class ParamProcessor final {
         return newModp;
     }
 
+    // A path through an instance list identifies where to install the declarations.
+    // Once the parent and array element are known, the path itself is not a property
+    // of the bound leaf. Save the occurrence for diagnostics before sharing its flavor.
+    void selectBindTargets(AstCell* cellp, AstNodeModule* srcModp) {
+        struct Selection final {
+            AstPin* activep = nullptr;
+            AstPin* canonicalp = nullptr;
+            bool ambiguous = false;
+        };
+        std::map<int, Selection> effects;
+        for (AstPin* const pinp : cellp->paramspList()) {
+            const auto pathIt = m_bindPaths.find(pinp->name());
+            if (pathIt == m_bindPaths.end()) continue;
+            const BindPath& path = pathIt->second;
+            Selection& selection = effects[path.effect];
+            if (path.path == path.effect) selection.canonicalp = pinp;
+            if (!VN_IS(pinp->exprp(), Const)) V3Const::constifyParamsEdit(pinp);
+            const AstConst* const valuep = VN_CAST(pinp->exprp(), Const);
+            if (!valuep) {
+                selection.ambiguous = true;  // Leave the expression for the parameter diagnostic
+            } else if (!valuep->isZero()) {
+                m_bindMatches[m_modp].insert(path.path);
+                if (selection.activep) selection.ambiguous = true;  // Diagnose duplicate instances
+                selection.activep = pinp;
+            }
+        }
+        for (const auto& entry : effects) {
+            const Selection& selection = entry.second;
+            if (selection.ambiguous || !selection.activep
+                || selection.activep == selection.canonicalp)
+                continue;
+            const std::string name = "__Vbind" + cvtToStr(entry.first);
+            for (AstNode* const stmtp : srcModp->stmtspList()) {
+                AstVar* const varp = VN_CAST(stmtp, Var);
+                if (!varp || !varp->isGParam() || varp->name() != name) continue;
+                if (AstPin* const pinp = selection.canonicalp) {
+                    VL_DO_DANGLING(m_deleter.pushDeletep(pinp->unlinkFrBack()), pinp);
+                }
+                selection.activep->name(name);
+                selection.activep->modVarp(varp);
+                break;
+            }
+        }
+    }
+
     AstNodeModule* cellDeparam(AstCell* nodep, AstNodeModule* srcModp) {
+        if (!m_bindPaths.empty() && nodep->paramsp()) selectBindTargets(nodep, srcModp);
         // Must always clone __Vrcm (recursive modules)
         AstNodeModule* const newModp = nodeDeparamCommon(nodep, srcModp, nodep->paramsp(),
                                                          nodep->pinsp(), nodep->recursive());
@@ -2798,8 +2853,16 @@ public:
     }
 
     // CONSTRUCTORS
-    explicit ParamProcessor(AstNetlist* nodep)
-        : m_hierBlocks{v3Global.opt.hierBlocks(), nodep} {
+    ParamProcessor(AstNetlist* nodep, BindMatches& bindMatches)
+        : m_bindMatches{bindMatches}
+        , m_hierBlocks{v3Global.opt.hierBlocks(), nodep} {
+        nodep->foreach([&](const AstBindTarget* targetp) {
+            int path = targetp->first();
+            for (int effect : targetp->effects()) {
+                m_bindPaths.emplace("__Vbind" + cvtToStr(path), BindPath{path, effect});
+                ++path;
+            }
+        });
         for (AstNodeModule* const modp : nodep->modulespList()) {
             m_allModuleNames.insert(modp->name());
         }
@@ -3064,8 +3127,10 @@ public:
 class ParamState final {
 public:
     // STATE - across all visitors
+    std::map<const AstNodeModule*, std::vector<AstBindTarget*>> m_bindTargets;
     std::vector<AstClass*> m_paramClasses;  // Parameterized classes
     std::vector<AstDot*> m_dots;  // Dot references to process
+    BindMatches m_bindMatches;  // Selected terminal paths on elaborated instances
     // Work queue keyed by (!isIface, level) so interfaces are always processed
     // before non-interfaces.  This ensures interface clones have their types
     // properly widthed before any module that references those types.
@@ -3126,6 +3191,38 @@ class ParamVisitor final : public VNVisitor {
         }
     }
 
+    // Cell parameters are specialized after the parent's generate items have been selected.
+    // A first-hop bind pin refers to a marker located at the original directive.
+    static bool hasBindOriginPin(const AstCell* cellp) {
+        for (const AstPin* const pinp : cellp->paramspList()) {
+            if (pinp->bindOrigin()) return true;
+        }
+        return false;
+    }
+    void selectBindPins(AstNodeModule* modp) {
+        std::set<int> origins;
+        bool collected = false;
+        for (const auto& pair : m_cellps) {
+            AstCell* const cellp = VN_CAST(pair.second, Cell);
+            if (!cellp) continue;
+            for (AstPin* const pinp : cellp->paramspList()) {
+                if (!pinp->bindOrigin()) continue;
+                if (!collected) {
+                    const auto it = m_state.m_bindTargets.find(modp);
+                    if (it != m_state.m_bindTargets.end()) {
+                        for (const AstBindTarget* const targetp : it->second) {
+                            origins.insert(targetp->first());
+                        }
+                    }
+                    collected = true;
+                }
+                if (!origins.count(pinp->bindOrigin())) {
+                    pinp->exprp()->unlinkFrBack()->deleteTree();
+                    pinp->exprp(new AstConst{pinp->fileline(), AstConst::BitFalse{}});
+                }
+            }
+        }
+    }
     void processWorkQ() {
         UASSERT(!m_iterateModule, "Should not nest");
         std::multimap<ParamState::WQKey, AstNodeModule*> workQueue;
@@ -3173,6 +3270,7 @@ class ParamVisitor final : public VNVisitor {
                     m_modIfaceRefsDone = false;
                     iterateDefParams(modp->stmtsp());
                     iterateChildren(modp);
+                    selectBindPins(modp);
                 }
             }
 
@@ -3471,13 +3569,23 @@ class ParamVisitor final : public VNVisitor {
     // the variable referencing the whole array (see V3LinkCells), which is also split into
     // variables referencing the elements.
     void expandCellArrayDimensions(AstCell* arrayedCellp, AstVar* ifaceVarp,
-                                   const AstRange* rangep, const std::string& suffix, int idx) {
+                                   const AstRange* rangep, const std::string& suffix, int idx,
+                                   int lastIndex = 0) {
         // Base case: insert the element when no dimensions left
         if (!rangep) {
             AstCell* const elemp = arrayedCellp->cloneTree(false);
             elemp->name(arrayedCellp->name() + suffix);
             elemp->origName(arrayedCellp->origName() + suffix);
             elemp->arrayIdx(idx);
+            // Index of the element in the pins of a bind target
+            if (elemp->paramsp()) {
+                elemp->paramsp()->foreachAndNext([&](AstLambdaArgRef* refp) {
+                    if (refp->name() != V3Param::BIND_ELEM_NAME) return;
+                    refp->replaceWith(
+                        new AstConst{refp->fileline(), AstConst::Signed32{}, lastIndex});
+                    VL_DO_DANGLING(pushDeletep(refp), refp);
+                });
+            }
             arrayedCellp->addNextHere(elemp);
             if (ifaceVarp) {
                 AstIfaceRefDType* const irefp
@@ -3505,7 +3613,7 @@ class ParamVisitor final : public VNVisitor {
         const AstRange* const subRangep = VN_AS(rangep->nextp(), Range);
         for (const int n : rangep->seqRightToLeft()) {
             const std::string s = suffix + "__BRA__" + AstNode::encodeNumber(n) + "__KET__";
-            expandCellArrayDimensions(arrayedCellp, ifaceVarp, subRangep, s, --idx);
+            expandCellArrayDimensions(arrayedCellp, ifaceVarp, subRangep, s, --idx, n);
         }
     }
 
@@ -3522,7 +3630,7 @@ class ParamVisitor final : public VNVisitor {
             for (AstPin* const pinp : VNList<AstPin>{cellp->pinsp()}) {
                 if (unlinkedGenBlockPinRef(pinp->exprp())) pinsLinked = false;
             }
-            if (pinsLinked && !cellParamsReferenceIfacePorts(cellp)) {
+            if (pinsLinked && !cellParamsReferenceIfacePorts(cellp) && !hasBindOriginPin(cellp)) {
                 AstNodeModule* const srcModp = cellp->modp();
                 AstNodeModule* const newModp = m_processor.nodeDeparam(
                     cellp, srcModp, m_modp, m_modp->someInstanceName() + m_generateHierName);
@@ -3769,6 +3877,9 @@ class ParamVisitor final : public VNVisitor {
     }
 
     // Make sure all parameters are constantified
+    void visit(AstBindTarget* nodep) override {
+        if (!nodep->user2SetOnce()) m_state.m_bindTargets[m_modp].push_back(nodep);
+    }
     void visit(AstVar* nodep) override {
         if (nodep->user2SetOnce()) return;  // Process once
         // Interface array port: split it into its elements
@@ -4203,7 +4314,7 @@ public:
     // CONSTRUCTORS
     explicit ParamVisitor(ParamState& state, AstNetlist* netlistp)
         : m_state{state}
-        , m_processor{netlistp} {
+        , m_processor{netlistp, state.m_bindMatches} {
 
         // Relies on modules already being in top-down-order
         iterate(netlistp);
@@ -4387,19 +4498,71 @@ public:
             });
         });
     }
-    ~ParamTop() = default;
+    void checkBindTargets(AstNetlist* rootp) const;
+    ~ParamTop() {
+        // Keep markers in their module until diagnostics have reported the instance path.
+        for (const auto& entry : m_state.m_bindTargets) {
+            for (AstBindTarget* const targetp : entry.second) pushDeletep(targetp->unlinkFrBack());
+        }
+    }
     VL_UNCOPYABLE(ParamTop);
 };
 
 //######################################################################
 // Param class functions
 
+// Follow the enabled parameter through the elaborated cells of this bind's root.
+// A generated instance may disappear below an otherwise valid intermediate cell.
+static bool bindTargetExists(const BindMatches& matches, AstNodeModule* modp, int path,
+                             const std::string& pathName, std::set<AstNodeModule*>& visited) {
+    if (!visited.insert(modp).second) return false;
+    const auto match = matches.find(modp);
+    if (match != matches.end() && match->second.count(path)) return true;
+    return modp->exists([&](const AstCell* cellp) {
+        AstNodeModule* const childp = cellp->modp();
+        for (const AstNode* const stmtp : childp->stmtspList()) {
+            const AstVar* const varp = VN_CAST(stmtp, Var);
+            if (!varp || !varp->isGParam()) continue;
+            if (varp->name() != pathName) continue;
+            const AstConst* const valuep = VN_CAST(varp->valuep(), Const);
+            if (!valuep || valuep->num().isEqZero()) continue;
+            if (bindTargetExists(matches, childp, path, pathName, visited)) return true;
+        }
+        return false;
+    });
+}
+
+void ParamTop::checkBindTargets(AstNetlist* rootp) const {
+    // The full-design planning pass checked selected paths before hierarchical
+    // blocks were replaced by opaque library wrappers.
+    if (!v3Global.opt.hierBlocks().empty()) return;
+    // A bind to instances needs a target instance (see V3LinkCells)
+    for (AstNodeModule* modp = rootp->modulesp(); modp; modp = VN_AS(modp->nextp(), NodeModule)) {
+        if (modp->dead() || modp->parameterizedTemplate()) continue;
+        const auto targets = m_state.m_bindTargets.find(modp);
+        if (targets == m_state.m_bindTargets.end()) continue;
+        for (const AstBindTarget* const targetp : targets->second) {
+            bool found = false;
+            for (int num = targetp->first(); num <= targetp->last() && !found; ++num) {
+                const std::string name = "__Vbind" + cvtToStr(num);
+                std::set<AstNodeModule*> visited;
+                found
+                    = bindTargetExists(m_state.m_bindMatches, modp, num, name + "_path", visited);
+            }
+            if (!found) {
+                targetp->v3error("Can't find definition of "
+                                 << AstNode::prettyNameQ(targetp->leafName()));
+            }
+        }
+    }
+}
+
 void V3Param::param(AstNetlist* rootp) {
     UINFO(2, __FUNCTION__ << ":");
     rootp->clearDeferredParamVarps();  // Defensive: drop any stragglers from a prior invocation
 
     if (dumpTreeEitherLevel() >= 9) V3LinkDotIfaceCapture::dumpEntries("before V3Param");
-    { ParamTop{rootp}; }
+    { ParamTop{rootp}.checkBindTargets(rootp); }
     // The memo is only good while parameterizing, and the tree moves after.
     rootp->clearContainingModules();
     if (dumpTreeEitherLevel() >= 9) V3LinkDotIfaceCapture::dumpEntries("after V3Param");

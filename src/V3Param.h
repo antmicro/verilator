@@ -26,6 +26,9 @@ class AstNetlist;
 
 class V3Param final {
 public:
+    // Name of the AstLambdaArgRef for the index of an instance array element in a pin of a
+    // bind target (see V3LinkCells)
+    static constexpr const char* BIND_ELEM_NAME = "__VbindElem";
     static void param(AstNetlist* rootp) VL_MT_DISABLED;
     static void finalizeDeferredParams(AstNetlist* rootp) VL_MT_DISABLED;
 };

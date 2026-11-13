@@ -870,6 +870,26 @@ void AstBegin::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, assertionLabel);
     dumpJsonGen(str);
 }
+void AstBindTarget::dump(std::ostream& str) const {
+    Super::dump(str);
+    for (int effect : effects()) str << " effect=" << effect;
+    str << " leaf=" << V3OutFormatter::quoteNameControls(leafName()) << " paths=" << first()
+        << ".." << last();
+}
+void AstBindTarget::dumpJson(std::ostream& str) const {
+    if (!effects().empty()) {
+        str << ",\"effects\":[";
+        for (size_t i = 0; i < effects().size(); ++i) {
+            if (i) str << ',';
+            str << effects()[i];
+        }
+        str << ']';
+    }
+    dumpJsonStrFunc(str, leafName);
+    dumpJsonNumFunc(str, first);
+    dumpJsonNumFunc(str, last);
+    dumpJsonGen(str);
+}
 void AstBufIf1::dump(std::ostream& str) const {
     Super::dump(str);
     if (checkSupply()) str << " [CHECK_SUPPLY]";
@@ -3840,6 +3860,7 @@ void AstPin::dump(std::ostream& str) const {
     } else {
         str << " ->UNLINKED";
     }
+    if (bindOrigin()) str << " bindOrigin=" << bindOrigin();
     if (param()) str << " [PAR]";
     if (!paramPath().empty()) str << " paramPath=" << paramPath();
     if (svDotName()) str << " [.n]";
@@ -3847,6 +3868,7 @@ void AstPin::dump(std::ostream& str) const {
     if (inputExprDriver()) str << " [INPUT_EXPR_DRIVER]";
 }
 void AstPin::dumpJson(std::ostream& str) const {
+    if (bindOrigin()) dumpJsonNumFunc(str, bindOrigin);
     dumpJsonBoolFuncIf(str, param);
     dumpJsonBoolFuncIf(str, svDotName);
     dumpJsonBoolFuncIf(str, svImplicit);

@@ -1805,6 +1805,7 @@ class AstPin final : public AstNode {
     // @astgen ptr := m_modVarp : Optional[AstVar]  // Input/output connects to on submodule
     // @astgen ptr := m_modPTypep : Optional[AstParamTypeDType]  // Param type connects to on sub
     int m_pinNum;  // Pin number
+    int m_bindOrigin = 0;  // Bind directive that must survive generate selection for this pin
     string m_name;  // Pin name, or "" for number based interconnect
     string m_paramPath;  // Original defparam cell path, if this pin came from a defparam
     bool m_param = false;  // Pin connects to parameter
@@ -1834,6 +1835,8 @@ public:
     // [After Link] Pointer to variable
     AstParamTypeDType* modPTypep() const { return m_modPTypep; }
     void modPTypep(AstParamTypeDType* nodep) { m_modPTypep = nodep; }
+    int bindOrigin() const { return m_bindOrigin; }
+    void bindOrigin(int id) { m_bindOrigin = id; }
     bool param() const { return m_param; }
     void param(bool flag) { m_param = flag; }
     const string& paramPath() const { return m_paramPath; }

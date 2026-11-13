@@ -3791,6 +3791,7 @@ void AstPin::dump(std::ostream& str) const {
     } else {
         str << " ->UNLINKED";
     }
+    if (bindOrigin()) str << " bindOrigin=" << bindOrigin();
     if (param()) str << " [PAR]";
     if (!paramPath().empty()) str << " paramPath=" << paramPath();
     if (svDotName()) str << " [.n]";
@@ -3798,6 +3799,7 @@ void AstPin::dump(std::ostream& str) const {
     if (inputExprDriver()) str << " [INPUT_EXPR_DRIVER]";
 }
 void AstPin::dumpJson(std::ostream& str) const {
+    if (bindOrigin()) dumpJsonNumFunc(str, bindOrigin);
     dumpJsonBoolFuncIf(str, param);
     dumpJsonBoolFuncIf(str, svDotName);
     dumpJsonBoolFuncIf(str, svImplicit);

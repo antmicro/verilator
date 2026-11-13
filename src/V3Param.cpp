@@ -3094,6 +3094,38 @@ class ParamVisitor final : public VNVisitor {
         }
     }
 
+    // Cell parameters are specialized after the parent's generate items have been selected.
+    // A first-hop bind pin refers to a marker located at the original directive.
+    static bool hasBindOriginPin(const AstCell* cellp) {
+        for (const AstPin* const pinp : cellp->paramspList()) {
+            if (pinp->bindOrigin()) return true;
+        }
+        return false;
+    }
+    void selectBindPins(AstNodeModule* modp) {
+        std::set<int> origins;
+        bool collected = false;
+        for (const auto& pair : m_cellps) {
+            AstCell* const cellp = VN_CAST(pair.second, Cell);
+            if (!cellp) continue;
+            for (AstPin* const pinp : cellp->paramspList()) {
+                if (!pinp->bindOrigin()) continue;
+                if (!collected) {
+                    modp->foreach([&](const AstVar* varp) {
+                        if (VString::startsWith(varp->name(), V3Param::BIND_TARGET_PREFIX)) {
+                            origins.insert(std::atoi(varp->name().c_str()
+                                                     + std::strlen(V3Param::BIND_TARGET_PREFIX)));
+                        }
+                    });
+                    collected = true;
+                }
+                if (!origins.count(pinp->bindOrigin())) {
+                    pinp->exprp()->unlinkFrBack()->deleteTree();
+                    pinp->exprp(new AstConst{pinp->fileline(), AstConst::BitFalse{}});
+                }
+            }
+        }
+    }
     void processWorkQ() {
         UASSERT(!m_iterateModule, "Should not nest");
         std::multimap<ParamState::WQKey, AstNodeModule*> workQueue;
@@ -3141,6 +3173,7 @@ class ParamVisitor final : public VNVisitor {
                     m_modIfaceRefsDone = false;
                     iterateDefParams(modp->stmtsp());
                     iterateChildren(modp);
+                    selectBindPins(modp);
                 }
             }
 
@@ -3429,13 +3462,23 @@ class ParamVisitor final : public VNVisitor {
     // the variable referencing the whole array (see V3LinkCells), which is also split into
     // variables referencing the elements.
     void expandCellArrayDimensions(AstCell* arrayedCellp, AstVar* ifaceVarp,
-                                   const AstRange* rangep, const std::string& suffix, int idx) {
+                                   const AstRange* rangep, const std::string& suffix, int idx,
+                                   int lastIndex = 0) {
         // Base case: insert the element when no dimensions left
         if (!rangep) {
             AstCell* const elemp = arrayedCellp->cloneTree(false);
             elemp->name(arrayedCellp->name() + suffix);
             elemp->origName(arrayedCellp->origName() + suffix);
             elemp->arrayIdx(idx);
+            // Index of the element in the pins of a bind target
+            if (elemp->paramsp()) {
+                elemp->paramsp()->foreachAndNext([&](AstLambdaArgRef* refp) {
+                    if (refp->name() != V3Param::BIND_ELEM_NAME) return;
+                    refp->replaceWith(
+                        new AstConst{refp->fileline(), AstConst::Signed32{}, lastIndex});
+                    VL_DO_DANGLING(pushDeletep(refp), refp);
+                });
+            }
             arrayedCellp->addNextHere(elemp);
             if (ifaceVarp) {
                 AstIfaceRefDType* const irefp
@@ -3463,7 +3506,7 @@ class ParamVisitor final : public VNVisitor {
         const AstRange* const subRangep = VN_AS(rangep->nextp(), Range);
         for (const int n : rangep->seqRightToLeft()) {
             const std::string s = suffix + "__BRA__" + AstNode::encodeNumber(n) + "__KET__";
-            expandCellArrayDimensions(arrayedCellp, ifaceVarp, subRangep, s, --idx);
+            expandCellArrayDimensions(arrayedCellp, ifaceVarp, subRangep, s, --idx, n);
         }
     }
 
@@ -3480,7 +3523,7 @@ class ParamVisitor final : public VNVisitor {
             for (AstPin* const pinp : VNList<AstPin>{cellp->pinsp()}) {
                 if (unlinkedGenBlockPinRef(pinp->exprp())) pinsLinked = false;
             }
-            if (pinsLinked && !cellParamsReferenceIfacePorts(cellp)) {
+            if (pinsLinked && !cellParamsReferenceIfacePorts(cellp) && !hasBindOriginPin(cellp)) {
                 AstNodeModule* const srcModp = cellp->modp();
                 AstNodeModule* const newModp = m_processor.nodeDeparam(
                     cellp, srcModp, m_modp, m_modp->someInstanceName() + m_generateHierName);
@@ -4298,12 +4341,53 @@ public:
 //######################################################################
 // Param class functions
 
+// Follow the enabled parameter through the elaborated cells of this bind's root.
+// A generated instance may disappear below an otherwise valid intermediate cell.
+static bool bindTargetExists(AstNodeModule* modp, const std::string& leafName,
+                             const std::string& pathName, std::set<AstNodeModule*>& visited) {
+    if (!visited.insert(modp).second) return false;
+    return modp->exists([&](const AstCell* cellp) {
+        AstNodeModule* const childp = cellp->modp();
+        for (const AstNode* const stmtp : childp->stmtspList()) {
+            const AstVar* const varp = VN_CAST(stmtp, Var);
+            if (!varp || !varp->isGParam()) continue;
+            if (varp->name() != leafName && varp->name() != pathName) continue;
+            const AstConst* const valuep = VN_CAST(varp->valuep(), Const);
+            if (!valuep || valuep->num().isEqZero()) continue;
+            if (varp->name() == leafName || bindTargetExists(childp, leafName, pathName, visited)) {
+                return true;
+            }
+        }
+        return false;
+    });
+}
+
 void V3Param::param(AstNetlist* rootp) {
     UINFO(2, __FUNCTION__ << ":");
     rootp->clearDeferredParamVarps();  // Defensive: drop any stragglers from a prior invocation
 
     if (dumpTreeEitherLevel() >= 9) V3LinkDotIfaceCapture::dumpEntries("before V3Param");
     { ParamTop{rootp}; }
+    // A bind to instances needs a target instance (see V3LinkCells)
+    for (AstNodeModule* modp = rootp->modulesp(); modp; modp = VN_AS(modp->nextp(), NodeModule)) {
+        if (modp->dead() || modp->parameterizedTemplate()) continue;
+        modp->foreach([&](const AstVar* varp) {
+            if (!VString::startsWith(varp->name(), BIND_TARGET_PREFIX)) return;
+            const std::string range = varp->name().substr(std::strlen(BIND_TARGET_PREFIX));
+            const int first = std::atoi(range.c_str());
+            const int last = std::atoi(range.substr(range.find('_') + 1).c_str());
+            bool found = false;
+            for (int num = first; num <= last && !found; ++num) {
+                const std::string name = "__Vbind" + cvtToStr(num);
+                std::set<AstNodeModule*> visited;
+                found = bindTargetExists(modp, name, name + "_path", visited);
+            }
+            if (!found) {
+                varp->v3error("Can't find definition of " << AstNode::prettyNameQ(
+                                  VN_AS(varp->valuep(), Const)->num().toString()));
+            }
+        });
+    }
     // The memo is only good while parameterizing, and the tree moves after.
     rootp->clearContainingModules();
     if (dumpTreeEitherLevel() >= 9) V3LinkDotIfaceCapture::dumpEntries("after V3Param");

@@ -369,6 +369,10 @@ public:
                    && (VN_IS(fnodep, Begin) || VN_IS(fnodep, GenBlock))) {
             // Begin: ... blocks often replicate under genif/genfor, so
             // suppress duplicate checks.  See t_gen_forif.v for an example.
+        } else if (forPrimary() && VN_IS(nodep, Cell) && VN_IS(fnodep, Cell)
+                   && VN_IS(nodep->abovep(), GenIf) && VN_IS(fnodep->abovep(), GenIf)) {
+            // Instances bound to different instances of one module are under generate ifs
+            // (V3LinkCells), checked when the generates are resolved
         } else {
             UINFO(4, "name " << name);  // Not always same as nodep->name
             UINFO(4, "Var1 " << nodep);
@@ -2033,6 +2037,13 @@ class LinkDotFindVisitor final : public VNVisitor {
                                              << cvtToHex(foundp->parentp()));
                 if (foundp->parentp() == m_curSymp  // Only when on same level
                     && !foundp->imported()) {  // and not from package
+                    // Each conditionally bound interface has its own handle. Keep both
+                    // until parameterization selects the instance for this target.
+                    if (m_statep->forPrimary() && nodep->isIfaceParent()
+                        && findvarp->isIfaceParent() && VN_IS(nodep->aboveLoopp(), GenIf)
+                        && VN_IS(findvarp->aboveLoopp(), GenIf)) {
+                        return;
+                    }
                     if (VN_IS(m_curSymp->nodep(), Clocking)) {
                         nodep->v3error("Multiple clockvars with the same name not allowed");
                         return;

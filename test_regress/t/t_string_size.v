@@ -28,10 +28,10 @@ module t (  /*AUTOARG*/
   // verilator lint_on WIDTH
 
   initial begin
-    // IEEE: "Leading 0s are never printed" but that does not mean spaces are not
-    $display(">%s< == >< (or > < also legal)", "\000");
-    $display(">%s< == >< (or > < also legal)", "");
-    $display(">%s< == >    <", 32'h0);
+    // Packed string arguments omit leading zero bytes.
+    $display(">%s< == ><", "\000");
+    $display(">%s< == ><", "");
+    $display(">%s< == ><", 32'h0);
 
     // Numeric context, so IEEE 1800-2023 11.10.3 "" is a "\000"
     if ($bits("") != 8) $stop;
@@ -56,11 +56,11 @@ module t (  /*AUTOARG*/
 
     if ($bits(EMPTY24) != 24) $stop;
     if (EMPTY24 != 0) $stop;
-    $display(">%s< == >   <", EMPTY24);
+    $display(">%s< == ><", EMPTY24);
 
     if ($bits(EMPTY64) != 64) $stop;
     if (EMPTY64 != 0) $stop;
-    $display(">%s< == >        <", EMPTY64);
+    $display(">%s< == ><", EMPTY64);
 
     if ($bits(EMPTYS) != 0) $stop;
     if (EMPTYS == "TEST") $stop;  // Illegal in some simulators as not both strings

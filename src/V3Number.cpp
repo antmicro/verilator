@@ -763,18 +763,10 @@ string V3Number::displayed(FileLine* fl, const string& vformat,
         if (formatAttr.isString() || formatAttr.isComplex()) {
             str = toString();
         } else {
-            // Spec says always drop leading zeros, this isn't quite right, we space pad.
-            int bit = width() - 1;
-            bool start = true;
-            while ((bit % 8) != 7) ++bit;
-            for (; bit >= 0; bit -= 8) {
-                const int v = bitsValue(bit - 7, 8);
-                if (!start || v) {
-                    str += static_cast<char>((v == 0) ? ' ' : v);
-                    start = false;  // Drop leading 0s
-                } else {
-                    if (fmtsize != "0") str += ' ';
-                }
+            // Packed string arguments omit leading zero bytes (IEEE 1800-2023 21.2.1.7).
+            for (int byte = VL_BYTES_I(width()) - 1; byte >= 0; --byte) {
+                const int v = bitsValue(byte * 8, 8);
+                if (v || !str.empty()) str += static_cast<char>(v ? v : ' ');
             }
         }
         const size_t fmtsizen = static_cast<size_t>(std::atoi(fmtsize.c_str()));

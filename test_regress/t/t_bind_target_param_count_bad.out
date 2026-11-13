@@ -1,0 +1,14 @@
+%Error-PINNOTFOUND: t/t_bind_target_param_count_bad.v:15:16: Parameter not found: '__paramNumber2'
+   15 |   wrapper #(3, 1) extra();
+      |                ^
+                                                           : ... Location of instance's module declaration
+    9 | module wrapper #(parameter int Mode = 0);
+      |        ^~~~~~~
+                    ... For error description see https://verilator.org/warn/PINNOTFOUND?v=latest
+%Error-PINNOTFOUND: t/t_bind_target_param_count_bad.v:16:10: Parameter not found: '__paramNumber1'
+   16 |   leaf #(1) extra_leaf();
+      |          ^
+                                                           : ... Location of instance's module declaration
+    7 | module leaf;
+      |        ^~~~
+%Error: Exiting due to

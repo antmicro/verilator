@@ -997,6 +997,7 @@ public:
         m_randcUsedValues = other.m_randcUsedValues;
         m_randcConstraintHash = other.m_randcConstraintHash;
     }
+    bool sizePhase() const { return m_sizePhase; }
     void sizePhase(bool flag, std::initializer_list<const char*> sizes = {}) {
         m_sizePhase = flag;
         m_sizePhaseVars.clear();

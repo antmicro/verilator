@@ -1284,7 +1284,7 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
                     }
                 }
                 lsb = lbits - 1;
-                if (widthSet && width == 0) {
+                if (fmt != 's' && widthSet && width == 0) {
                     while (lsb && !VL_BITISSET_W(lwp, lsb)) --lsb;
                 }
             }
@@ -1319,10 +1319,12 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
                 }
                 // Number-based string
                 std::string field;
-                for (; lsb >= 0; --lsb) {
-                    lsb = (lsb / 8) * 8;  // Next digit
-                    const IData charval = VL_BITRSHIFT_W(lwp, lsb) & 0xff;
-                    field += (charval == 0) ? ' ' : charval;
+                // Drop leading zero bytes before applying the field width.
+                for (int byte = VL_BYTES_I(lbits) - 1; byte >= 0; --byte) {
+                    const IData charval = VL_BITRSHIFT_W(lwp, byte * 8) & 0xff;
+                    if (charval || !field.empty()) {
+                        field += static_cast<char>(charval ? charval : ' ');
+                    }
                 }
                 std::string padding;
                 if (width > field.size()) padding.append(width - field.size(), ' ');

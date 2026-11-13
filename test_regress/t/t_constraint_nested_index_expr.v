@@ -54,9 +54,38 @@ class holder;
   endfunction
 endclass
 
+class indexed_holder;
+  rand item slots[4];
+  function new;
+    foreach (slots[i]) slots[i] = new;
+  endfunction
+endclass
+
+class collection;
+  rand indexed_holder h;
+  int offset;
+  function new;
+    h = new;
+  endfunction
+  constraint c {
+    h.slots[offset+1].value == 10;
+    h.slots[offset+2].value + h.slots[offset+1].value == 35;
+    foreach (h.slots[i])
+      if (i > 0) h.slots[i-1].other + h.slots[i-1].value == 40 + i;
+  }
+endclass
+
 module t;
   initial begin
     automatic holder h = new;
+    automatic collection c = new;
+    for (int j = 0; j < 2; ++j) begin
+      c.offset = j;
+      if (c.randomize() == 0) $fatal;
+      if (c.h.slots[j+1].value != 10 || c.h.slots[j+2].value != 25) $fatal;
+      for (int i = 1; i < 4; ++i)
+        if (c.h.slots[i-1].other + c.h.slots[i-1].value != 40 + i) $fatal;
+    end
     if (h.randomize() == 0) $fatal;
     foreach (h.dynamic_values[i]) begin
       `checkd(h.dynamic_values[i], 17 + 3 * i);

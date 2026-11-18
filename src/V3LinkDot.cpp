@@ -833,7 +833,8 @@ private:
 public:
     VSymEnt* findDotted(FileLine* refLocationp, VSymEnt* lookupSymp, const string& dotname,
                         string& baddot, VSymEnt*& okSymp, bool firstId) {
-        // Given a dotted hierarchy name, return where in scope it is
+        // Given a dotted hierarchy name, return where in scope it is. A speculative
+        // lookup passes no location so errors are reported only at actual references.
         // Note when dotname=="" we just fall through and return lookupSymp
         UINFO(8, "    dottedFind se" << cvtToHex(lookupSymp) << " '" << dotname << "'");
         string leftname = dotname;
@@ -974,9 +975,9 @@ public:
             if (lookupSymp) {
                 if (const AstCell* const cellp = VN_CAST(lookupSymp->nodep(), Cell)) {
                     if (const AstNodeModule* const modp = cellp->modp()) {
-                        if (modp->hierBlock() && !leftname.empty()) {
+                        if (refLocationp && modp->hierBlock() && !leftname.empty()) {
                             refLocationp->v3error("Cannot access scope inside hierarchical block");
-                        } else if (VN_IS(modp, NotFoundModule)) {
+                        } else if (refLocationp && VN_IS(modp, NotFoundModule)) {
                             refLocationp->v3error("Dotted reference to instance that refers to "
                                                   "missing module/interface: "
                                                   << modp->prettyNameQ());
@@ -4120,6 +4121,25 @@ class LinkDotResolveVisitor final : public VNVisitor {
         m_modulesToRevisit.insert(std::make_pair(m_modp->name(), m_modp));
     }
 
+    static bool isParsedDottedPath(const AstNode* nodep) {
+        if (VN_IS(nodep, ParseRef)) return true;
+        const AstDot* const dotp = VN_CAST(nodep, Dot);
+        return dotp && !dotp->colon() && isParsedDottedPath(dotp->lhsp())
+               && isParsedDottedPath(dotp->rhsp());
+    }
+
+    bool mayDeclareImplicit(const VSymEnt* scopep, const string& name) const {
+        for (; scopep; scopep = scopep->parentp()) {
+            if (const AstCell* const cellp = VN_CAST(scopep->nodep(), Cell)) {
+                return m_statep->implicitOk(cellp->modp(), name);
+            }
+            if (AstNodeModule* const modp = VN_CAST(scopep->nodep(), NodeModule)) {
+                return m_statep->implicitOk(modp, name);
+            }
+        }
+        return false;
+    }
+
     void updateVarUse(AstVar* nodep) {
         // Avoid dotted.PARAM false positive when in a parameter block
         // that is if ()'ed off by same dotted name as another block
@@ -4570,6 +4590,25 @@ class LinkDotResolveVisitor final : public VNVisitor {
         UINFO(8, indent() << m_ds.ascii());
         const DotStates lastStates = m_ds;
         const bool start = (m_ds.m_dotPos == DP_NONE);  // Save, as m_dotp will be changed
+        // Keep the full hierarchy intact until implicit declarations have been
+        // created and instance symbol tables rebuilt (IEEE 1800-2023 6.5, 6.10).
+        if (start && m_statep->forPrimary() && !nodep->colon()
+            && isParsedDottedPath(nodep->lhsp())) {
+            const AstParseRef* const refp = VN_CAST(nodep->rhsp(), ParseRef);
+            bool hasPartSelect = false;
+            const string path = extractDottedPath(nodep->lhsp(), hasPartSelect);
+            if (refp && !hasPartSelect && !path.empty()) {
+                string baddot;
+                VSymEnt* okSymp = nullptr;
+                // Speculative lookup; the actual reference reports unresolved scopes.
+                VSymEnt* const scopep
+                    = m_statep->findDotted(nullptr, m_curSymp, path, baddot, okSymp, true);
+                if (scopep && !scopep->findIdFlat(refp->name())
+                    && mayDeclareImplicit(scopep, refp->name())) {
+                    return;
+                }
+            }
+        }
         const DotPosition initialDotPos = m_ds.m_dotPos;
         VL_RESTORER(m_randSymp);
         {

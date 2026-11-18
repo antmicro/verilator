@@ -833,7 +833,8 @@ private:
 public:
     VSymEnt* findDotted(FileLine* refLocationp, VSymEnt* lookupSymp, const string& dotname,
                         string& baddot, VSymEnt*& okSymp, bool firstId) {
-        // Given a dotted hierarchy name, return where in scope it is
+        // Given a dotted hierarchy name, return where in scope it is. A speculative
+        // lookup passes no location so errors are reported only at actual references.
         // Note when dotname=="" we just fall through and return lookupSymp
         UINFO(8, "    dottedFind se" << cvtToHex(lookupSymp) << " '" << dotname << "'");
         string leftname = dotname;
@@ -974,9 +975,9 @@ public:
             if (lookupSymp) {
                 if (const AstCell* const cellp = VN_CAST(lookupSymp->nodep(), Cell)) {
                     if (const AstNodeModule* const modp = cellp->modp()) {
-                        if (modp->hierBlock() && !leftname.empty()) {
+                        if (refLocationp && modp->hierBlock() && !leftname.empty()) {
                             refLocationp->v3error("Cannot access scope inside hierarchical block");
-                        } else if (VN_IS(modp, NotFoundModule)) {
+                        } else if (refLocationp && VN_IS(modp, NotFoundModule)) {
                             refLocationp->v3error("Dotted reference to instance that refers to "
                                                   "missing module/interface: "
                                                   << modp->prettyNameQ());
@@ -3514,6 +3515,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
     std::map<AstNode*, std::map<std::string, AstPin*>> m_usedDefParamPins;
     // Defparam pins used for a given formal, by hierarchical path
     std::map<std::string, AstNodeModule*> m_modulesToRevisit;  // Modules to revisit a second time
+    bool m_revisiting = false;  // All local declarations have been visited
     AstNode* m_lastDeferredp = nullptr;  // Last node which requested a revisit of its module
     AstNodeDType* m_packedArrayDtp = nullptr;  // Datatype reference for packed array
     bool m_inPackedArray = false;  // Currently traversing a packed array tree
@@ -3617,8 +3619,13 @@ class LinkDotResolveVisitor final : public VNVisitor {
         newp->lifetime(VLifetime::STATIC_IMPLICIT);
         newp->trace(modp->modTrace());
         if (inGenBlockScope()) {
-            // Local to the generate block (IEEE 1800-2023 6.10)
-            m_genBlockp->addItemsp(newp);
+            // A generate-local net (IEEE 1800-2023 6.10) belongs to each unrolled iteration.
+            // The loop wrapper holds the genvar; only the loop's body is cloned.
+            if (AstGenFor* const forp = m_genBlockp->genforp()) {
+                forp->addItemsp(newp);
+            } else {
+                m_genBlockp->addItemsp(newp);
+            }
             m_statep->insertSym(m_curSymp, newp->name(), newp, nullptr /*classOrPackagep*/);
             return newp;
         }
@@ -4150,6 +4157,34 @@ class LinkDotResolveVisitor final : public VNVisitor {
         m_modulesToRevisit.insert(std::make_pair(m_modp->name(), m_modp));
     }
 
+    // Look up the template scopes only. The ordinary resolver handles the actual index
+    // expressions.
+    static bool implicitScopePath(const AstNode* nodep, string& path, bool& indexed) {
+        if (const AstParseRef* const refp = VN_CAST(nodep, ParseRef)) {
+            path = VString::dot(path, ".", refp->name());
+            return true;
+        }
+        if (const AstSelBit* const selp = VN_CAST(nodep, SelBit)) {
+            indexed = true;
+            return implicitScopePath(selp->fromp(), path, indexed);
+        }
+        const AstDot* const dotp = VN_CAST(nodep, Dot);
+        return dotp && !dotp->colon() && implicitScopePath(dotp->lhsp(), path, indexed)
+               && implicitScopePath(dotp->rhsp(), path, indexed);
+    }
+
+    bool mayDeclareImplicit(const VSymEnt* scopep, const string& name) const {
+        for (; scopep; scopep = scopep->parentp()) {
+            if (const AstCell* const cellp = VN_CAST(scopep->nodep(), Cell)) {
+                return m_statep->implicitOk(cellp->modp(), name);
+            }
+            if (AstNodeModule* const modp = VN_CAST(scopep->nodep(), NodeModule)) {
+                return m_statep->implicitOk(modp, name);
+            }
+        }
+        return false;
+    }
+
     void updateVarUse(AstVar* nodep) {
         // Avoid dotted.PARAM false positive when in a parameter block
         // that is if ()'ed off by same dotted name as another block
@@ -4614,6 +4649,26 @@ class LinkDotResolveVisitor final : public VNVisitor {
         UINFO(8, indent() << m_ds.ascii());
         const DotStates lastStates = m_ds;
         const bool start = (m_ds.m_dotPos == DP_NONE);  // Save, as m_dotp will be changed
+        // A later assignment or port connection may declare the terminal name (IEEE
+        // 1800-2023 6.10). Retry before V3Param so its normal indexed-path machinery sees the
+        // declaration.
+        if (start && m_statep->forPrimary() && !nodep->colon()) {
+            const AstParseRef* const refp = VN_CAST(nodep->rhsp(), ParseRef);
+            string path;
+            bool indexed = false;
+            if (refp && implicitScopePath(nodep->lhsp(), path, indexed)
+                && (!indexed || !m_revisiting)) {
+                string baddot;
+                VSymEnt* okSymp = nullptr;
+                VSymEnt* const scopep
+                    = m_statep->findDotted(nullptr, m_curSymp, path, baddot, okSymp, true);
+                if (scopep && !scopep->findIdFlat(refp->name())
+                    && mayDeclareImplicit(scopep, refp->name())) {
+                    if (indexed) revisitLater(nodep);
+                    return;
+                }
+            }
+        }
         const DotPosition initialDotPos = m_ds.m_dotPos;
         VL_RESTORER(m_randSymp);
         {
@@ -5002,6 +5057,17 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 foundp = lookupSymp->findIdFallback(nodep->name());
             } else {
                 foundp = lookupSymp->findIdFlatOrShadowed(nodep->name());
+            }
+            // All instances share the template. An implicit net created during primary
+            // linking is entered in the last instance's table until V3Param rebuilds them.
+            if (!foundp && m_revisiting && m_statep->forPrimary() && m_ds.m_dotPos == DP_FINAL) {
+                AstNode* scopep = lookupSymp->nodep();
+                if (const AstCell* const cellp = VN_CAST(scopep, Cell)) scopep = cellp->modp();
+                if ((VN_IS(scopep, NodeModule) || VN_IS(scopep, GenBlock))
+                    && m_statep->existsNodeSym(scopep)) {
+                    VSymEnt* const declp = m_statep->getNodeSym(scopep)->findIdFlat(nodep->name());
+                    if (declp && VN_IS(declp->nodep(), Var)) foundp = declp;
+                }
             }
             // In a generate block, an implicit net is local to the block, even if an enclosing
             // scope declares the name later (IEEE 1800-2023 6.10)
@@ -7286,6 +7352,7 @@ public:
         const std::map<std::string, AstNodeModule*> modulesToRevisit
             = std::move(m_modulesToRevisit);
         m_lastDeferredp = nullptr;
+        m_revisiting = true;
         for (auto& p : modulesToRevisit) {
             AstNodeModule* const modp = p.second;
             modp->foreach([](AstNode* const nodep) { nodep->user3(false); });

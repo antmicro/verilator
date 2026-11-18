@@ -44,6 +44,7 @@
 #include "V3Global.h"
 #include "V3MemberMap.h"
 #include "V3SolverBackend.h"
+#include "V3Stats.h"
 #include "V3UniqueNames.h"
 
 #include <queue>
@@ -1568,11 +1569,13 @@ class RandomizeVisitor final : public VNVisitor {
     // Per-handle-type pre/post virtual wrapper presence
     std::map<AstClass*, std::pair<bool, bool>> m_prePostWrap;
     std::map<AstClass*, std::vector<AstClass*>> m_inlineReceivers;
+    std::unordered_map<AstClass*, std::vector<AstClass*>>
+        m_subclasses;  // Descendants in tree order
+    VDouble0 m_statDescendants;  // Number of indexed ancestor/descendant pairs
     AstCDType* m_arraySnapshotDTypep = nullptr;  // Shared runtime snapshot type
     ActiveSet
         m_snapshotGraphFamilies;  // Base-most classes whose snapshots traverse object handles
     ActiveSet m_arraySnapshotClasses;  // Can reach rand array storage
-    std::unordered_map<AstClass*, std::vector<AstClass*>> m_snapshotSubclasses;
     ActiveSet m_activeClasses;  // Classes currently building randomize()
     ActiveSet m_globalConstraintOwners;  // Classes with a global constraint, with base classes
     RandModeVars& m_modeVars;  // Rand and constraint mode state and ownership
@@ -1707,6 +1710,13 @@ class RandomizeVisitor final : public VNVisitor {
         // super.new() runs Base ctor before Derived can resize the static array.
         std::map<AstClass*, uint32_t> rootStaticRandModeCount;
         netlistp->foreach([this, &rootStaticRandModeCount](AstClass* const classp) {
+            // Classes are fixed during this pass. Index descendants once instead
+            // of scanning the full design for each generated class method.
+            for (const AstClassExtends* basep = classp->extendsp(); basep;
+                 basep = basep->classp()->extendsp()) {
+                m_subclasses[basep->classp()].push_back(classp);
+                ++m_statDescendants;
+            }
             bool hasConstraints = false;
             uint32_t randModeCount = 0;
             uint32_t staticRandModeCount = 0;
@@ -2321,10 +2331,10 @@ class RandomizeVisitor final : public VNVisitor {
         const auto cachedIt = m_prePostWrap.find(classp);
         if (cachedIt != m_prePostWrap.end()) return cachedIt->second;
         std::vector<AstClass*> hierp{classp};
-        v3Global.rootp()->foreach([&](AstClass* subp) {
-            if (subp != classp && AstClass::isClassExtendedFrom(subp, classp))
-                hierp.push_back(subp);
-        });
+        const auto subclassesIt = m_subclasses.find(classp);
+        if (subclassesIt != m_subclasses.end()) {
+            hierp.insert(hierp.end(), subclassesIt->second.begin(), subclassesIt->second.end());
+        }
         bool hasPre = false;
         bool hasPost = false;
         for (AstClass* const cp : hierp) {
@@ -2529,7 +2539,6 @@ class RandomizeVisitor final : public VNVisitor {
         rootp->foreach([&](AstClass* classp) {
             // The virtual snapshot task must have the same signature in every override.
             if (const AstClassExtends* const extp = classp->extendsp()) {
-                m_snapshotSubclasses[extp->classp()].push_back(classp);
                 users.emplace(classp, extp->classp());
                 users.emplace(extp->classp(), classp);
             }
@@ -2663,8 +2672,8 @@ class RandomizeVisitor final : public VNVisitor {
             taskp->addStmtsp(wrapIfRandMode(classp, memberVarp, snapshotp));
         });
         // Override in subclasses, so the call saves the members of the dynamic type
-        const auto subclassesIt = m_snapshotSubclasses.find(classp);
-        if (subclassesIt != m_snapshotSubclasses.end()) {
+        const auto subclassesIt = m_subclasses.find(classp);
+        if (subclassesIt != m_subclasses.end()) {
             for (AstClass* const subp : subclassesIt->second) getCreateSnapshotTask(subp);
         }
         return taskp;
@@ -3561,14 +3570,17 @@ class RandomizeVisitor final : public VNVisitor {
     const std::vector<AstClass*>& inlineReceiverOverrides(AstClass* const classp) {
         const auto entry = m_inlineReceivers.emplace(classp, std::vector<AstClass*>{});
         auto& receivers = entry.first->second;
-        if (entry.second && classp->isExtended()) {
-            v3Global.rootp()->foreach([&](AstClass* subp) {
-                if (subp != classp && AstClass::isClassExtendedFrom(subp, classp)
-                    && subp->existsMember([](const AstClass*, const AstVar* varp) {
-                           return varp->rand().isRandomizable() && handleClassp(varp);
-                       }))
-                    receivers.push_back(subp);
-            });
+        if (entry.second) {
+            const auto children = m_subclasses.find(classp);
+            if (children != m_subclasses.end()) {
+                for (AstClass* const subp : children->second) {
+                    if (subp->existsMember([](const AstClass*, const AstVar* varp) {
+                            return varp->rand().isRandomizable() && handleClassp(varp);
+                        })) {
+                        receivers.push_back(subp);
+                    }
+                }
+            }
         }
         return receivers;
     }
@@ -3702,7 +3714,9 @@ public:
             VL_DO_DANGLING(pushDeletep(constrp->unlinkFrBack()), constrp);
         });
     }
-    ~RandomizeVisitor() override = default;
+    ~RandomizeVisitor() override {
+        V3Stats::addStat("Randomize, class descendant entries", m_statDescendants);
+    }
 };
 
 //######################################################################

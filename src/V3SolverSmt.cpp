@@ -981,11 +981,27 @@ class ConstraintExprVisitor final : public VNVisitor {
                 writeVarp->addPinsp(memberRefp);
                 writeVarp->addPinsp(
                     new AstConst{fl, AstConst::Unsized64{}, static_cast<uint64_t>(memberWidth)});
-                writeVarp->addPinsp(
-                    new AstSFormatF{fl, smtName + "." + idxFmt + "." + memberVarp->name(), false,
-                                    new AstVarRef{fl, iterVarp, VAccess::READ}});
+                AstSFormatF* const namep
+                    = new AstSFormatF{fl, smtName + "." + idxFmt + "." + memberVarp->name(), false,
+                                      new AstVarRef{fl, iterVarp, VAccess::READ}};
+                writeVarp->addPinsp(namep);
                 writeVarp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, 0ULL});
+                // rand_mode of the array applies to the members of its elements
+                const RandomizeMode randMode = {.asUQuad = varp->user1()};
+                if (randMode.usesMode) {
+                    writeVarp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, randMode.index});
+                }
                 ifNonNullp->addThensp(writeVarp->makeStmt());
+                if (randMode.usesMode && varp->lifetime().isStatic()) {
+                    // Its rand_mode index is into the static rand_mode array
+                    AstCMethodHard* const markp = new AstCMethodHard{
+                        fl,
+                        new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp,
+                                      VAccess::READWRITE},
+                        VCMethod::RANDOMIZER_MARK_VAR_STATIC, namep->cloneTree(false)};
+                    markp->dtypeSetVoid();
+                    ifNonNullp->addThensp(markp->makeStmt());
+                }
             }
         }
     }

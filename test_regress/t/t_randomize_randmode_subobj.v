@@ -44,6 +44,44 @@ class OuterClass;
   endfunction
 endclass
 
+class ArrayClass;
+  rand InnerClass arr[1];  // Randomized by the solver
+  rand InnerClass free[1];  // Not in any constraint
+  constraint arr_c {foreach (arr[i]) arr[i].val1 > 0;}
+  function new();
+    arr[0] = new();
+    free[0] = new();
+  endfunction
+endclass
+
+class ItemClass;
+  rand bit [7:0] x;
+endclass
+
+class DirectClass;
+  rand bit [7:0] x;
+  constraint c {x == 8'd9;}
+endclass
+
+class ToggleClass;
+  rand ItemClass solved[1];  // Randomized by the solver
+  rand DirectClass direct[1];  // Randomized by its own constraints
+  constraint c {foreach (solved[i]) solved[i].x == 8'd7;}
+  function new();
+    solved[0] = new();
+    direct[0] = new();
+  endfunction
+endclass
+
+class StaticArrayClass;
+  static rand InnerClass arr[1];
+  rand bit other;
+  constraint arr_c {foreach (arr[i]) arr[i].val1 == 8'd7;}
+  function new();
+    arr[0] = new();
+  endfunction
+endclass
+
 module t;
   initial begin
     int randomize_result;
@@ -91,6 +129,51 @@ module t;
       `checkd(randomize_result, 1);
       `check_range(obj.nested.val1, 8'd10, 8'd50);
       `check_range(obj.nested.val2, VAL2_MIN, VAL2_MAX);
+    end
+
+    // Test: rand_mode(0) on an array of handles freezes its elements' members
+    begin
+      ArrayClass arrObj;
+      arrObj = new;
+      arrObj.arr[0].val1 = 8'd42;
+      arrObj.free[0].val1 = 8'd43;
+      arrObj.arr.rand_mode(0);
+      arrObj.free.rand_mode(0);
+      randomize_result = arrObj.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(arrObj.arr[0].val1, 8'd42);
+      `checkd(arrObj.free[0].val1, 8'd43);
+    end
+
+    // Test: rand_mode toggled between two arrays of handles on the same object
+    begin
+      ToggleClass tObj;
+      tObj = new;
+      tObj.solved[0].x = 8'd42;
+      tObj.direct[0].x = 8'd43;
+      tObj.direct.rand_mode(0);
+      randomize_result = tObj.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(tObj.solved[0].x, 8'd7);
+      `checkd(tObj.direct[0].x, 8'd43);
+      tObj.solved.rand_mode(0);
+      tObj.direct.rand_mode(1);
+      randomize_result = tObj.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(tObj.solved[0].x, 8'd7);
+      `checkd(tObj.direct[0].x, 8'd9);
+    end
+
+    // Test: static array of handles uses the static rand_mode, not the instance one
+    begin
+      StaticArrayClass sObj;
+      sObj = new;
+      sObj.arr[0].val1 = 8'd42;
+      sObj.arr.rand_mode(1);
+      sObj.other.rand_mode(0);
+      randomize_result = sObj.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(sObj.arr[0].val1, 8'd7);
     end
 
     $write("*-* All Finished *-*\n");

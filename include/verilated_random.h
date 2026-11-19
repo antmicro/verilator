@@ -973,7 +973,7 @@ public:
     // Shared across all instances; consulted instead of m_randmodep for vars marked via
     // mark_var_static().
     void set_static_randmode(const VlQueue<CData>& randmode) { m_static_randmodep = &randmode; }
-    void mark_var_static(const char* const name) { m_staticVars.insert(name); }
+    void mark_var_static(const std::string& name) { m_staticVars.insert(name); }
 #ifdef VL_DEBUG
     void dump() const;
 #endif

@@ -1600,6 +1600,16 @@ class RandomizeVisitor final : public VNVisitor {
                                                              : RandModeVars::randModeVarp(classp);
         return RandModeVars::wrapIfMode(rmode, modeVarp, stmtp);
     }
+    // Wrap stmtp in the rand_mode check of the variable that exprp writes
+    AstNodeStmt* wrapIfRandModeOfWrite(AstNodeExpr* const exprp, AstNodeStmt* const stmtp) {
+        AstVar* varp = nullptr;
+        exprp->exists([&](const AstVarRef* varrefp) {
+            if (!varrefp->access().isWriteOrRW()) return false;
+            varp = varrefp->varp();
+            return true;
+        });
+        return wrapIfRandMode(VN_AS(m_modp, Class), varp, stmtp);
+    }
     AstVarRef* enumValueTabRefp(AstEnumDType* nodep) {
         // Return a reference to a constant table of the values of the given enum. The reference
         // is cached, so the table is built only once.
@@ -1775,9 +1785,10 @@ class RandomizeVisitor final : public VNVisitor {
             AstAssign* const assignp = new AstAssign{
                 fl, new AstVarRef{fl, outputVarp, VAccess::WRITE},
                 new AstAnd{fl, new AstVarRef{fl, outputVarp, VAccess::READ}, callp}};
-            return new AstIf{
+            AstIf* const ifNonNullp = new AstIf{
                 fl, new AstNeq{fl, exprp->cloneTree(false), new AstConst{fl, AstConst::Null{}}},
                 assignp};
+            return wrapIfRandModeOfWrite(exprp, ifNonNullp);
         } else if (AstDynArrayDType* const dynarrayDtp = VN_CAST(memberDtp, DynArrayDType)) {
             return createArrayForeachLoop(fl, dynarrayDtp, exprp, outputVarp);
         } else if (AstQueueDType* const queueDtp = VN_CAST(memberDtp, QueueDType)) {
@@ -1809,12 +1820,7 @@ class RandomizeVisitor final : public VNVisitor {
                                 new AstSel{fl, exprp, offset + (memberp ? memberp->lsb() : 0),
                                            memberp ? memberp->width() : exprp->width()},
                                 valp};
-            AstVar* varp = nullptr;
-            exprp->exists([&](const AstVarRef* varrefp) {
-                if (varrefp->access().isWriteOrRW()) varp = varrefp->varp();
-                return varp != nullptr;
-            });
-            return wrapIfRandMode(VN_AS(m_modp, Class), varp, assignp);
+            return wrapIfRandModeOfWrite(exprp, assignp);
         }
     }
     AstNodeExpr* newRandValue(FileLine* const fl, AstVar* const randcVarp,

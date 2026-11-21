@@ -9627,8 +9627,31 @@ class WidthVisitor final : public VNVisitor {
                                             "(IEEE 1800-2023 9.4.2)");
                 }
             }
+            // Fold elaboration-time operands before a later pass can propagate net drivers.
+            // A net tied to a constant may still change at startup.
+            AstNodeExpr* const sensp = nodep->sensp();
+            if (!sensp->isEvent() && !VN_IS(sensp, Const)
+                && !sensp->exists(
+                    [](const AstNodeVarRef* refp) { return !refp->varp()->isParam(); })
+                && !sensp->exists([](const AstNodeFTaskRef*) { return true; })) {
+                V3Const::constifyEdit(sensp);
+            }
             // An event control on an event waits for it to be triggered, not for a value change
-            if (nodep->sensp()->isEvent()) nodep->edgeType(VEdgeType::ET_EVENT);
+            if (nodep->sensp()->isEvent()) {
+                nodep->edgeType(VEdgeType::ET_EVENT);
+            } else if (VN_IS(nodep->sensp(), Const)) {
+                // A constant expression cannot change (IEEE 1800-2023 9.4.2).
+                // In a list, the remaining items completely determine when it wakes.
+                // Keep a never-triggering item for a control containing only constants.
+                if (nodep->nextp() || VN_IS(nodep->backp(), SenItem)) {
+                    VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
+                    return;
+                }
+                AstNodeExpr* const originalp = nodep->sensp();
+                nodep->edgeType(VEdgeType::ET_POSEDGE);
+                originalp->replaceWith(new AstConst{originalp->fileline(), AstConst::BitFalse{}});
+                VL_DO_DANGLING(originalp->deleteTree(), originalp);
+            }
         }
     }
     void visit(AstClockingItem* nodep) override {

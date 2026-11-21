@@ -457,11 +457,19 @@ static bool hasCompetingWriter(const AstVarRef* refp) {
 class ActiveCanBeCombVisitor final : public VNVisitorConst {
     // STATE
     bool m_canBeComb = true;  // Whether the contents allow a combinational process
+    std::unordered_set<VNRef<const AstNodeExpr>>
+        m_sensedExprs;  // Nontrivial expressions in the sensitivity list
+    std::unordered_set<const AstVarScope*>
+        m_unmatchedReads;  // Variables read outside a matched sensitivity expression
+    bool m_readsSensedExpr = false;  // The process reads a complete sensitivity expression
     bool m_noExtRead = true;  // Whether it reads nothing but refrerenced vars, e.g. no $time
 
     // VISITORS
     void visit(AstVarRef* nodep) override {
         if (hasCompetingWriter(nodep)) m_canBeComb = false;
+        if (!m_sensedExprs.empty() && nodep->access().isReadOrRW()) {
+            m_unmatchedReads.insert(nodep->varScopep());
+        }
     }
     void visit(AstAssignDly*) override { m_canBeComb = false; }
     void visit(AstFireEvent*) override { m_canBeComb = false; }
@@ -476,13 +484,32 @@ class ActiveCanBeCombVisitor final : public VNVisitorConst {
             m_canBeComb = false;
             return;
         }
+        if (!m_sensedExprs.empty()) {
+            if (const AstNodeExpr* const exprp = VN_CAST(nodep, NodeExpr)) {
+                if (m_sensedExprs.count(*exprp)) {
+                    m_readsSensedExpr = true;
+                    return;
+                }
+            }
+        }
         if (!nodep->isPredictOptimizable()) m_noExtRead = false;
         iterateChildrenConst(nodep);
     }
 
 public:
     // CONSTRUCTORS
-    explicit ActiveCanBeCombVisitor(AstAlways* nodep) { iterateConst(nodep); }
+    explicit ActiveCanBeCombVisitor(AstAlways* nodep) {
+        for (const AstSenItem* const itemp : nodep->sentreep()->sensespList()) {
+            if (!VN_IS(itemp->sensp(), VarRef) && !VN_IS(itemp->sensp(), Const)) {
+                m_sensedExprs.emplace(*itemp->sensp());
+            }
+        }
+        iterateAndNextConstNull(nodep->stmtsp());
+    }
+    bool readsSensedExpr() const { return m_readsSensedExpr; }
+    bool readsSeparately(const AstVarScope* vscp) const {
+        return m_sensedExprs.empty() || m_unmatchedReads.count(vscp);
+    }
     ~ActiveCanBeCombVisitor() override = default;
 
     // ACCESSORS
@@ -503,7 +530,7 @@ class ActiveVisitor final : public VNVisitor {
     //  Each call to V3Const::constify
     //   AstNode::user4()               Used by V3Const::constify, called by ActiveNamer
 
-    // AstVarScope::user3p() records the sole writer or the multiply written scope.
+    //  AstVarScope::user3p()          Sole writing block, or the VarScope for multiple writers
     const VNUser3InUse m_user3InUse;
 
     // STATE
@@ -562,10 +589,14 @@ class ActiveVisitor final : public VNVisitor {
         for (const AstSenItem* const senItemp : nodep->sentreep()->sensespList()) {
             UASSERT_OBJ(senItemp->sensp(), senItemp, "Sensitivity without an expression");
             // Only a process sensitive to value changes alone can be combinational
-            if (senItemp->edgeType() != VEdgeType::ET_CHANGED || senItemp->condp()) return false;
-            senItemp->sensp()->foreach([&](const AstVarRef* refp) {
+            if (senItemp->edgeType() != VEdgeType::ET_CHANGED || senItemp->condp()
+                || !senItemp->sensp()->isPure())
+                return false;
+            if (const AstVarRef* const refp = VN_CAST(senItemp->sensp(), VarRef)) {
                 if (!refp->varScopep()->user1SetOnce()) ++nSenVscps;
-            });
+            } else if (!VN_IS(senItemp->sensp(), Const)) {
+                ++nSenVscps;
+            }
         }
         const ActiveCanBeCombVisitor contents{nodep};
         if (!contents.canBeComb()) return false;
@@ -579,11 +610,12 @@ class ActiveVisitor final : public VNVisitor {
                 ++nLiveSenVscps;
                 continue;
             }
-            if (mayChange(pair.first, pair.second)) return false;
+            if (contents.readsSeparately(pair.first) && mayChange(pair.first, pair.second))
+                return false;
         }
         // A change of a variable in the list that the process does not read also runs it. That
         // only matters if it reads something other than referenced variables, e.g. $time.
-        if (nSenVscps && !nLiveSenVscps) return false;
+        if (nSenVscps && !nLiveSenVscps && !contents.readsSensedExpr()) return false;
         return nLiveSenVscps == nSenVscps || contents.noExtRead();
     }
 

@@ -110,8 +110,27 @@ module t;
   always @(posedge w_even) never_written <= 1;
   always @(posedge w_odd) nba_read <= never_written;
 
+  // A constant expression has no transition even when a net driven by its value does.
+  typedef enum int {ZERO, ONE} number_t;
+  localparam int VALUES[2] = '{7, 9};
+  bit changing;
+  int arithmetic_count, concat_count, enum_count, bits_count, index_count, mixed_count;
+  always @(P + 1) ++arithmetic_count;
+  always @({1'b0, 1'b1}) ++concat_count;
+  always @(number_t'(ONE)) ++enum_count;
+  always @($bits(changing)) ++bits_count;
+  always @(VALUES[P % 2]) ++index_count;
+  always @((P + 1) or changing) ++mixed_count;
+
   initial begin
     #1;
+    `checkd(arithmetic_count, 0);
+    `checkd(concat_count, 0);
+    `checkd(enum_count, 0);
+    `checkd(bits_count, 0);
+    `checkd(index_count, 0);
+    `checkd(mixed_count, 0);
+    changing = 1;
     `checkd(cnt_const_n, 1);
     `checkd(cnt_const_s, 1);
     `checkd(a_const_n, 32);
@@ -134,6 +153,8 @@ module t;
     `checkd(cnt_neg_odd_s, 0);
     `checkd(nba_read, 0);
     #10;
+    `checkd(bits_count, 0);
+    `checkd(mixed_count, 1);
     `checkd(cnt_const_n, 1);
     `checkd(cnt_const_s, 1);
     `checkd(cnt_param_n, 1);

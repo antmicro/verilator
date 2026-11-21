@@ -42,6 +42,9 @@ class UdpVisitor final : public VNVisitor {
     AstVarRef* m_outputInitVerfp = nullptr;  // Initial output value for sequential UDP
     AstAlways* m_alwaysBlockp = nullptr;  // Main Always block in UDP transform
 
+    AstNodeExpr* m_levelMatchp = nullptr;  // Any matching level-sensitive row in this table
+    std::vector<AstIf*> m_edgeUpdates;  // Edge-sensitive updates in this table
+
     void visit(AstInitial* nodep) override {
         VL_RESTORER(m_inInitial);
         if (m_primp) m_inInitial = true;
@@ -106,8 +109,28 @@ class UdpVisitor final : public VNVisitor {
 
         m_alwaysBlockp = new AstAlways{fl, VAlwaysKwd::ALWAYS_STAR, nullptr, nullptr};
         fl->warnOff(V3ErrorCode::LATCH, true);
+        VL_RESTORER_CLEAR(m_edgeUpdates);
+        m_levelMatchp = nullptr;
         iterateChildren(nodep);
 
+        if (m_levelMatchp && !m_edgeUpdates.empty()) {
+            // A matching level row, including a no-change row, takes precedence
+            // over edge rows independently of source order (IEEE 1800-2023 29.9).
+            AstVar* const levelp
+                = new AstVar{fl, VVarType::MODULETEMP, "__VudpLevelMatch", VFlagBitPacked{}, 1};
+            m_primp->addStmtsp(levelp);
+            m_alwaysBlockp->addStmtsp(
+                new AstAssign{fl, new AstVarRef{fl, levelp, VAccess::WRITE}, m_levelMatchp});
+            for (AstIf* const ifp : m_edgeUpdates) {
+                FileLine* const efl = ifp->fileline();
+                AstNodeExpr* const condp = ifp->condp()->unlinkFrBack();
+                ifp->condp(new AstLogAnd{
+                    efl, condp, new AstLogNot{efl, new AstVarRef{efl, levelp, VAccess::READ}}});
+            }
+        } else if (m_levelMatchp) {
+            pushDeletep(m_levelMatchp);
+        }
+        m_levelMatchp = nullptr;
         nodep->replaceWith(m_alwaysBlockp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
@@ -168,11 +191,6 @@ class UdpVisitor final : public VNVisitor {
         }
 
         string const oValName = nodep->udpIsCombo() ? oNodep->name() : oNodep->nextp()->name();
-        if (oValName == "-") {
-            if (edgetrigp) VL_DO_DANGLING(pushDeletep(edgetrigp), edgetrigp);
-            if (logandp) VL_DO_DANGLING(pushDeletep(logandp), logandp);
-            return;
-        }
 
         if (!nodep->udpIsCombo()) {
             if (oNodep->name() == "0") {
@@ -191,11 +209,34 @@ class UdpVisitor final : public VNVisitor {
             }
         }
 
+        const bool edgeSensitive = edgetrigp != nullptr;
+        if (!nodep->udpIsCombo() && !edgeSensitive) {
+            AstNodeExpr* const condp = logandp->cloneTree(false);
+            if (m_levelMatchp) {
+                m_levelMatchp = new AstLogOr{fl, m_levelMatchp, condp};
+            } else {
+                m_levelMatchp = condp;
+            }
+        }
+        if (oValName == "-") {
+            if (edgetrigp) VL_DO_DANGLING(pushDeletep(edgetrigp), edgetrigp);
+            VL_DO_DANGLING(pushDeletep(logandp), logandp);
+            return;
+        }
+
         fl->warnOff(V3ErrorCode::LATCH, true);
-        // Edge-triggered lines are clocked logic, so update like a flop:
-        // other clocked logic reading the output sees the pre-edge value, regardless of ordering
+        // Sequential rows update the same stored output, whether the match is
+        // edge- or level-sensitive. Test levels on input changes, not output changes.
+        if (!nodep->udpIsCombo() && !edgetrigp) {
+            // Level rows evaluate with the initial input values and whenever an input changes.
+            edgetrigp = new AstSenTree{fl, nullptr};
+            for (AstVar* const varp : m_inputVars) {
+                edgetrigp->addSensesp(new AstSenItem{fl, VEdgeType::ET_CHANGED_INIT,
+                                                     new AstVarRef{fl, varp, VAccess::READ}});
+            }
+        }
         AstNodeStmt* const assignp
-            = newOutputAssign(fl, getOutputNum(nodep, oValName), edgetrigp != nullptr);
+            = newOutputAssign(fl, getOutputNum(nodep, oValName), !nodep->udpIsCombo());
         AstIf* const ifp = new AstIf{fl, logandp, assignp};
         if (nodep->udpIsCombo()) {
             if (!isCombOutputSig(oValName)) {
@@ -208,9 +249,8 @@ class UdpVisitor final : public VNVisitor {
         if (!isSequentOutputSig(oValName)) {
             oNodep->nextp()->v3error("Illegal value for sequential UDP line output");
         }
-        // A line without an edge is level-sensitive, so combinational
-        const VAlwaysKwd kwd = edgetrigp ? VAlwaysKwd::ALWAYS : VAlwaysKwd::ALWAYS_STAR;
-        m_alwaysBlockp->addNext(new AstAlways{fl, kwd, edgetrigp, ifp});
+        if (edgeSensitive) m_edgeUpdates.push_back(ifp);
+        m_alwaysBlockp->addNext(new AstAlways{fl, VAlwaysKwd::ALWAYS, edgetrigp, ifp});
     }
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
     void visit(AstLogAnd* nodep) override { iterateChildren(nodep); }

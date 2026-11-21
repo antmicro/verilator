@@ -941,6 +941,32 @@ class SvaNfaBuilder final {
             [](const AstNodeExpr* np) { return np->isMultiCycleSva() || VN_IS(np, Implication); });
     }
 
+    static bool isBooleanSequenceOp(const AstNodeExpr* nodep) {
+        return VN_IS(nodep, SAnd) || VN_IS(nodep, SOr) || VN_IS(nodep, SThroughout);
+    }
+
+    // A one-tick sequence can be sampled as a single predicate when its consumer
+    // tracks starts explicitly. Match-item assignments must remain on their endpoint.
+    static bool isBooleanSequence(const AstNodeExpr* nodep) {
+        if (isBooleanSequenceOp(nodep)) {
+            const AstNodeBiop* const opp = VN_AS(nodep, NodeBiop);
+            return isBooleanSequence(opp->lhsp()) && isBooleanSequence(opp->rhsp());
+        }
+        return !nodep->exists([](const AstNodeExpr* childp) {
+            return childp->isMultiCycleSva() || VN_IS(childp, Implication)
+                   || VN_IS(childp, ExprStmt) || VN_IS(childp, PExpr);
+        });
+    }
+    static AstNodeExpr* cloneBoolean(AstNodeExpr* nodep) {
+        if (!isBooleanSequenceOp(nodep)) { return nodep->cloneTreePure(false); }
+        const AstNodeBiop* const opp = VN_AS(nodep, NodeBiop);
+        AstNodeExpr* const lhsp = cloneBoolean(opp->lhsp());
+        AstNodeExpr* const rhsp = cloneBoolean(opp->rhsp());
+        FileLine* const flp = nodep->fileline();
+        if (VN_IS(nodep, SOr)) return new AstLogOr{flp, lhsp, rhsp};
+        return new AstLogAnd{flp, lhsp, rhsp};
+    }
+
     // Build merge vertex for SOr / LogOr: both branches feed into one vertex.
     BuildResult buildOrMerge(AstNodeExpr* lhsp, AstNodeExpr* rhsp, SvaStateVertex* entryVtxp,
                              FileLine* flp, bool wantBoolLeaf) {
@@ -1603,6 +1629,11 @@ public:
         }
         if (AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
             return buildGotoRep(repp, entryVtxp);
+        }
+        // A one-tick Boolean combination has one endpoint, including when a
+        // cover or antecedent consumes it. Keep the condition on its start.
+        if ((VN_IS(nodep, SAnd) || VN_IS(nodep, SOr)) && isBooleanSequence(nodep)) {
+            return {entryVtxp, cloneBoolean(nodep), {}};
         }
         if (AstSThroughout* const throughoutp = VN_CAST(nodep, SThroughout)) {
             return buildThroughout(throughoutp, entryVtxp, isTopLevelStep);

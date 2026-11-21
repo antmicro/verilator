@@ -459,6 +459,9 @@ class ActiveCanBeCombVisitor final : public VNVisitorConst {
     void visit(AstVarRef* nodep) override {
         if (!m_canBeComb) return;
         AstVarScope* const vscp = nodep->varScopep();
+        // A combinational reevaluation could overwrite a value from another process
+        // even when no event in the sensitivity list occurred.
+        if (nodep->access().isWriteOrRW() && vscp->user3p() == vscp) m_canBeComb = false;
         if (nodep->access().isWriteOnly()) {
             vscp->user2(true);
         } else {
@@ -520,6 +523,9 @@ class ActiveVisitor final : public VNVisitor {
     // NODE STATE
     //  Each call to V3Const::constify
     //   AstNode::user4()               Used by V3Const::constify, called by ActiveNamer
+
+    //  AstVarScope::user3p()          Sole writing block, or the VarScope for multiple writers
+    const VNUser3InUse m_user3InUse;
 
     // STATE
     ActiveNamer m_namer;  // Tracking of active names
@@ -638,7 +644,23 @@ class ActiveVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit ActiveVisitor(AstNetlist* nodep) { iterate(nodep); }
+    explicit ActiveVisitor(AstNetlist* nodep) {
+        nodep->foreach([](AstScope* scopep) {
+            for (AstNode* const blockp : scopep->blockspList()) {
+                blockp->foreach([blockp](const AstVarRef* refp) {
+                    if (!refp->access().isWriteOrRW()) return;
+                    AstVarScope* const vscp = refp->varScopep();
+                    if (!vscp) return;
+                    if (!vscp->user3p()) {
+                        vscp->user3p(blockp);
+                    } else if (vscp->user3p() != blockp) {
+                        vscp->user3p(vscp);
+                    }
+                });
+            }
+        });
+        iterate(nodep);
+    }
     ~ActiveVisitor() override {
         V3Stats::addStat("Optimizations, Active, always made combinational", m_statComb);
     }

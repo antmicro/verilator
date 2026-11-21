@@ -1756,6 +1756,7 @@ public:
         // in V3Const::visit AstSenTree
         // Involving a variable
         ET_CHANGED,  // Value changed
+        ET_CHANGED_INIT,  // First evaluation and subsequent value changes
         ET_BOTHEDGE,  // POSEDGE | NEGEDGE (i.e.: 'edge' in Verilog)
         ET_POSEDGE,
         ET_NEGEDGE,
@@ -1774,6 +1775,7 @@ public:
     bool clockedStmt() const {
         static constexpr bool clocked[] = {
             true,  // ET_CHANGED
+            true,  // ET_CHANGED_INIT
             true,  // ET_BOTHEDGE
             true,  // ET_POSEDGE
             true,  // ET_NEGEDGE
@@ -1793,6 +1795,7 @@ public:
     VEdgeType invert() const {
         switch (m_e) {
         case ET_CHANGED: return ET_CHANGED;
+        case ET_CHANGED_INIT: return ET_CHANGED_INIT;
         case ET_BOTHEDGE: return ET_BOTHEDGE;
         case ET_POSEDGE: return ET_NEGEDGE;
         case ET_NEGEDGE: return ET_POSEDGE;
@@ -1801,14 +1804,18 @@ public:
     }
     const char* ascii() const {
         static constexpr const char* const names[]
-            = {"CHANGED", "BOTH",       "POS",    "NEG",    "EVENT",   "TRUE",
-               "COMBO",   "COMBO_STAR", "HYBRID", "STATIC", "INITIAL", "FINAL"};
+            = {"CHANGED", "CHANGED_INIT", "BOTH",   "POS",    "NEG",     "EVENT", "TRUE",
+               "COMBO",   "COMBO_STAR",   "HYBRID", "STATIC", "INITIAL", "FINAL"};
         return names[m_e];
     }
     const char* verilogKwd() const {
-        static constexpr const char* const names[]
-            = {"[changed]", "edge", "posedge",  "negedge",  "[event]",   "[true]",
-               "*",         "*",    "[hybrid]", "[static]", "[initial]", "[final]"};
+        static constexpr const char* const names[] = {"[changed]", "[changed or initial]",
+                                                      "edge",      "posedge",
+                                                      "negedge",   "[event]",
+                                                      "[true]",    "*",
+                                                      "*",         "[hybrid]",
+                                                      "[static]",  "[initial]",
+                                                      "[final]"};
         return names[m_e];
     }
     // Return true iff this and the other have mutually exclusive transitions

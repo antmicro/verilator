@@ -29,10 +29,12 @@
 #include "verilated.h"
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <initializer_list>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <ostream>
 #include <set>
 #include <sstream>
@@ -319,6 +321,32 @@ class VlSolverSession;
 //=============================================================================
 // Object holding constraints and variable references.
 class VlRandomizer VL_NOT_FINAL {
+public:
+    struct DistValue final {
+        std::string words;  // Unsigned LSW-first words; scalar storage fits in a short string
+        int solverBits = 0;  // Nonzero when words holds an SMT expression
+        DistValue() = default;
+        DistValue(std::string term, int bits)
+            : words{std::move(term)}
+            , solverBits{bits} {}
+        // cppcheck-suppress noExplicitConstructor
+        DistValue(QData value) {
+            const uint32_t pair[]
+                = {static_cast<uint32_t>(value), static_cast<uint32_t>(value >> 32)};
+            words.assign(reinterpret_cast<const char*>(pair), sizeof(pair));
+        }
+        DistValue(size_t count, WDataInP value)
+            : words{reinterpret_cast<const char*>(value.datap()), count * sizeof(EData)} {}
+    };
+    struct DistItem final {
+        std::string term;  // May refer to a range offset bound by the solver
+        DistValue weight;
+        int offsetBits = 0;
+        DistValue count{};
+        bool whole = false;  // :/ distributes the item's weight over its original size
+    };
+
+private:
     // MEMBERS
     std::vector<std::string> m_constraints;  // Solver-dependent hard constraints
     // Solver variables the hard constraints name, flattened in m_constraints order; the
@@ -332,8 +360,17 @@ class VlRandomizer VL_NOT_FINAL {
     struct SoftConstraint final {
         std::string term;
         SoftKind kind;
+        size_t distIndex = std::string::npos;
     };
     std::vector<SoftConstraint> m_softConstraints;
+    std::vector<DistItem> m_distItems;
+    struct DistChoice final {
+        size_t end;
+        DistValue ticket;
+        bool symbolic;
+        std::string target;  // Empty for compound expressions
+    };
+    std::vector<DistChoice> m_distChoices;
     std::map<std::string, std::shared_ptr<const VlRandomVar>> m_vars;  // Solver-dependent
     // Scratch buffer for randomConstraint(), reused across calls
     std::vector<const VlRandomVar*> m_randomConstraintVars;
@@ -390,7 +427,10 @@ class VlRandomizer VL_NOT_FINAL {
         return result;
     }
     // Assert the maximal compatible soft-constraint set onto the open session.
-    void relaxSoftConstraints(VlSolverSession& sess);
+    bool retryDist(VlRNG& rngr, VlSolverSession& sess, size_t index);
+    void relaxSoftConstraints(VlRNG& rngr, VlSolverSession& sess,
+                              const std::vector<std::string>* layerp = nullptr,
+                              const std::map<std::string, std::string>* solvedp = nullptr);
     // Indices of the "__Va<N>" literals named by (get-unsat-assumptions).
     std::vector<int> readUnsatAssumptions(VlSolverSession& sess);
     void reportUnsatSetup(VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);
@@ -1051,6 +1091,20 @@ public:
     void dist(std::string choice, bool sourceSoft, const char*, uint32_t, const char*) {
         m_softConstraints.push_back(
             {std::move(choice), sourceSoft ? SoftKind::SOFT_DIST : SoftKind::DIST});
+    }
+    template <size_t N>
+    void dist(std::string choice, bool sourceSoft, const char* filename, uint32_t linenum,
+              const char* source, std::array<DistItem, N>&& items, DistValue ticket,
+              std::string target = {}) {
+        dist(std::move(choice), sourceSoft, filename, linenum, source);
+        m_softConstraints.back().distIndex = m_distChoices.size();
+        const bool symbolic = std::any_of(items.begin(), items.end(), [](const DistItem& item) {
+            return item.count.solverBits != 0;
+        });
+        m_distItems.insert(m_distItems.end(), std::make_move_iterator(items.begin()),
+                           std::make_move_iterator(items.end()));
+        m_distChoices.push_back(
+            {m_distItems.size(), std::move(ticket), symbolic, std::move(target)});
     }
     void soft(std::string constraint, const char* filename = "", uint32_t linenum = 0,
               const char* source = "");

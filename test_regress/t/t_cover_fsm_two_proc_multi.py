@@ -13,7 +13,7 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(verilator_flags2=['--cc --coverage'])
+test.compile(verilator_flags2=['--cc --coverage --timing'], timing_loop=True)
 
 test.execute()
 

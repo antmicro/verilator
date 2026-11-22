@@ -13,7 +13,7 @@ test.scenarios('simulator')
 
 test.unlink_ok(test.obj_dir + "/t_sys_file_basic_mcd.log")
 
-test.compile()
+test.compile(verilator_flags2=["--binary"])
 
 test.execute(expect_filename=test.golden_filename)
 

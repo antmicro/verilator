@@ -623,7 +623,7 @@ module t (
     if (cyc == 5) sel <= 1'b0;
     if (cyc == 8) begin
       $write("*-* All Finished *-*\n");
-      $finish;
+      #1step $finish;  // Let the last state update settle before saving coverage.
     end
   end
 endmodule

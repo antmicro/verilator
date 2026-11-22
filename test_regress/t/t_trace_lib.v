@@ -30,10 +30,12 @@ module t (
     count <= count + 1;
     in0 <= in0 + 8'd1;
     in1 <= in1 + 8'd2;
-    if (count == 3) begin
-      $write("*-* All Finished *-*\n");
-      $finish;
-    end
+  end
+
+  // End after the final edge's nonblocking updates have been applied.
+  always @(count) if (count == 4) begin
+    $write("*-* All Finished *-*\n");
+    $finish;
   end
 
 endmodule

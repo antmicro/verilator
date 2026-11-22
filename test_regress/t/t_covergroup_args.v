@@ -637,6 +637,7 @@ module t;
     basic_if_b.value = 0;
     param_if_b.value = 0;
     cov_sample_interfaces.sample(basic_input_vif, param_ref_vif);
+    #1;  // Let the posedge-triggered covergroup sample before simulation ends.
     $finish;
   end
 

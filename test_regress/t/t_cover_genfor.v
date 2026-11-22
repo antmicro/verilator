@@ -57,7 +57,7 @@ module tb;
     a = 8'b10101010;
     c = 8'b10101010;
     d = 8'b10101010;
-    repeat (4) @(posedge clk);
+    repeat (4) @(posedge clk) #0;  // Finish after the clocked processes have run.
     $write("*-* All Finished *-*\n");
     $finish;
   end

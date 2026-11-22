@@ -103,19 +103,20 @@ module t #(
     $display("%d %m out0:%d %d %d %d %d", count, out0, out1, out2, out3, out5, out6);
     $display("%d %m child input  ports: %d %d %d", count, i_sub1.in, i_sub2.in, i_sub3.in);
     $display("%d %m child output ports: %d %d %d", count, i_sub1.out, i_sub2.out, i_sub3.out);
-    if (count == 16) begin
-      if (out6 == 19) begin
-         $write("*-* All Finished *-*\n");
-         $finish;
-      end else begin
-         $write("Missmatch\n");
-         $stop;
-      end
+    if (count == 16 && out6 !== 19) begin
+      $write("Missmatch\n");
+      $stop;
     end
     count <= count + 1;
 `ifdef STATEFUL_PKG
     global_flag <= ~global_flag;
 `endif
+  end
+
+  // End after the final edge's nonblocking updates have been applied.
+  always @(count) if (count == 17) begin
+    $write("*-* All Finished *-*\n");
+    $finish;
   end
 
 `ifdef CPP_MACRO

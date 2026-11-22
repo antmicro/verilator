@@ -277,8 +277,11 @@ module t (/*AUTOARG*/
     count <= count + 2;
     if (count[1])
       half_count <= half_count + 2;
+  end
 
-    if (count == 1000) begin
+  // Let the final count update commit before ending simulation.
+  always @(count) begin
+    if (count == 1002) begin
       if (delayed != 123) $stop;
       if (delayed_mem[7] != 456) $stop;
       $write("*-* All Finished *-*\n");

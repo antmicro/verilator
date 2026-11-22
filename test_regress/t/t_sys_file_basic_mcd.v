@@ -128,6 +128,7 @@ module t;
     test5;
 
     $write("*-* All Finished *-*\n");
+    #1;  // Allow the pending $fstrobe to run in Postponed.
     $finish(0);  // Test arguments to finish
 
   end // initial begin

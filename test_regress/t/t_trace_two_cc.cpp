@@ -11,6 +11,7 @@
 #include VM_PREFIX_INCLUDE
 #include "Vt_trace_two_b.h"
 #include "verilated.h"
+#include "svdpi.h"
 #ifdef TEST_HDR_TRACE
 #  include VL_STRINGIFY(TRACE_HEADER_C)
 #endif
@@ -60,6 +61,8 @@ int main(int argc, char** argv) {
 #ifdef TEST_HDR_TRACE
         if (tfp) tfp->dump(context.time());
 #endif
+        svSetScope(svGetScopeFromName("topa.t"));
+        ap->trace_check_done();
         context.timeInc(5);
     }
     if (!context.gotFinish()) {

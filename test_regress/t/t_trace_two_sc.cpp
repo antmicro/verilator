@@ -11,6 +11,7 @@
 #include VM_PREFIX_INCLUDE
 #include "Vt_trace_two_b.h"
 #include "verilated.h"
+#include "svdpi.h"
 #ifdef TEST_HDR_TRACE
 #  include VL_STRINGIFY(TRACE_HEADER_SC)
 #endif
@@ -54,6 +55,8 @@ int sc_main(int argc, char** argv) {
     while (sc_time_stamp() < sim_time && !Verilated::gotFinish()) {
         clk = !clk;
         sc_start(5, SC_NS);
+        svSetScope(svGetScopeFromName("topa.t"));
+        ap->trace_check_done();
     }
     if (!Verilated::gotFinish()) {
         vl_fatal(__FILE__, __LINE__, "main", "%Error: Timeout; never got a $finish");

@@ -5839,10 +5839,19 @@ public:
 class AstCastWrap final : public AstNodeUniop {
     // A cast which has been expanded and the LHSP does all the lifting
     // This remains until V3Width final commit pass to suppress ENUMVALUE warnings
+    const bool m_constCast;  // Explicit const cast whose value is captured on activation
+
 public:
-    AstCastWrap(FileLine* fl, AstNodeExpr* lhsp)
-        : ASTGEN_SUPER_CastWrap(fl, lhsp) {}
+    AstCastWrap(FileLine* fl, AstNodeExpr* lhsp, bool constCast = false)
+        : ASTGEN_SUPER_CastWrap(fl, lhsp)
+        , m_constCast{constCast} {}
+    bool constCast() const { return m_constCast; }
+    bool sameNode(const AstNode* samep) const override {
+        return constCast() == VN_DBG_AS(samep, CastWrap)->constCast();
+    }
     ASTGEN_MEMBERS_AstCastWrap;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
     void numberOperate(V3Number& out, const V3Number& lhs) override {
         out.opAssign(lhs);
         out.opCleanTwoStateNumber(dtypep());

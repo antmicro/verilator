@@ -3285,6 +3285,7 @@ class AssertNfaVisitor final : public VNVisitor {
     // Reject unsupported shapes.
     // Returns the PropSpec to lower, or nullptr when fully handled here.
     AstPropSpec* prepareAssertionProp(AstNodeCoverOrAssert* assertp) {
+        bool classifyPass = false;
         if (AstPropSpec* const specp = VN_CAST(assertp->propp(), PropSpec)) {
             // Blackbox only the ranged eventually, leaving surrounding sequences to the NFA.
             specp->propp()->foreach([this](AstEventually* ep) {
@@ -3294,10 +3295,17 @@ class AssertNfaVisitor final : public VNVisitor {
                 ep->replaceWith(new AstConst{ep->fileline(), AstConst::BitTrue{}});
                 VL_DO_DANGLING(pushDeletep(ep), ep);
             });
+            // Even a single-cycle implication has distinct vacuous and
+            // nonvacuous pass actions (IEEE 1800-2023 16.14.8).
+            const AstAssert* const assertionp = VN_CAST(assertp, Assert);
+            const AstImplication* const implicationp = VN_CAST(specp->propp(), Implication);
+            classifyPass = assertionp && assertionp->passsp() && implicationp
+                           && !implicationp->isFollowedBy();
             // Leave a chain of property instances to V3AssertPre: the NFA lowering
             // reports one fail for attempts failing in the same cycle, e.g. after a goto
             // repetition antecedent, but each attempt fails (IEEE 1800-2023 16.14.1).
-            if (specp->fromInstanceChain()) return nullptr;
+            if (specp->fromInstanceChain() && (!classifyPass || hasMultiCycleExpr(specp)))
+                return nullptr;
             if (hoistClockedSeq(specp)) return nullptr;
         }
 
@@ -3310,7 +3318,7 @@ class AssertNfaVisitor final : public VNVisitor {
             return nullptr;
         }
 
-        if (!hasMultiCycleExpr(propp)) return nullptr;
+        if (!hasMultiCycleExpr(propp) && !classifyPass) return nullptr;
         if (isBareTopLevelUntil(propp)) return nullptr;
 
         // 's_eventually p' is '1'b1 s_until p' (IEEE 1800-2023 16.12.12, 16.12.13).
@@ -3434,6 +3442,7 @@ class AssertNfaVisitor final : public VNVisitor {
         AstNodeExpr* const outputExprp = m_loweringp->assembleResult(
             assertp, negated, result.finalCondp, signals, needMatch ? &matchExprp : nullptr);
         if (result.finalCondp && !result.finalCondp->backp()) pushDeletep(result.finalCondp);
+        propp->sequenceLowered(true);
         finishDirective(assertp, parts, outputExprp, matchExprp, signals.matchCountp,
                         signals.threadFailCountp);
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);

@@ -417,6 +417,46 @@ public:
 void V3AssertElab::assertElabAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     { SeqEventLowerVisitor{nodep}; }
-    { AssertElabVisitor{nodep}; }  // Destruct before checking
+    { AssertElabVisitor{nodep}; }
+    // A const cast in a procedural assertion fixes the value when the enclosing
+    // process reaches that assertion, including casts in inlined named properties.
+    std::vector<AstCastWrap*> casts;
+    nodep->foreach([&](AstCastWrap* wp) {
+        if (wp->constCast()) casts.push_back(wp);
+    });
+    std::unordered_map<AstNodeCoverOrAssert*, AstBegin*> blocks;
+    unsigned next = 0;
+    for (auto* const wp : casts) {
+        AstNodeCoverOrAssert* assertionp = nullptr;
+        AstAlways* alwaysp = nullptr;
+        for (AstNode* p = wp->aboveLoopp(); p; p = p->aboveLoopp()) {
+            if (auto* const ap = VN_CAST(p, NodeCoverOrAssert)) assertionp = ap;
+            if (auto* const proc = VN_CAST(p, NodeProcedure)) {
+                alwaysp = VN_CAST(proc, Always);
+                break;
+            }
+            if (VN_IS(p, NodeModule)) break;
+        }
+        if (!assertionp || assertionp->immediate() || !alwaysp
+            || alwaysp->keyword() == VAlwaysKwd::ASSERT_COVER)
+            continue;
+        FileLine* const flp = wp->fileline();
+        AstBegin*& blockp = blocks[assertionp];
+        if (!blockp) {
+            VNRelinker relinker;
+            assertionp->unlinkFrBack(&relinker);
+            blockp = new AstBegin{flp, "", assertionp, true};
+            relinker.relink(blockp);
+        }
+        auto* const valuep = wp->lhsp()->unlinkFrBack();
+        auto* const varp = new AstVar{flp, VVarType::BLOCKTEMP,
+                                      "__VassertConstArg" + cvtToStr(next++), valuep->dtypep()};
+        varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        blockp->addDeclsp(varp);
+        assertionp->addHereThisAsNext(
+            new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, valuep});
+        wp->replaceWith(new AstVarRef{flp, varp, VAccess::READ});
+        wp->deleteTree();
+    }
     V3Global::dumpCheckGlobalTree("assertelab", 0, dumpTreeEitherLevel() >= 3);
 }

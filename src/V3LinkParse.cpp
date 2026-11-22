@@ -976,6 +976,17 @@ class LinkParseVisitor final : public VNVisitor {
     }
     void visit(AstCover* nodep) override { visitIterateNoValueMod(nodep); }
     void visit(AstRestrict* nodep) override { visitIterateNoValueMod(nodep); }
+    void visit(AstCastWrap* nodep) override {
+        iterateChildren(nodep);
+        if (!nodep->constCast()) return;
+        // Outside an assertion the cast keeps its operand's original value.
+        for (AstNode* p = nodep->aboveLoopp(); p; p = p->aboveLoopp()) {
+            if (VN_IS(p, NodeCoverOrAssert) || VN_IS(p, Property) || VN_IS(p, Sequence)) return;
+            if (VN_IS(p, NodeModule)) break;
+        }
+        nodep->replaceWith(nodep->lhsp()->unlinkFrBack());
+        pushDeletep(nodep);
+    }
     void visit(AstPropSpec* nodep) override {
         cleanFileline(nodep);
         AstSClocked* const clockedp = VN_CAST(nodep->propp(), SClocked);

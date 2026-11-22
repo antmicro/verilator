@@ -194,6 +194,10 @@ static void checkRandTypeEligibility(AstNode* contextp, AstNodeDType* dtypep, bo
 
 // True if any operand is marked as random-dependent
 static bool anyOpRandDependent(const AstNode* nodep) {
+    if (const AstCMethodHard* const methodp = VN_CAST(nodep, CMethodHard)) {
+        const AstWith* const withp = methodp->withp();
+        if (withp && withp->exprp() && withp->exprp()->user1()) return true;
+    }
     return (nodep->op1p() && nodep->op1p()->user1()) || (nodep->op2p() && nodep->op2p()->user1())
            || (nodep->op3p() && nodep->op3p()->user1())
            || (nodep->op4p() && nodep->op4p()->user1());
@@ -345,31 +349,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     bool isVarInStdRandomizeArgs(const AstVar* varp) const {
         if (!m_inStdWith || !m_stdRandCallp) return false;
 
-        for (AstArg* const argp : m_stdRandCallp->argspList()) {
-            const AstNodeExpr* exprp = argp->exprp();
-            // Traverse through expression to find the base variable
-            while (exprp) {
-                if (const AstNodeVarRef* const varrefp = VN_CAST(exprp, NodeVarRef)) {
-                    if (varrefp->varp() == varp) return true;
-                    break;
-                }
-                if (const AstMemberRef* const memberRefp = VN_CAST(exprp, MemberRef)) {
-                    if (memberRefp->varp() == varp) return true;
-                    exprp = memberRefp->fromp();
-                } else if (const AstArraySel* const arrselp = VN_CAST(exprp, ArraySel)) {
-                    exprp = arrselp->fromp();
-                } else if (const AstDynArraySel* const selp = VN_CAST(exprp, DynArraySel)) {
-                    exprp = selp->fromp();
-                } else if (const AstStructSel* const strselp = VN_CAST(exprp, StructSel)) {
-                    exprp = strselp->fromp();
-                } else if (const AstCMethodHard* const methodp = VN_CAST(exprp, CMethodHard)) {
-                    exprp = methodp->fromp();
-                } else {
-                    break;
-                }
-            }
-        }
-        return false;
+        return V3Randomize::argContainsVar(m_stdRandCallp, varp);
     }
     // True if classp, or a class derived from it, reaches declClassp through rand handles
     bool hierarchyReaches(const AstClass* classp, const AstClass* declClassp,
@@ -902,7 +882,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
         if (!nodep->backp()) VL_DO_DANGLING(nodep->deleteTree(), nodep);
     }
     void visit(AstNodeFTaskRef* nodep) override {
-        if (nodep->classOrPackagep() && nodep->classOrPackagep()->name() == "std")
+        if (nodep->classOrPackagep()
+            && nodep->classOrPackagep() == v3Global.rootp()->stdPackagep())
             m_stdRandCallp = nodep;
         iterateChildrenConst(nodep);
         if (nodep->name() == "rand_mode") {
@@ -1056,7 +1037,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
             if (!classp->user1()) classp->user1(IS_RANDOMIZED);
             cloneReceiverConstraints(classp, nodep->fileline());
         }
-        if (nodep->classOrPackagep()->name() == "std") {
+        if (nodep->classOrPackagep()
+            && nodep->classOrPackagep() == v3Global.rootp()->stdPackagep()) {
             m_stdRandCallp = nullptr;
             for (AstArg* const argp : nodep->argspList()) {
                 handleRandomizeArgument(argp->exprp(), nullptr, true);
@@ -1181,9 +1163,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
     void visit(AstWith* nodep) override {
         VL_RESTORER(m_withp);
         m_withp = nodep;
+        VL_RESTORER(m_inStdWith);
         if (m_stdRandCallp && nodep == m_stdRandCallp->withp()) m_inStdWith = true;
         iterateChildrenConst(nodep);
-        m_inStdWith = false;
     }
 
     void visit(AstNodeExpr* nodep) override {
@@ -3414,7 +3396,8 @@ class RandomizeVisitor final : public VNVisitor {
             return;
         }
 
-        if (nodep->classOrPackagep() && nodep->classOrPackagep()->name() == "std") {
+        if (nodep->classOrPackagep()
+            && nodep->classOrPackagep() == v3Global.rootp()->stdPackagep()) {
             // Handle std::randomize; create wrapper function that calls basicStdRandomization on
             // each varref argument, then transform nodep to call that wrapper
             const bool inStaticContext = m_ftaskp && m_ftaskp->isStatic();
@@ -3718,6 +3701,76 @@ public:
 
 //######################################################################
 // Randomize method class functions
+
+// A nested array method can use its own iterator or a differently named outer iterator.
+const AstWith* V3Randomize::lambdaScopep(const AstLambdaArgRef* refp) {
+    for (const AstNode* p = refp->aboveLoopp(); p; p = p->aboveLoopp()) {
+        const AstWith* const withp = VN_CAST(p, With);
+        if (!withp) continue;
+        const AstLambdaArgRef* const declp
+            = refp->index() ? withp->indexArgRefp() : withp->valueArgRefp();
+        if (declp->name() == refp->name()) return withp;
+    }
+    return nullptr;
+}
+
+// At width resolution the original scope-randomize arguments are still present.
+// During solver lowering those arguments have been replaced by marked temporaries.
+bool V3Randomize::isRandomIndex(const AstNodeExpr* indexp, const AstNodeFTaskRef* scopeCallp) {
+    return indexp->exists([&](const AstNode* exprp) {
+        if (const AstLambdaArgRef* const refp = VN_CAST(exprp, LambdaArgRef)) {
+            if (refp->index()) return false;
+            const AstWith* const withp = lambdaScopep(refp);
+            if (!withp) return false;
+            const AstNode* const ownerp = withp->backp();
+            if (const AstCMethodHard* const methodp = VN_CAST(ownerp, CMethodHard)) {
+                return isRandomIndex(methodp->fromp(), scopeCallp);
+            }
+            if (const AstMethodCall* const methodp = VN_CAST(ownerp, MethodCall)) {
+                return isRandomIndex(methodp->fromp(), scopeCallp);
+            }
+            return false;
+        }
+        const AstVar* varp;
+        if (const AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef)) {
+            varp = refp->varp();
+        } else if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+            varp = refp->varp();
+        } else {
+            return false;
+        }
+        return scopeCallp ? argContainsVar(scopeCallp, varp)
+                          : varp->rand().isRandomizable() || varp->isStdRandomizeArg();
+    });
+}
+
+bool V3Randomize::argContainsVar(const AstNodeFTaskRef* callp, const AstVar* varp) {
+    for (AstArg* const argp : callp->argspList()) {
+        const AstNodeExpr* exprp = argp->exprp();
+        // Traverse through expression to find the base variable
+        while (exprp) {
+            if (const AstNodeVarRef* const varrefp = VN_CAST(exprp, NodeVarRef)) {
+                if (varrefp->varp() == varp) return true;
+                break;
+            }
+            if (const AstMemberRef* const memberRefp = VN_CAST(exprp, MemberRef)) {
+                if (memberRefp->varp() == varp) return true;
+                exprp = memberRefp->fromp();
+            } else if (const AstArraySel* const arrselp = VN_CAST(exprp, ArraySel)) {
+                exprp = arrselp->fromp();
+            } else if (const AstDynArraySel* const selp = VN_CAST(exprp, DynArraySel)) {
+                exprp = selp->fromp();
+            } else if (const AstStructSel* const strselp = VN_CAST(exprp, StructSel)) {
+                exprp = strselp->fromp();
+            } else if (const AstCMethodHard* const methodp = VN_CAST(exprp, CMethodHard)) {
+                exprp = methodp->fromp();
+            } else {
+                break;
+            }
+        }
+    }
+    return false;
+}
 
 void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");

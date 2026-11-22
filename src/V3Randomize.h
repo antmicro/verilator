@@ -22,16 +22,19 @@
 
 class AstClass;
 class AstFunc;
+class AstLambdaArgRef;
 class AstNetlist;
 class AstNodeExpr;
 class AstNodeFTaskRef;
 class AstNodeModule;
 class AstVar;
+class AstWith;
 
 class VMemberMap;
 
 class V3Randomize final {
 public:
+    static const AstWith* lambdaScopep(const AstLambdaArgRef* refp);
     static bool isRandomIndex(const AstNodeExpr* indexp,
                               const AstNodeFTaskRef* scopeCallp = nullptr);
     static AstNodeExpr* narrowReceiver(VMemberMap& memberMap, AstNodeExpr* fromp,

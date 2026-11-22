@@ -397,6 +397,7 @@ class WidthVisitor final : public VNVisitor {
     AstNodeProcedure* m_procedurep = nullptr;  // Current final/always
     const AstNode* m_writerp = nullptr;  // Assign, release or driving pin whose lvalue is iterated
     const AstWith* m_withp = nullptr;  // Current 'with' statement
+    const AstNodeFTaskRef* m_constraintCallp = nullptr;  // Enclosing randomize() with
     const AstFunc* m_funcp = nullptr;  // Current function
     const AstAttrOf* m_attrp = nullptr;  // Current attribute
     const AstNodeExpr* m_randomizeFromp = nullptr;  // Current randomize method call fromp
@@ -1646,7 +1647,18 @@ class WidthVisitor final : public VNVisitor {
             AstNodeDType* const selwidthDTypep = nodep->findBitOrLogicDType(
                 selwidth, selwidth, nodep->bitp()->dtypep()->numeric(),
                 nodep->bitp()->isFourstateOrNoDtype());
-            if (widthBad(nodep->bitp(), selwidthDTypep) && nodep->bitp()->width() != 32) {
+            // Preserve random indices for the solver's bounds check. Keep the ordinary
+            // element-index width for native selects, including foreach loop variables.
+            const bool scopeRandomize
+                = m_constraintCallp && m_constraintCallp->classOrPackagep()
+                  && m_constraintCallp->classOrPackagep() == v3Global.rootp()->stdPackagep();
+            const bool solverIndex
+                = (m_constraintp || m_constraintCallp)
+                  && adtypep->elemDTypep()->isIntegralOrPacked()
+                  && V3Randomize::isRandomIndex(nodep->bitp(),
+                                                scopeRandomize ? m_constraintCallp : nullptr);
+            if (!solverIndex && widthBad(nodep->bitp(), selwidthDTypep)
+                && nodep->bitp()->width() != 32) {
                 nodep->v3widthWarn(selwidth, nodep->bitp()->width(),
                                    "Bit extraction of array["
                                        << frommsb << ":" << fromlsb << "] requires " << selwidth
@@ -1681,8 +1693,10 @@ class WidthVisitor final : public VNVisitor {
                         }
                     }
                 }
-                widthCheckSized(nodep, "Extract Range", nodep->bitp(), selwidthDTypep, EXTEND_EXP,
-                                false /*NOWARN*/);
+                if (!solverIndex || nodep->bitp()->width() < selwidth) {
+                    widthCheckSized(nodep, "Extract Range", nodep->bitp(), selwidthDTypep,
+                                    EXTEND_EXP, false /*NOWARN*/);
+                }
             }
         }
     }
@@ -9552,7 +9566,8 @@ class WidthVisitor final : public VNVisitor {
                            || nodep->name() == "set_randstate"))) {
             // TODO perhaps this should move to V3LinkDot
             AstClass* const classp = VN_CAST(nodep->classOrPackagep(), Class);
-            if (nodep->classOrPackagep() && nodep->classOrPackagep()->name() == "std") {
+            if (nodep->classOrPackagep()
+                && nodep->classOrPackagep() == v3Global.rootp()->stdPackagep()) {
                 v3Global.useRandomizeMethods(true);
                 AstNodeDType* const adtypep = nodep->findBitDType();
                 withp = methodWithClause(nodep, false, false, adtypep->findVoidDType(),
@@ -9778,6 +9793,12 @@ class WidthVisitor final : public VNVisitor {
         AstNodeDType* const vdtypep = m_vup->dtypeNullSkipRefp();
         VL_RESTORER(m_withp);
         m_withp = nodep;
+        // An array method's iterator inside a constraint retains the outer
+        // randomize call, whose arguments identify the scope-random variables.
+        VL_RESTORER(m_constraintCallp);
+        if (VN_IS(nodep->exprp(), NodeConstraintItem)) {
+            m_constraintCallp = VN_CAST(nodep->backp(), NodeFTaskRef);
+        }
         userIterateChildren(nodep->indexArgRefp(), nullptr);
         userIterateChildren(nodep->valueArgRefp(), nullptr);
         if (!nodep->exprp()) {
@@ -9804,10 +9825,17 @@ class WidthVisitor final : public VNVisitor {
     }
     void visit(AstLambdaArgRef* nodep) override {
         UASSERT_OBJ(m_withp, nodep, "LambdaArgRef not underneath 'with' lambda");
+        // Most references use the immediate iterator. A nested iterator may also
+        // refer to a differently named outer iterator with a different dtype.
+        const AstLambdaArgRef* const declp
+            = nodep->index() ? m_withp->indexArgRefp() : m_withp->valueArgRefp();
+        const AstWith* const withp
+            = declp->name() == nodep->name() ? m_withp : V3Randomize::lambdaScopep(nodep);
+        UASSERT_OBJ(withp, nodep, "Unbound lambda argument");
         if (nodep->index()) {
-            nodep->dtypeFrom(m_withp->indexArgRefp());
+            nodep->dtypeFrom(withp->indexArgRefp());
         } else {
-            nodep->dtypeFrom(m_withp->valueArgRefp());
+            nodep->dtypeFrom(withp->valueArgRefp());
         }
     }
     void visit(AstNetlist* nodep) override {

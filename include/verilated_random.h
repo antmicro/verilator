@@ -896,7 +896,7 @@ public:
                       std::uint32_t randmodeIdx) {
         std::ostringstream oss;
         for (size_t i = 0; i < indices.size(); ++i) {
-            oss << std::hex << std::setw(int(idxWidths[i] / 4)) << std::setfill('0')
+            oss << std::hex << std::setw(int((idxWidths[i] + 3) / 4)) << std::setfill('0')
                 << static_cast<int>(indices[i]);
             if (i < indices.size() - 1) oss << ".";
         }
@@ -917,7 +917,7 @@ public:
                            std::vector<IData> indices, std::vector<size_t> idxWidths,
                            std::uint32_t randmodeIdx) {
         if (dimension > 0 && N_Depth != 0) {
-            constexpr size_t idx_width = 1 << VL_CLOG2_CE_Q(VL_CLOG2_CE_Q(N_Depth) + 1);
+            constexpr size_t idx_width = VL_CLOG2_CE_Q(N_Depth);
             idxWidths.push_back(idx_width);
             for (size_t i = 0; i < N_Depth; ++i) {
                 indices.push_back(i);
@@ -930,11 +930,11 @@ public:
 
     template <typename T, std::size_t N_Depth>
     void update_struct_arr(VlUnpacked<T, N_Depth>& var, const std::string& name) {
-        constexpr size_t idx_width = 1 << VL_CLOG2_CE_Q(VL_CLOG2_CE_Q(N_Depth) + 1);
+        constexpr size_t idx_width = VL_CLOG2_CE_Q(N_Depth);
         for (size_t i = 0; i < N_Depth; ++i) {
             std::ostringstream oss;
-            oss << name << "." << std::hex << std::setw(int(idx_width / 4)) << std::setfill('0')
-                << static_cast<int>(i);
+            oss << name << "." << std::hex << std::setw(int((idx_width + 3) / 4))
+                << std::setfill('0') << static_cast<int>(i);
             update_struct_arr(var[i], oss.str());
         }
     }

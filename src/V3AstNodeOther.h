@@ -1905,6 +1905,7 @@ class AstPropSpec final : public AstNode {
     // @astgen op3 := propp : AstNodeExpr
     // @astgen op4 := matchCountp : Optional[AstNodeExpr] // Cover sequence matches this tick
     VPropStrength m_propStrength = VPropStrength::DEFAULT;
+    bool m_sequenceLowered = false;  // NFA supplies the match and action-replay logic
     bool m_fromInstanceChain = false;  // Body of a property instance whose body is an instance
 
 public:
@@ -1923,6 +1924,8 @@ public:
         return true;
     }  // Used under Cover, which expects a bool child
     VPropStrength propStrength() const { return m_propStrength; }
+    bool sequenceLowered() const { return m_sequenceLowered; }
+    void sequenceLowered(bool flag) { m_sequenceLowered = flag; }
     bool fromInstanceChain() const { return m_fromInstanceChain; }
     void fromInstanceChain(bool flag) { m_fromInstanceChain = flag; }
 };
@@ -2502,6 +2505,7 @@ class AstVar final : public AstNode {
     bool m_noReset : 1;  // Do not do automated reset/randomization
     bool m_noSubst : 1;  // Do not substitute out references
     bool m_keepPort : 1;  // Input port of a non-inlined module, kept per instance
+    bool m_assertionArgument : 1;  // Value fixed when the procedure queued this attempt
     bool m_sampled : 1;  // Sampled timing region
     bool m_substConstOnly : 1;  // Only substitute if constant
     bool m_overriddenParam : 1;  // Overridden parameter by #(...) or defparam
@@ -2572,6 +2576,7 @@ class AstVar final : public AstNode {
         m_noReset = false;
         m_noSubst = false;
         m_keepPort = false;
+        m_assertionArgument = false;
         m_sampled = false;
         m_substConstOnly = false;
         m_overriddenParam = false;
@@ -2774,6 +2779,8 @@ public:
     void keepPort(bool flag) { m_keepPort = flag; }
     bool processQueue() const { return m_processQueue; }
     void processQueue(bool flag) { m_processQueue = flag; }
+    bool assertionArgument() const { return m_assertionArgument; }
+    void assertionArgument(bool flag) { m_assertionArgument = flag; }
     bool sampled() const { return m_sampled; }
     void sampled(bool flag) { m_sampled = flag; }
     bool substConstOnly() const { return m_substConstOnly; }

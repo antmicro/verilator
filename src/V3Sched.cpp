@@ -759,6 +759,12 @@ void createEval(AstNetlist* netlistp,  //
                     workp, new AstAssign{flp, new AstVarRef{flp, reactResumedVscp, VAccess::WRITE},
                                          callp});
             }
+            if (!workp) return nullptr;
+            // Apply nonblocking updates from Reactive after all of its actions have run.
+            if (AstVarScope* const queuep = netlistp->nbaQueuep()) {
+                workp = AstNode::addNext(
+                    workp, new AstNbaCommit{flp, new AstVarRef{flp, queuep, VAccess::READWRITE}});
+            }
             return workp;
         }());
 }

@@ -282,12 +282,14 @@ class DefaultSampledValueVisitor final : public VNVisitor {
     bool m_defaulted = false;  // A reference below was replaced by its default
 
     // METHODS
-    AstConst* newTypeDefault(AstNodeExpr* nodep) {
+    AstNodeExpr* newTypeDefault(FileLine* flp, AstNodeDType* dtp) {
         m_defaulted = true;
-        AstConst* const constp
-            = new AstConst{nodep->fileline(), AstConst::DTyped{}, nodep->dtypep()};
-        if (nodep->dtypep()->isFourstate()) constp->num().setAllBitsX();
-        constp->dtypeFrom(nodep);
+        if (const auto* const arrayp = VN_CAST(dtp->skipRefp(), UnpackArrayDType)) {
+            return new AstConsArray{flp, dtp, newTypeDefault(flp, arrayp->subDTypep())};
+        }
+        AstConst* const constp = new AstConst{flp, AstConst::DTyped{}, dtp};
+        if (dtp->isFourstate()) constp->num().setAllBitsX();
+        constp->dtypep(dtp);
         return constp;
     }
 
@@ -302,7 +304,7 @@ class DefaultSampledValueVisitor final : public VNVisitor {
         }
         if (setDefaulted) {
             m_defaulted = true;  // Propagate up that replacement was made
-            nodep->replaceWith(newTypeDefault(nodep));
+            nodep->replaceWith(newTypeDefault(nodep->fileline(), nodep->dtypep()));
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return;
         }
@@ -323,7 +325,7 @@ class DefaultSampledValueVisitor final : public VNVisitor {
             || (!varp->isNet() && varp->lifetime().isStatic() && varp->hasUserInit())) {
             return;
         }
-        nodep->replaceWith(newTypeDefault(nodep));
+        nodep->replaceWith(newTypeDefault(nodep->fileline(), nodep->dtypep()));
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
     void visit(AstArraySel* nodep) override { visitSelect(nodep); }
@@ -332,6 +334,47 @@ class DefaultSampledValueVisitor final : public VNVisitor {
 
 public:
     explicit DefaultSampledValueVisitor(AstNode* nodep) { iterate(nodep); }
+};
+
+class AttemptHistoryVisitor final : public VNVisitor {
+    // Ancestors of references to arguments captured by this assertion attempt.
+    std::unordered_set<const AstNode*> m_withArgument;
+    std::vector<AstNodeExpr*> m_operands;  // Subexpressions sampled on the history clock
+
+    void visit(AstNodeExpr* nodep) override {
+        if (m_withArgument.count(nodep)) {
+            iterateChildren(nodep);
+        } else if (!VN_IS(nodep, Const)) {
+            m_operands.push_back(nodep);
+        }
+    }
+    void visit(AstSenTree*) override {}
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    explicit AttemptHistoryVisitor(AstPast* nodep) {
+        nodep->exprp()->foreach([&](const AstNodeVarRef* refp) {
+            if (!refp->varp()->assertionArgument()) return;
+            const AstNode* ancestorp = refp;
+            while (ancestorp != nodep && m_withArgument.insert(ancestorp).second) {
+                ancestorp = ancestorp->aboveLoopp();
+            }
+        });
+        if (m_withArgument.empty()) return;
+        iterate(nodep->exprp());
+        for (AstNodeExpr* const exprp : m_operands) {
+            VNRelinker relinker;
+            exprp->unlinkFrBack(&relinker);
+            AstNodeExpr* const ticksp = nodep->ticksp();
+            auto* const pastp = new AstPast{exprp->fileline(), exprp,
+                                            ticksp ? ticksp->cloneTree(false) : nullptr,
+                                            nodep->sentreep()->cloneTree(false)};
+            pastp->dtypeFrom(exprp);
+            relinker.relink(pastp);
+        }
+    }
+
+    bool rewritten() const { return !m_withArgument.empty(); }
 };
 
 //######################################################################
@@ -376,6 +419,8 @@ class AssertVisitor final : public VNVisitor {
     VDouble0 m_statPastVars;  // Statistic tracking
     VDouble0 m_statAssertOnCombined;  // Statistic tracking
     VDouble0 m_statAssertOnHoisted;  // Statistic tracking
+    bool m_hasAttemptArguments = false;  // Assertion has values captured on activation
+    bool m_sampleAttemptHistory = false;  // Sample history before this attempt advances it
     bool m_inSampled = false;  // True inside a sampled expression
     bool m_inRestrict = false;  // True inside restrict assertion
     AstNodeStmt* m_passsp = nullptr;  // Current pass statement
@@ -942,6 +987,76 @@ class AssertVisitor final : public VNVisitor {
         if (!nodep->immediate()) AssertDeFutureVisitor{nodep->propp(), m_modp, m_modPastNum++};
 
         iterateAndNextNull(nodep->sentreep());
+        // An assertion reached from a clocked procedural block can have zero or more
+        // activations on an edge. Record each activation at its original statement.
+        AstVar* pendingp = nullptr;
+        AstVar* verdictsp = nullptr;
+        AstAlways* const clockedp = VN_CAST(m_procedurep, Always);
+        const AstPropSpec* const propSpecp = VN_CAST(nodep->propp(), PropSpec);
+        if (clockedp && clockedp->sentreep() && nodep->sentreep() && VN_IS(nodep, Assert)
+            && !nodep->immediate() && propSpecp && !propSpecp->sequenceLowered()
+            && !VN_IS(propSpecp->propp(), PExpr)
+            && clockedp->sentreep()->sameTree(nodep->sentreep())
+            && !clockedp->exists(
+                [](const AstNode* np) { return np->isTimingControl() || VN_IS(np, Fork); })) {
+            pendingp = newModuleTemp(flp, m_obsNames.get("Activations"), nodep->findUInt32DType(),
+                                     m_modp);
+            pendingp->setIgnoreSchedWrite();
+            m_obsFlushp = AstNode::addNext(
+                m_obsFlushp, new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
+                                           new AstConst{flp, uint32_t{0}}});
+        }
+        AstNodeStmt* capturep = nullptr;
+        AstNodeStmt* maturep = nullptr;
+        AstNodeStmt* restorep = nullptr;
+        if (pendingp) {
+            // A procedural instance retains the current values of automatic variables.
+            // Static variables under a sampled expression retain their ordinary sampling.
+            std::unordered_set<AstVar*> internal;
+            nodep->foreach([&](AstVar* varp) { internal.insert(varp); });
+            std::unordered_map<AstVar*, AstVar*> saved;
+            std::vector<AstNodeVarRef*> locals;
+            nodep->foreach([&](AstNodeVarRef* refp) {
+                if (refp->varp()->lifetime().isAutomatic() && !internal.count(refp->varp())) {
+                    locals.push_back(refp);
+                }
+            });
+            for (AstNodeVarRef* refp : locals) {
+                AstVar* const varp = refp->varp();
+                AstVar*& valuep = saved[varp];
+                if (!valuep) {
+                    auto* const dtp = varp->dtypep();
+                    valuep = newModuleTemp(flp, m_obsNames.get("Current"), dtp, m_modp);
+                    valuep->assertionArgument(true);
+                    auto* const qtp = newQueueDTypep(flp, dtp);
+                    auto* const qp
+                        = newModuleTemp(flp, m_obsNames.get("PendingValues"), qtp, m_modp);
+                    auto* const rp
+                        = newModuleTemp(flp, m_obsNames.get("ReadyValues"), qtp, m_modp);
+                    qp->setIgnoreSchedWrite();
+                    rp->setIgnoreSchedWrite();
+                    auto* const clearp = new AstCMethodHard{
+                        flp, new AstVarRef{flp, qp, VAccess::WRITE}, VCMethod::DYN_CLEAR};
+                    clearp->dtypeSetVoid();
+                    m_obsFlushp = AstNode::addNext(m_obsFlushp, clearp->makeStmt());
+                    capturep = AstNode::addNext(
+                        capturep, newQueuePush(flp, qp, new AstVarRef{flp, varp, VAccess::READ}));
+                    maturep = AstNode::addNext(
+                        maturep, new AstAssign{flp, new AstVarRef{flp, valuep, VAccess::WRITE},
+                                               newQueuePop(flp, qp, dtp)});
+                    maturep = AstNode::addNext(
+                        maturep, newQueuePush(flp, rp, new AstVarRef{flp, valuep, VAccess::READ}));
+                    restorep = AstNode::addNext(
+                        restorep, new AstAssign{flp, new AstVarRef{flp, valuep, VAccess::WRITE},
+                                                newQueuePop(flp, rp, dtp)});
+                }
+                refp->varp(valuep);
+            }
+        }
+        VL_RESTORER(m_hasAttemptArguments);
+        m_hasAttemptArguments = capturep;
+        VL_RESTORER(m_sampleAttemptHistory);
+        m_sampleAttemptHistory = pendingp;
         if (AstAssert* const assertp = VN_CAST(nodep, Assert)) {
             iterateAndNextNull(assertp->failsp());
         } else if (AstAssertIntrinsic* const assertp = VN_CAST(nodep, AssertIntrinsic)) {
@@ -959,7 +1074,7 @@ class AssertVisitor final : public VNVisitor {
             UASSERT_OBJ(sentreep, nodep, "Concurrent assertions must have sensitivity");
             // Explicit inline clock differs from the enclosing always: hoist
             // and warn. To support this need queue of asserts to activate.
-            if (m_procedurep && !nodep->senFromAlways()) {
+            if (m_procedurep && !pendingp && !nodep->senFromAlways()) {
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: Procedural concurrent assertion with"
                               " clocking event inside always (IEEE 1800-2023 16.14.6)");
@@ -974,7 +1089,9 @@ class AssertVisitor final : public VNVisitor {
                 return;  // Later iterate will pick up
             }
             sentreep->unlinkFrBack();
-            if (m_procedurep) { VL_DO_DANGLING(pushDeletep(sentreep), sentreep); }
+            if (m_procedurep && !pendingp) {
+                VL_DO_CLEAR(pushDeletep(sentreep), sentreep = nullptr);
+            }
         }
         //
         const string& message = nodep->name();
@@ -1064,35 +1181,79 @@ class AssertVisitor final : public VNVisitor {
         if (failsp && !VN_IS(propExprp, PExpr)) {
             failsp = newIfAssertFailOn(failsp, nodep->directive(), nodep->userType());
         }
-        if (coverp && matchCountp && passsp) {
-            // Convert the match count into a loop that decrements a temporary variable until it
-            // reaches zero.
-            matchCountp->unlinkFrBack();
-            AstVar* const remainingp = new AstVar{
-                flp, VVarType::MODULETEMP, m_matchCountNames.get(""), matchCountp->dtypep()};
-            remainingp->lifetime(VLifetime::STATIC_EXPLICIT);
-            m_modp->addStmtsp(remainingp);
-            AstNodeStmt* const replaysp
-                = new AstAssign{flp, new AstVarRef{flp, remainingp, VAccess::WRITE}, matchCountp};
+        const auto repeatActions = [&](AstNodeExpr* countp, AstNodeStmt* actionsp) {
+            AstVar* const remainingp
+                = newModuleTemp(flp, m_matchCountNames.get(""), countp->dtypep(), m_modp);
+            AstNodeStmt* const replayp
+                = new AstAssign{flp, new AstVarRef{flp, remainingp, VAccess::WRITE}, countp};
             AstLoop* const loopp = new AstLoop{flp};
             loopp->addStmtsp(
                 new AstLoopTest{flp, loopp, new AstVarRef{flp, remainingp, VAccess::READ}});
-            loopp->addStmtsp(passsp);
-            loopp->addStmtsp(
-                new AstAssign{flp, new AstVarRef{flp, remainingp, VAccess::WRITE},
-                              new AstSub{flp, new AstVarRef{flp, remainingp, VAccess::READ},
-                                         new AstConst{flp, AstConst::WidthedValue{},
-                                                      remainingp->dtypep()->width(), 1}}});
-            replaysp->addNext(loopp);
-            passsp = replaysp;
+            loopp->addStmtsp(actionsp);
+            loopp->addStmtsp(new AstAssign{
+                flp, new AstVarRef{flp, remainingp, VAccess::WRITE},
+                new AstSub{flp, new AstVarRef{flp, remainingp, VAccess::READ},
+                           new AstConst{flp, AstConst::WidthedValue{}, countp->width(), 1}}});
+            replayp->addNext(loopp);
+            return replayp;
+        };
+        if (coverp && matchCountp && passsp) {
+            passsp = repeatActions(matchCountp->unlinkFrBack(), passsp);
+        }
+        // Multi-cycle directives have their own match/replay machinery. For a
+        // single-cycle assertion, sample the predicate before its history advances,
+        // snapshot disable iff in Observed and execute its action in Reactive.
+        const AstPropSpec* const specp = VN_CAST(nodep->propp(), PropSpec);
+        const bool reactive = sentreep && VN_IS(nodep, Assert) && specp
+                              && !specp->sequenceLowered() && !VN_IS(propExprp, PExpr);
+        const auto markAssertionRefs = [](AstNode* exprp) {
+            exprp->foreach([](AstNodeVarRef* refp) {
+                refp->fileline()->modifyWarnOff(V3ErrorCode::SYNCASYNCNET, true);
+            });
+        };
+        if (reactive && pendingp) {
+            // Resolve one verdict per activation in Observed. The action consumes
+            // that verdict and its matching arguments in Reactive.
+            AstNodeExpr* const enabledp
+                = disablep ? static_cast<AstNodeExpr*>(new AstLogNot{flp, disablep})
+                           : new AstConst{flp, AstConst::BitTrue{}};
+            auto* const pairp = new AstConcat{flp, enabledp, VN_AS(propExprp, NodeExpr)};
+            verdictsp = newModuleTemp(flp, m_obsNames.get("Verdicts"),
+                                      newQueueDTypep(flp, pairp->dtypep()), m_modp);
+            auto* const valp
+                = newModuleTemp(flp, m_obsNames.get("Verdict"), pairp->dtypep(), m_modp);
+            verdictsp->setIgnoreSchedWrite();
+            maturep = AstNode::addNext(maturep, newQueuePush(flp, verdictsp, pairp));
+            restorep = AstNode::addNext(
+                restorep, new AstAssign{flp, new AstVarRef{flp, valp, VAccess::WRITE},
+                                        newQueuePop(flp, verdictsp, valp->dtypep())});
+            disablep = new AstLogNot{
+                flp, new AstSel{flp, new AstVarRef{flp, valp, VAccess::READ}, 1, 1}};
+            propExprp = new AstSel{flp, new AstVarRef{flp, valp, VAccess::READ}, 0, 1};
+        } else if (reactive) {
+            markAssertionRefs(propExprp);
+            if (disablep) markAssertionRefs(disablep);
+            AstVar* const resultp
+                = newModuleTemp(flp, m_obsNames.get("Result"), nodep->findBitDType(), m_modp);
+            m_modp->addStmtsp(
+                new AstAlways{flp, VAlwaysKwd::ALWAYS, sentreep->cloneTree(false),
+                              new AstAssign{flp, new AstVarRef{flp, resultp, VAccess::WRITE},
+                                            VN_AS(propExprp, NodeExpr)}});
+            propExprp = new AstVarRef{flp, resultp, VAccess::READ};
+            if (disablep) {
+                AstVar* const offp = newModuleTemp(flp, m_obsNames.get("Disabled"),
+                                                   nodep->findBitDType(), m_modp);
+                m_modp->addStmtsp(new AstAlwaysObserved{
+                    flp, sentreep->cloneTree(false),
+                    new AstAssign{flp, new AstVarRef{flp, offp, VAccess::WRITE}, disablep}});
+                disablep = new AstVarRef{flp, offp, VAccess::READ};
+            }
         }
         AstNodeStmt* bodysp = assertBody(nodep, propExprp, passsp, failsp);
         if (disablep) bodysp = new AstIf{flp, new AstLogNot{flp, disablep}, bodysp};
         // Add assertOn check last, for better combining
         if (!seqEvent) bodysp = newIfAssertOn(bodysp, nodep->directive(), nodep->userType());
-        bodysp->foreach([](AstNodeVarRef* nodep) {
-            nodep->fileline()->modifyWarnOff(V3ErrorCode::SYNCASYNCNET, true);
-        });
+        markAssertionRefs(bodysp);
 
         if (passsp && !passsp->backp()) VL_DO_DANGLING(pushDeletep(passsp), passsp);
         if (failsp && !failsp->backp()) VL_DO_DANGLING(pushDeletep(failsp), failsp);
@@ -1104,6 +1265,36 @@ class AssertVisitor final : public VNVisitor {
             VL_DO_DANGLING(bodysp->deleteTree(), bodysp);
             if (sentreep) VL_DO_DANGLING(sentreep->deleteTree(), sentreep);
             nodep->unlinkFrBack();
+        } else if (reactive && pendingp) {
+            string path;
+            for (AstNode* parentp = nodep->aboveLoopp(); parentp && !VN_IS(parentp, NodeModule);
+                 parentp = parentp->aboveLoopp()) {
+                if (VN_IS(parentp, NodeBlock) || VN_IS(parentp, GenBlock))
+                    path = VString::dot(parentp->name(), "__DOT__", path);
+            }
+            bodysp->foreachAndNext([&](AstScopeName* scopep) {
+                if (!path.empty()) scopep->scopeAttr("__DOT__" + path + scopep->scopeAttr());
+            });
+            const auto ref
+                = [flp](AstVar* varp, VAccess access) { return new AstVarRef{flp, varp, access}; };
+            AstNodeStmt* const observedp = repeatActions(ref(pendingp, VAccess::READ), maturep);
+            observedp->addNext(
+                new AstAssign{flp, ref(pendingp, VAccess::WRITE), new AstConst{flp, uint32_t{0}}});
+            m_modp->addStmtsp(new AstAlwaysObserved{flp, sentreep->cloneTree(false), observedp});
+            auto* const sizep
+                = new AstCMethodHard{flp, ref(verdictsp, VAccess::READ), VCMethod::DYN_SIZE};
+            sizep->dtypeSetUInt32();
+            AstNodeStmt* const actionsp = repeatActions(sizep, AstNode::addNext(restorep, bodysp));
+            m_modp->addStmtsp(new AstAlwaysReactive{flp, sentreep, actionsp});
+            nodep->replaceWith(AstNode::addNext(
+                capturep,
+                new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
+                              new AstAdd{flp, new AstVarRef{flp, pendingp, VAccess::READ},
+                                         new AstConst{flp, uint32_t{1}}}}));
+        } else if (reactive) {
+            UASSERT_OBJ(m_assertCoverp, nodep, "Concurrent assertion not in its process");
+            m_assertCoverp->sentreep(sentreep);
+            nodep->replaceWith(bodysp);
         } else {
             if (sentreep) {
                 // The process of the concurrent assertion is clocked by it
@@ -1403,6 +1594,16 @@ class AssertVisitor final : public VNVisitor {
 
     //========== Past
     void visit(AstPast* nodep) override {
+        if (m_hasAttemptArguments && !nodep->propertyTiming()
+            && AttemptHistoryVisitor{nodep}.rewritten()) {
+            // Fixed arguments can differ per attempt on the same sampling edge. Keep
+            // their computation at the assertion and delay the independent operands.
+            AstNodeExpr* const exprp = nodep->exprp()->unlinkFrBack();
+            nodep->replaceWith(exprp);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            iterate(exprp);
+            return;
+        }
         if (!nodep->propertyTiming()) {
             nodep->initp(nodep->exprp()->cloneTreePure(false));
             { DefaultSampledValueVisitor{nodep->initp()}; }
@@ -1437,6 +1638,12 @@ class AssertVisitor final : public VNVisitor {
             inp = condp;
         } else {
             inp = getPastValue(exprp, initp, senTreep, ticks);
+            if (m_sampleAttemptHistory && !nodep->propertyTiming()) {
+                AstSampled* const readp = newSampledExpr(inp);
+                readp->user1(true);
+                v3Global.setHasSampled();
+                inp = readp;
+            }
         }
         nodep->replaceWith(inp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -1778,6 +1985,21 @@ class AssertVisitor final : public VNVisitor {
         iterateChildren(nodep);
     }
     void visit(AstAlways* nodep) override {
+        // A procedure consisting solely of a concurrent assertion activates it once per
+        // enclosing edge. An identical explicit clock selects that same occurrence.
+        if (nodep->sentreep()) {
+            AstNode* stmtp = nodep->stmtsp();
+            while (const AstBegin* const beginp = VN_CAST(stmtp, Begin)) {
+                if (beginp->nextp() || beginp->declsp()) break;
+                stmtp = beginp->stmtsp();
+            }
+            const AstNodeCoverOrAssert* const assertp = VN_CAST(stmtp, NodeCoverOrAssert);
+            if (assertp && !assertp->nextp() && assertp->sentreep()
+                && nodep->sentreep()->sameTree(assertp->sentreep())) {
+                pushDeletep(nodep->sentreep()->unlinkFrBack());
+                nodep->keyword(VAlwaysKwd::ASSERT_COVER);
+            }
+        }
         if (nodep->keyword() != VAlwaysKwd::ASSERT_COVER) {
             visit(static_cast<AstNodeProcedure*>(nodep));
             return;
@@ -1788,7 +2010,15 @@ class AssertVisitor final : public VNVisitor {
         m_assertCoverp = nodep;
         iterateChildren(nodep);
         if (nodep->keyword() == VAlwaysKwd::ASSERT_COVER) {
-            VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+            if (nodep->sentreep()) {
+                // Retain the assertion label and any enclosing named blocks for %m.
+                nodep->replaceWith(new AstAlwaysReactive{nodep->fileline(),
+                                                         nodep->sentreep()->unlinkFrBack(),
+                                                         nodep->stmtsp()->unlinkFrBackWithNext()});
+            } else {
+                nodep->unlinkFrBack();
+            }
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
         }
     }
     void visit(AstNodeProcedure* nodep) override {

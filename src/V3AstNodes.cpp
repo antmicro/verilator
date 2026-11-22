@@ -1041,6 +1041,14 @@ string AstCase::pragmaString() const {
     if (priorityPragma()) return "priority case";
     return "";
 }
+void AstCastWrap::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (constCast()) str << " [CONSTCAST]";
+}
+void AstCastWrap::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, constCast);
+    dumpJsonGen(str);
+}
 void AstCell::dump(std::ostream& str) const {
     Super::dump(str);
     if (fromBind()) str << " [FROMBIND]";
@@ -3841,11 +3849,13 @@ void AstPropSpec::dump(std::ostream& str) const {
         str << " [" << VString::upcase(propStrength().ascii()) << "]";
     }
     if (fromInstanceChain()) str << " [CHAIN]";
+    if (sequenceLowered()) str << " [NFA]";
 }
 void AstPropSpec::dumpJson(std::ostream& str) const {
     if (propStrength() != VPropStrength::DEFAULT)
         dumpJsonStr(str, "strength", propStrength().ascii());
     dumpJsonBoolFuncIf(str, fromInstanceChain);
+    dumpJsonBoolFuncIf(str, sequenceLowered);
     dumpJsonGen(str);
 }
 void AstPull::dump(std::ostream& str) const {
@@ -4914,6 +4924,7 @@ void AstVar::dump(std::ostream& str) const {
     if (isDpiOpenArray()) str << " [DPIOPENA]";
     if (ignorePostWrite()) str << " [IGNPWR]";
     if (ignoreSchedWrite()) str << " [IGNWR]";
+    if (assertionArgument()) str << " [ASSERTARG]";
     if (isStdRandomizeArg()) str << " [STDRANDARG]";
     if (!lifetime().isNone()) str << " [" << lifetime().ascii() << "] ";
     str << " " << varType();
@@ -4972,6 +4983,7 @@ void AstVar::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, hasUserInit);
     dumpJsonBoolFuncIf(str, ignorePostWrite);
     dumpJsonBoolFuncIf(str, ignoreSchedWrite);
+    dumpJsonBoolFuncIf(str, assertionArgument);
     if (rand().isRandomizable()) dumpJsonStr(str, "rand", rand().ascii());
     dumpJsonGen(str);
 }

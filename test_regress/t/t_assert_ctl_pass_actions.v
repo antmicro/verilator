@@ -58,6 +58,10 @@ module t;
   bit [6:0] stimulus = 7'b1;
   int imm_passes = 0;
   int imm_fails = 0;
+  int same_cycle_vacuous = 0;
+  int same_cycle_success = 0;
+  int same_cycle_failure = 0;
+  int nested_vacuous = 0;
   int vacuous_passes = 0;
   int nonvacuous_passes = 0;
   int concurrent_fails = 0;
@@ -90,6 +94,22 @@ module t;
   default clocking @(posedge clk);
   endclocking
 
+  property immediate_response(antecedent, consequent);
+    antecedent |-> consequent;
+  endproperty
+  property nested_response(antecedent, consequent);
+    immediate_response(antecedent, consequent);
+  endproperty
+
+  assert property (@(posedge clk) nested_response(1'b0, 1'b1)) nested_vacuous++;
+  else `stop;
+  assert property (@(posedge clk) 1'b0 |-> 1'b1) same_cycle_vacuous++;
+  else `stop;
+  assert property (@(posedge clk) 1'b1 |-> 1'b1) same_cycle_success++;
+  else `stop;
+  assert property (@(posedge clk) 1'b1 |-> 1'b0) `stop;
+  else same_cycle_failure++;
+
   assert property (@(posedge clk) 1'b0 |-> ##1 1'b1) begin
     vacuous_passes++;
   end
@@ -119,6 +139,11 @@ module t;
                                 input int exp_concurrent_fails);
     @(posedge clk);
     #2;
+    `checkd(same_cycle_vacuous, exp_vacuous);
+    `checkd(nested_vacuous, exp_vacuous);
+    // The undelayed consequent also completed at the first positive edge.
+    `checkd(same_cycle_success, exp_nonvacuous + 1);
+    `checkd(same_cycle_failure, exp_concurrent_fails);
     `checkd(vacuous_passes, exp_vacuous);
     `checkd(nonvacuous_passes, exp_nonvacuous);
     `checkd(concurrent_fails, exp_concurrent_fails);

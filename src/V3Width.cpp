@@ -3868,6 +3868,13 @@ class WidthVisitor final : public VNVisitor {
         // UINFOTREE(1, nodep, "", "CastSizeOut");
     }
     void visit(AstCastWrap* nodep) override {
+        if (nodep->constCast()) {
+            if (m_vup->prelim()) {
+                iterateCheckSizedSelf(nodep, "LHS", nodep->lhsp(), SELF, BOTH, true);
+                nodep->dtypeFrom(nodep->lhsp());
+            }
+            return;
+        }
         // Inserted by V3Width only so we know has been resolved
         userIterateAndNext(nodep->lhsp(), WidthVP{nodep->dtypep(), BOTH, STREAM_USE_CAST}.p());
     }

@@ -103,7 +103,7 @@ class SampledVisitor final : public VNVisitor {
     }
     void visit(AstVarRef* nodep) override {
         iterateChildren(nodep);
-        if (m_inSampled && !nodep->user1SetOnce()) {
+        if (m_inSampled && !nodep->varp()->assertionArgument() && !nodep->user1SetOnce()) {
             UASSERT_OBJ(nodep->access().isReadOnly(), nodep, "Should have failed in V3Access");
             AstVarScope* const vscp = nodep->varScopep();
             if (!vscp->user1p()) {

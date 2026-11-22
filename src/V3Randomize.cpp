@@ -1369,14 +1369,14 @@ class CaptureVisitor final : public VNVisitor {
     void captureRefByThis(AstNodeVarRef* nodep, CaptureMode /*capModeFlags*/) {
         AstVar* const thisp = importThisp(nodep->fileline());
         AstVarRef* const thisRefp = new AstVarRef{nodep->fileline(), thisp, nodep->access()};
-        thisRefp->user1(true);
+        thisRefp->user1(!m_targetp && nodep->user1());
         m_ignore.emplace(thisRefp);
         AstMemberRef* const memberRefp
             = new AstMemberRef{nodep->fileline(), thisRefp, nodep->varp()};
         // Propagate random-dependence marking only for randomize() in class method
         if (nodep->user1() && m_randomizesThis) memberRefp->user1(true);
         memberRefp->user2p(m_targetp);
-        if (m_targetp && VN_AS(nodep->varp()->user2p(), NodeModule) != m_targetp) {
+        if (m_targetp) {
             // Selects of a member of the outer object without a random index are state
             for (AstNode *childp = nodep, *parentp = nodep->backp();
                  parentp->op1p() == childp

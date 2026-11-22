@@ -97,8 +97,11 @@ module t (
         end
       endcase
     end
+  end
 
-    if (cyc == 30) begin
+  // Let the final rising edge propagate through the forceable variables before finishing.
+  always @(negedge clk) begin
+    if (cyc == 31) begin
       $write("*-* All Finished *-*\n");
       $finish;
     end

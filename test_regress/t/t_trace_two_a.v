@@ -63,12 +63,17 @@ module t (
         $dumpportson(filename);
 `endif
       end
-      else if (cyc == 10) begin
-        $write("*-* All Finished *-*\n");
-        $finish;
-      end
     end
   end
+
+  // The host calls this after both independent models have evaluated the clock edge.
+  export "DPI-C" function trace_check_done;
+  function void trace_check_done();
+    if (cyc == 11) begin
+      $write("*-* All Finished *-*\n");
+      $finish;
+    end
+  endfunction
 
 endmodule
 

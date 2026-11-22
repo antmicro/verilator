@@ -42,12 +42,15 @@ module t (
       1: data <= 2'b01;
       2: data <= 2'b10;
       3: data <= 2'b11;
-      4: begin
-        $write("*-* All Finished *-*\n");
-        $finish;
-      end
     endcase
 
     // NOTE: NO manual .sample() call - relying on automatic sampling!
+  end
+  // Finish after the last rising edge has been sampled.
+  always @(negedge clk) begin
+    if (cyc == 5) begin
+      $write("*-* All Finished *-*\n");
+      $finish;
+    end
   end
 endmodule

@@ -12,6 +12,7 @@
 
 #include "TestTrace.h"
 #include "Vt_trace_two_b.h"
+#include "svdpi.h"
 
 // Compile in place
 #include "Vt_trace_two_b__ALL.cpp"
@@ -71,6 +72,8 @@ int main(int argc, char** argv) {
         if (tfSaifp) tfSaifp->dump(context.time());
         if (tfVcdp) tfVcdp->dump(context.time());
 #endif
+        svSetScope(svGetScopeFromName("topa.t"));
+        ap->trace_check_done();
         context.timeInc(5);
     }
     if (!context.gotFinish()) {

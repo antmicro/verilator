@@ -12,6 +12,7 @@
 
 #include "TestTrace.h"
 #include "Vt_trace_two_b.h"
+#include "svdpi.h"
 
 // Compile in place
 #include "Vt_trace_two_b__ALL.cpp"
@@ -60,6 +61,8 @@ int sc_main(int argc, char** argv) {
     while (sc_time_stamp() < sim_time && !Verilated::gotFinish()) {
         clk = !clk;
         sc_start(5, SC_NS);
+        svSetScope(svGetScopeFromName("topa.t"));
+        ap->trace_check_done();
     }
     if (!Verilated::gotFinish()) {
         vl_fatal(__FILE__, __LINE__, "main", "%Error: Timeout; never got a $finish");

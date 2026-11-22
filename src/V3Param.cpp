@@ -3292,7 +3292,7 @@ public:
     // properly widthed before any module that references those types.
     using WQKey = std::pair<bool, int>;
     std::multimap<WQKey, AstNodeModule*> m_workQueueNext;  // Modules left to process
-    // Map from AstNodeModule to set of all AstNodeModules that instantiates it.
+    // Modules that instantiate a module or depend on a package at link time.
     std::unordered_map<AstNodeModule*, std::unordered_set<AstNodeModule*>> m_parentps;
 };
 
@@ -4464,6 +4464,14 @@ class ParamVisitor final : public VNVisitor {
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
     }
 
+    // Preserve package dependencies when specialization changes module levels.
+    // LinkDot rebuilds package symbols in the resulting netlist order.
+    void visit(AstPackageImport* nodep) override {
+        if (nodep->packagep()) m_state.m_parentps[nodep->packagep()].insert(m_modp);
+    }
+    void visit(AstPackageExport* nodep) override {
+        if (nodep->packagep()) m_state.m_parentps[nodep->packagep()].insert(m_modp);
+    }
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
 public:
@@ -4529,6 +4537,14 @@ class ParamTop final : VNDeleter {
         // Gather modules
         std::vector<AstNodeModule*> modps;
         for (AstNodeModule* const modp : netlistp->modulespList()) {
+            // LinkDot visits nested classes as part of their enclosing package. Preserve
+            // that dependency as well as the one recorded for each specialization.
+            if (VN_IS(modp, Package)) {
+                modp->foreach([&](AstPackageImport* const importp) {
+                    AstPackage* const pkgp = importp->packagep();
+                    if (pkgp && pkgp != modp) m_state.m_parentps[pkgp].insert(modp);
+                });
+            }
             modp->unlinkFrBack();
             modps.push_back(modp);
         }

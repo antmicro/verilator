@@ -13,4 +13,6 @@ module t;
     s.nfmember = 0;  // Member not found
     $finish;
   end
+  bit [1:0][3:0] nybbles;
+  initial $display("%d", nybbles.absent);
 endmodule

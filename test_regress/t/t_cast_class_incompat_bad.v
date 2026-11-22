@@ -25,6 +25,7 @@ module t;
     cls_a = new;
     cls_ab = BaseExtended'(cls_a);  // bad-need dyn
     other = Other'(cls_ab);  // bad-incompat
+    $display("%0d", int'(cls_a));
   end
 
 endmodule

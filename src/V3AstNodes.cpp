@@ -5194,6 +5194,7 @@ string AstVar::vlEnumDir(bool forMember) const {
         out += "|VLVF_PUB_RD";
     }
     if (isForceable() && !forMember) out += "|VLVF_FORCEABLE";
+    if (hasVpiDriver() && !forMember) out += "|VLVF_VPI_DRIVER";
     if (isContinuously()) out += "|VLVF_CONTINUOUSLY";
     //
     // Of the elements, also of a dynamic array or queue DPI passes as an open array

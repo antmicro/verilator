@@ -112,6 +112,7 @@ class V3Global final {
     bool m_usesSuspendableExports = false;  // Design uses timing constructs in suspendable exports
                                             // (implies m_usesTiming)
     bool m_usesTiming = false;  // Design uses timing constructs
+    bool m_usesVpiDeposits = false;  // Design has public continuous drivers
     bool m_usesForce = false;  // Design uses force/release statements
     bool m_hasProgramExit = false;  // Parsed a program termination task
     bool m_usesZeroDelay = false;  // Design uses #0 delay (or non-constant delay)
@@ -213,6 +214,8 @@ public:
     void setHasForceableSignals() { m_hasForceableSignals = true; }
     bool hasAssignDeassign() const { return m_hasAssignDeassign; }
     void setHasAssignDeassign() { m_hasAssignDeassign = true; }
+    bool usesVpiDeposits() const { return m_usesVpiDeposits; }
+    void setUsesVpiDeposits() { m_usesVpiDeposits = true; }
     bool usesForce() const { return m_usesForce; }
     void setUsesForce() { m_usesForce = true; }
     V3HierGraph* hierGraphp() const { return m_hierGraphp; }

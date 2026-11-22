@@ -71,4 +71,21 @@ public:
     static void selfTest() VL_MT_UNSAFE_ONE;
 };
 
+class VerilatedVpioVar;
+
+// Only generated models with eligible continuous drivers own a deposit store.
+class VlVpiDeposits final {
+    struct Store;
+    std::unique_ptr<Store> m_storep;
+    VerilatedMutex m_mutex;  // Protects the deposit store during capture and application
+    std::atomic<bool> m_active{false};  // Whether any driver still has a pending deposit
+
+public:
+    VlVpiDeposits();
+    ~VlVpiDeposits();
+    bool active() const { return m_active.load(std::memory_order_acquire); }
+    void capture(const VerilatedVpioVar* varp, std::vector<uint8_t>&& before);
+    void apply(const void* targetp, void* driverp, int bits);
+};
+
 #endif  // Guard

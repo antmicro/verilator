@@ -104,10 +104,14 @@ private:
         int m_lsb;  // Inclusive lower bit for scalar path or element index for unpacked
         int m_msb;  // Inclusive upper bit for scalar path or element index for unpacked
         int m_rhsLsb;  // Destination index that maps to RHS index 0
-        const void* m_rhsDatap;  // Pointer to RHS storage
+        union {
+            const void* m_rhsDatap;  // Live HDL expression or legacy force value
+            QData m_value;  // Immediate VPI force when m_rhsWidth is negative
+        };
         int m_bitLsb = 0;  // Bit's LSB
         int m_bitMsb = 0;  // Bit's MSB
         int m_elemWidth = 0;  // Element width
+        int m_rhsWidth = 0;  // Bit width of the original RHS storage for an element selection
     };
 
     std::vector<Entry> m_entries;  // Sorted by msb, non-overlapping
@@ -117,7 +121,8 @@ private:
                                    [](const Entry& e, int bit) { return e.m_msb < bit; });
         while (it != m_entries.end() && it->m_lsb <= msb) {
             if (it->m_lsb < lsb && it->m_msb > msb) {
-                const Entry right{msb + 1, it->m_msb, it->m_rhsLsb, it->m_rhsDatap};
+                Entry right = *it;
+                right.m_lsb = msb + 1;
                 it->m_msb = lsb - 1;
                 return m_entries.insert(++it, right);
             }
@@ -175,6 +180,7 @@ private:
         assert(rhsLsb >= 0);
 
         const QData mask = static_cast<QData>(VL_MASK_Q(width));
+        if (entry.m_rhsWidth < 0) return (entry.m_value >> rhsLsb) & mask;
         const int rhsWidth = entry.m_msb - entry.m_rhsLsb + 1;
         if (rhsWidth <= VL_QUADSIZE) {
             const QData rhsVal = static_cast<QData>(*static_cast<const QData*>(entry.m_rhsDatap));
@@ -234,7 +240,9 @@ private:
     template <typename Elem>
     static typename std::enable_if<!VlIsVlWide<Elem>::value, Elem>::type
     blendElem(Elem cur, const Entry& e) {
-        const Entry bitEntry{e.m_bitLsb, e.m_bitMsb, e.m_rhsLsb, e.m_rhsDatap, 0, 0, 0};
+        Entry bitEntry = e;
+        bitEntry.m_lsb = e.m_bitLsb;
+        bitEntry.m_msb = e.m_bitMsb;
         return applyEntry(cur, bitEntry);
     }
 
@@ -242,7 +250,9 @@ private:
     static typename std::enable_if<VlIsVlWide<Elem>::value, Elem>::type blendElem(Elem cur,
                                                                                   const Entry& e) {
         Elem res = cur;
-        const Entry bitEntry{e.m_bitLsb, e.m_bitMsb, e.m_rhsLsb, e.m_rhsDatap, 0, 0, 0};
+        Entry bitEntry = e;
+        bitEntry.m_lsb = e.m_bitLsb;
+        bitEntry.m_msb = e.m_bitMsb;
         applyEntry(res, bitEntry, e.m_bitLsb, e.m_bitMsb, 0);
         return res;
     }
@@ -320,6 +330,19 @@ public:
         return result;
     }
 
+    QData readElementBits(QData base, int index, int lsb, int width) const {
+        auto it = std::lower_bound(m_entries.begin(), m_entries.end(), index,
+                                   [](const Entry& e, int idx) { return e.m_msb < idx; });
+        for (; it != m_entries.end() && it->m_lsb <= index; ++it) {
+            const int lo = std::max(lsb, it->m_bitLsb);
+            const int hi = std::min(lsb + width - 1, it->m_bitMsb);
+            if (it->m_elemWidth && lo <= hi) {
+                base = applyBits(base, *it, lo - lsb, hi - lo + 1, lo - it->m_rhsLsb);
+            }
+        }
+        return base;
+    }
+
     IData readSelI(int lbits, WDataInP valp, int lsb, int width) const {
         IData result;
         readSel(lbits, valp, WDataOutP::external(reinterpret_cast<EData*>(&result)), lsb, width);
@@ -348,7 +371,7 @@ public:
         assert(rhsLsb <= lsb);
 
         auto it = trimEntries(lsb, msb);
-        m_entries.insert(it, {lsb, msb, rhsLsb, rhsDatap});
+        m_entries.insert(it, {lsb, msb, rhsLsb, {rhsDatap}});
     }
 
     void addForce(int lsb, int msb, const void* rhsDatap, int rhsLsb, int bitLsb, int bitMsb,
@@ -359,7 +382,16 @@ public:
         assert(0 <= bitLsb && bitLsb <= bitMsb && bitMsb < elemWidth);
         const std::size_t at = trimElementBitRange(lsb, bitLsb, bitMsb);
         m_entries.insert(m_entries.begin() + at,
-                         Entry{lsb, msb, rhsLsb, rhsDatap, bitLsb, bitMsb, elemWidth});
+                         Entry{lsb, msb, rhsLsb, {rhsDatap}, bitLsb, bitMsb, elemWidth});
+    }
+
+    void addValue(int index, int lsb, int width, QData value, int elemWidth) {
+        assert(width > 0 && width <= VL_QUADSIZE && lsb >= 0 && lsb + width <= elemWidth);
+        const int msb = lsb + width - 1;
+        const std::size_t at = trimElementBitRange(index, lsb, msb);
+        Entry entry{index, index, lsb, {nullptr}, lsb, msb, elemWidth, -1};
+        entry.m_value = value;
+        m_entries.insert(m_entries.begin() + at, entry);
     }
 
     void release(int lsb, int msb) {

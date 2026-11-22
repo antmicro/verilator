@@ -2535,6 +2535,7 @@ class AstVar final : public AstNode {
     bool m_gotNansiType : 1;  // Linker saw Non-ANSI type declaration
     bool m_icoMaybeWritten : 1;  // Design might write this input signal - for ico change detect
     bool m_isConst : 1;  // Table contains constant data
+    bool m_hasVpiDriver : 1;  // Scheduler handles deposits on this signal
     bool m_isContinuously : 1;  // Ever assigned continuously (for force/release)
     bool m_hasStrengthAssignment : 1;  // Is on LHS of assignment with strength specifier
     bool m_hasUserInit : 1;  // Has initial assignment by user at parse time
@@ -2609,6 +2610,7 @@ class AstVar final : public AstNode {
         m_icoMaybeWritten = false;
         m_isConst = false;
         m_isContinuously = false;
+        m_hasVpiDriver = false;
         m_hasStrengthAssignment = false;
         m_hasUserInit = false;
         m_isPulldown = false;
@@ -2793,6 +2795,8 @@ public:
     void scSensitive(bool flag) { m_scSensitive = flag; }
     void primaryIO(bool flag) { m_primaryIO = flag; }
     void isConst(bool flag) { m_isConst = flag; }
+    void hasVpiDriver(bool flag) { m_hasVpiDriver = flag; }
+    bool hasVpiDriver() const { return m_hasVpiDriver; }
     void isContinuously(bool flag) { m_isContinuously = flag; }
     void isIfaceParent(bool flag) { m_isIfaceParent = flag; }
     void isIfaceArraySplit(bool flag) { m_isIfaceArraySplit = flag; }

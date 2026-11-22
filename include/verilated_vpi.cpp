@@ -47,6 +47,7 @@
 // These must come after vpi_user.h, as verilated_vpi.h includes vpi_user.h itself and
 // vpi_user.h's include guard makes a second inclusion a no-op
 #include "verilated.h"
+#include "verilated_force.h"
 #include "verilated_imp.h"
 #include "verilated_vpi.h"
 
@@ -60,6 +61,58 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+//======================================================================
+// A deposit remembers the underlying driver value at its first write. Independent
+// array elements have distinct addresses, so each driver expires only its own deposits.
+struct VlVpiDeposits::Store final {
+    struct Entry final {
+        std::vector<uint8_t> before;
+        VlForceVec bits;
+    };
+    std::map<const void*, Entry> entries;
+};
+
+VlVpiDeposits::VlVpiDeposits() = default;
+VlVpiDeposits::~VlVpiDeposits() = default;
+
+void VlVpiDeposits::apply(const void* targetp, void* driverp, int bits) {
+    const VerilatedLockGuard lock{m_mutex};
+    if (!m_storep) return;
+    auto& entries = m_storep->entries;
+    const auto it = entries.find(targetp);
+    if (it == entries.end()) return;
+    const Store::Entry& entry = it->second;
+    if (std::memcmp(entry.before.data(), driverp, entry.before.size()) != 0) {
+        entries.erase(it);
+        if (entries.empty()) {
+            m_storep.reset();
+            m_active.store(false, std::memory_order_release);
+        }
+        return;
+    }
+    const auto applyWord = [&](auto* wordp, int offset, int width) {
+        *wordp = entry.bits.readElementBits(*wordp, 0, offset, width);
+    };
+    if (bits <= 8) {
+        applyWord(static_cast<CData*>(driverp), 0, bits);
+    } else if (bits <= 16) {
+        applyWord(static_cast<SData*>(driverp), 0, bits);
+    } else if (bits <= 32) {
+        applyWord(static_cast<IData*>(driverp), 0, bits);
+    } else if (bits <= 64) {
+        // Both packed words and real drivers have 64-bit storage.
+        QData word;
+        std::memcpy(&word, driverp, sizeof(word));
+        applyWord(&word, 0, bits);
+        std::memcpy(driverp, &word, sizeof(word));
+    } else {
+        for (int offset = 0; offset < bits; offset += VL_EDATASIZE) {
+            applyWord(static_cast<EData*>(driverp) + VL_BITWORD_I(offset), offset,
+                      std::min(VL_EDATASIZE, bits - offset));
+        }
+    }
+}
 
 //======================================================================
 // Internal constants
@@ -1815,6 +1868,28 @@ VerilatedVpiImp::getForceControlSignals(const VerilatedVpioVar* const baseSignal
 }
 
 QData vl_vpi_get_word(const VerilatedVpioVarBase* vop, size_t bitCount, size_t addOffset);
+
+void VlVpiDeposits::capture(const VerilatedVpioVar* varp, std::vector<uint8_t>&& before) {
+    const VerilatedLockGuard lock{m_mutex};
+    if (!m_storep) m_storep.reset(new Store);
+    Store::Entry& entry = m_storep->entries[varp->readDatap()];
+    if (entry.before.empty()) entry.before = std::move(before);
+    if (varp->varp()->vltype() == VLVT_REAL) {
+        const QData bits = VL_CVT_Q_D(*varp->readRealDatap());
+        entry.bits.addValue(0, 0, VL_QUADSIZE, bits, VL_QUADSIZE);
+    } else {
+        const int bits = varp->bitSize();
+        // A packed member and its parent share storage. Include offsets from every index.
+        const int lsb = varp->bitOffset();
+        const int storageBits = varp->varp()->entSize() * VL_BYTESIZE;
+        for (int offset = 0; offset < bits; offset += VL_EDATASIZE) {
+            const int width = std::min(VL_EDATASIZE, bits - offset);
+            entry.bits.addValue(0, lsb + offset, width, vl_vpi_get_word(varp, width, offset),
+                                storageBits);
+        }
+    }
+    m_active.store(true, std::memory_order_release);
+}
 template <typename T>
 T VerilatedVpiImp::getReadDataWord(const VerilatedVpioVar* baseSignalVop,
                                    const VerilatedVpioVar* forceEnableSignalVop,
@@ -4065,20 +4140,35 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
             return object;
         }
 
+        // Save the underlying driver before a successful deposit changes its storage.
+        VlVpiDeposits* const depositsp
+            = forceFlag != vpiForceFlag && baseSignalVop->varp()->hasVpiDriver()
+                  ? baseSignalVop->scopep()->symsp()->vpiDepositsp()
+                  : nullptr;
+        std::vector<uint8_t> before;
+        if (depositsp) {
+            const uint8_t* const rawp = static_cast<const uint8_t*>(baseSignalVop->readDatap());
+            before.assign(rawp, rawp + baseSignalVop->varp()->entSize());
+        }
+        const auto finishWrite = [&]() {
+            if (depositsp) depositsp->capture(baseSignalVop, std::move(before));
+            return object;
+        };
+
         if (valuep->format == vpiVectorVal) {
             if (valueVop->varp()->vltype() == VLVT_WDATA) {
                 const int words = VL_WORDS_I(varBits);
                 for (int i = 0; i < words; ++i)
                     put_word(valueVop, valuep->value.vector[i].aval, 32, i * 32);
-                return object;
+                return finishWrite();
             } else if (valueVop->varp()->vltype() == VLVT_UINT64 && varBits > 32) {
                 const QData val = (static_cast<QData>(valuep->value.vector[1].aval) << 32)
                                   | static_cast<QData>(valuep->value.vector[0].aval);
                 put_word(valueVop, val, 64, 0);
-                return object;
+                return finishWrite();
             } else {
                 put_word(valueVop, valuep->value.vector[0].aval, 32, 0);
-                return object;
+                return finishWrite();
             }
         } else if (valuep->format == vpiBinStrVal) {
             const int len = std::strlen(valuep->value.str);
@@ -4093,7 +4183,7 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
                     datap[pos >> 3] &= ~(1 << (pos & 7));
             }
             if (baseSignalVop->varp()->isForceable()) updateVforceRd();
-            return object;
+            return finishWrite();
         } else if (valuep->format == vpiOctStrVal) {
             const int len = std::strlen(valuep->value.str);
             for (int i = 0; i < len; ++i) {
@@ -4108,7 +4198,7 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
                 }
                 put_word(valueVop, digit, 3, i * 3);
             }
-            return object;
+            return finishWrite();
         } else if (valuep->format == vpiDecStrVal) {
             char remainder[16];
             unsigned long long val;
@@ -4128,7 +4218,7 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
                     VerilatedVpiError::strFromVpiVal(valuep->format), valueVop->fullname());
             }
             put_word(valueVop, val, 64, 0);
-            return object;
+            return finishWrite();
         } else if (valuep->format == vpiHexStrVal) {
             const int chars = (varBits + 3) >> 2;
             const char* val = valuep->value.str;
@@ -4160,12 +4250,12 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
                 // assign hex digit value to destination
                 put_word(valueVop, hex, 4, i * 4);
             }
-            return object;
+            return finishWrite();
         } else if (valuep->format == vpiStringVal) {
             if (valueVop->varp()->vltype() == VLVT_STRING) {
                 // Does not use valueVop, because strings are not forceable anyway
                 *(baseSignalVop->readStringDatap()) = valuep->value.str;
-                return object;
+                return finishWrite();
             }
             const int chars = VL_BYTES_I(varBits);
             const int len = std::strlen(valuep->value.str);
@@ -4175,19 +4265,19 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
                 put_word(valueVop, c, 8, i * 8);
             }
 
-            return object;
+            return finishWrite();
         } else if (valuep->format == vpiIntVal) {
             put_word(valueVop, valuep->value.integer, 64, 0);
-            return object;
+            return finishWrite();
         } else if (valuep->format == vpiRealVal) {
             if (valueVop->varp()->vltype() == VLVT_REAL) {
                 *(valueVop->readRealDatap()) = valuep->value.real;
                 if (baseSignalVop->varp()->isForceable()) updateVforceRd();
-                return object;
+                return finishWrite();
             }
         } else if (valuep->format == vpiScalarVal) {
             put_word(valueVop, (valuep->value.scalar == vpi1 ? 1 : 0), 1, 0);
-            return object;
+            return finishWrite();
         }
         VL_VPI_ERROR_(__FILE__, __LINE__, "%s: Unsupported format (%s) as requested for '%s'",
                       __func__, VerilatedVpiError::strFromVpiVal(valuep->format),

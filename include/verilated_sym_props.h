@@ -184,6 +184,7 @@ public:
     }
     bool isPublicRW() const { return ((m_vlflags & VLVF_PUB_RW) != 0); }
     bool isForceable() const { return ((m_vlflags & VLVF_FORCEABLE) != 0); }
+    bool hasVpiDriver() const { return (m_vlflags & VLVF_VPI_DRIVER) != 0; }
     bool isContinuously() const { return ((m_vlflags & VLVF_CONTINUOUSLY) != 0); }
     // DPI compatible C standard layout
     bool isDpiCLayout() const { return ((m_vlflags & VLVF_DPI_CLAY) != 0); }

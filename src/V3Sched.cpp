@@ -435,6 +435,48 @@ bool isEligibleForChangeDetection(AstVarScope* vscp) {
     return !vscp->varp()->isSc();
 }
 
+// A VPI deposit lasts until the driver changes value (IEEE 1800-2023 38.34).
+// A combinational process can run repeatedly while its result stays the same.
+void guardVpiDrivers(AstNetlist* netlistp, LogicClasses& logic) {
+    AstTopScope* const scopep = netlistp->topScopep();
+    unsigned driverIndex = 0;
+    for (ProcessList* const processesp : {&logic.m_comb, &logic.m_hybrid}) {
+        for (Process& process : *processesp) {
+            AstAssignW* const assignp = VN_CAST(process.m_procp->stmtsp(), AssignW);
+            if (!assignp || assignp->nextp()) continue;
+            AstNodeExpr* const lhsp = assignp->lhsp();
+            if (!lhsp->isDouble() && !lhsp->dtypep()->skipRefp()->isIntegralOrPacked()) continue;
+            // Each driver must refer to the same storage on every evaluation.
+            AstNodeExpr* basep = lhsp;
+            while (const AstArraySel* const selp = VN_CAST(basep, ArraySel)) {
+                if (!VN_IS(selp->bitp(), Const)) break;
+                basep = selp->fromp();
+            }
+            const AstVarRef* const targetp = VN_CAST(basep, VarRef);
+            if (!targetp || !targetp->varp()->isSigUserRWPublic()) continue;
+            FileLine* const flp = assignp->fileline();
+            const string name = "__VvpiDriver" + cvtToStr(driverIndex++);
+            AstVarScope* const currentp = scopep->createTemp(name, lhsp->dtypep());
+            targetp->varp()->hasVpiDriver(true);
+            v3Global.setUsesVpiDeposits();
+            AstAssign* const evalp
+                = new AstAssign{flp, new AstVarRef{flp, currentp, VAccess::WRITE},
+                                assignp->rhsp()->unlinkFrBack()};
+            assignp->rhsp(new AstVarRef{flp, currentp, VAccess::READ});
+            assignp->replaceWith(evalp);
+            AstCStmt* const applyp
+                = new AstCStmt{flp, "if (VL_UNLIKELY(vlSymsp->__VvpiDeposits.active())) "
+                                    "vlSymsp->__VvpiDeposits.apply(&("};
+            applyp->add(lhsp->cloneTree(false));
+            applyp->add("), &(");
+            applyp->add(new AstVarRef{flp, currentp, VAccess::READWRITE});
+            applyp->add("), " + cvtToStr(lhsp->width()) + ");");
+            evalp->addNextHere(applyp);
+            applyp->addNextHere(assignp);
+        }
+    }
+}
+
 void createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
                      SenExprBuilder& senExprBuilder, ProcessList& logic,
                      const VirtIfaceTriggers& virtIfaceTriggers,
@@ -828,6 +870,7 @@ void schedule(AstNetlist* netlistp) {
 
     // Step 5: Break combinational cycles by introducing hybrid logic
     breakCycles(netlistp, logicClasses);
+    if (v3Global.opt.vpi()) guardVpiDrivers(netlistp, logicClasses);
     if (v3Global.opt.stats()) {
         addSizeStat("size of class: clocked", logicClasses.m_clocked);
         addSizeStat("size of class: combinational", logicClasses.m_comb);

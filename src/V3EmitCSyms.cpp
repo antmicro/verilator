@@ -561,6 +561,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
             const VarDims dims = getVarDims(itemDTypep);
             UASSERT_OBJ(dims.udim == 0, itemp, "Unpacked dimension in packed struct/union");
             std::string flags = memberVlEnumDir(svd.m_varp, itemDTypep);
+            if (svd.m_varp->hasVpiDriver()) flags += "|VLVF_VPI_DRIVER";
             if (needsIndex) flags += "|VLVF_PACKED_NEEDS_INDEX";
             rows.emplace_back("{\"" + V3OutFormatter::quoteNameControls(prettyName) + "\", "
                               + byteOffset + ", " + tableRowProps(itemp, vlEnumType, flags, dims)
@@ -1020,6 +1021,7 @@ void EmitCSyms::emitSymHdr() {
     puts("\n");
     ofp()->putsIntTopInclude();
     puts("#include \"verilated.h\"\n");
+    if (v3Global.usesVpiDeposits()) puts("#include \"verilated_vpi.h\"\n");
 
     if (v3Global.needTraceDumper()) {
         // $dump* writes the trace format the model is built with
@@ -1065,6 +1067,7 @@ void EmitCSyms::emitSymHdr() {
     puts("// INTERNAL STATE\n");
     puts(topClassName() + "* const __Vm_modelp;\n");
     puts("const bool __Vm_isRoot;\n");
+    if (v3Global.usesVpiDeposits()) puts("VlVpiDeposits __VvpiDeposits;\n");
     const std::string nNames = std::to_string(v3Global.rootp()->l2Names().size() + 1);
     if (m_origTopNames) {
         puts("std::string " + EmitCUtil::topNamesVar(false) + "[" + nNames + "];\n");
@@ -1747,6 +1750,7 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
         puts("    , _vm_pgoProfiler{" + std::to_string(v3Global.currentHierBlockCost()) + "}\n");
     }
     puts("{\n");
+    if (v3Global.usesVpiDeposits()) puts("vpiDepositsp(&__VvpiDeposits);\n");
     puts(symClassName() + "__ctor(this, namep);\n");
     puts("}\n");
 

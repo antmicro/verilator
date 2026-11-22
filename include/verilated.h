@@ -110,6 +110,7 @@ class VerilatedVcd;
 class VerilatedVcdC;
 class VerilatedVcdSc;
 class VlCovRegistry;
+class VlVpiDeposits;
 class VlRtmd;
 
 //=========================================================================
@@ -165,7 +166,8 @@ enum VerilatedVarFlags : uint32_t {
     VLVF_MEMBER = (1 << 18),  // Is a struct/union member, reached through its parent
     VLVF_PACKED_NEEDS_INDEX = (1 << 19),  // With VLVF_MEMBER, an ancestor is an array of
                                           // packed structs/unions, so needs an element index
-    VLVF_DYNAMIC = (1 << 20)  // Unpacked dimension 1 is of a dynamic array or queue
+    VLVF_DYNAMIC = (1 << 20),  // Unpacked dimension 1 is of a dynamic array or queue
+    VLVF_VPI_DRIVER = (1 << 21)  // Continuous driver tracks active VPI deposits
 };
 
 // One VPI-visible variable, a row for VerilatedScope::varsInsertFromTable() or
@@ -985,6 +987,8 @@ public:  // But for internal use only
     VerilatedEvalMsgQueue* __Vm_evalMsgQp;
     explicit VerilatedSyms(VerilatedContext* contextp);  // Pass null for default context
     ~VerilatedSyms();
+    VlVpiDeposits* vpiDepositsp() const;
+    void vpiDepositsp(VlVpiDeposits* depositsp);
     VL_UNCOPYABLE(VerilatedSyms);
 
     virtual const char* name() const = 0;

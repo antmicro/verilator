@@ -4068,6 +4068,11 @@ VerilatedSyms::VerilatedSyms(VerilatedContext* contextp)
     __Vm_evalMsgQp = new VerilatedEvalMsgQueue;
 }
 
+VlVpiDeposits* VerilatedSyms::vpiDepositsp() const { return __Vm_evalMsgQp->m_depositsp; }
+void VerilatedSyms::vpiDepositsp(VlVpiDeposits* depositsp) {
+    __Vm_evalMsgQp->m_depositsp = depositsp;
+}
+
 VerilatedSyms::~VerilatedSyms() {
     VerilatedContext::checkMagic(_vm_contextp__);
     delete __Vm_evalMsgQp;

@@ -91,6 +91,8 @@ class VerilatedEvalMsgQueue final {
     mutable VerilatedMutex m_mutex;  // Mutex protecting queue
     VerilatedThreadQueue m_queue VL_GUARDED_BY(m_mutex);  // Message queue
 public:
+    VlVpiDeposits* m_depositsp = nullptr;  // Owned by the model symbol table
+
     // CONSTRUCTORS
     VerilatedEvalMsgQueue()
         : m_depth{0} {

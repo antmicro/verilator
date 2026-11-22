@@ -23,7 +23,10 @@
 class AstClass;
 class AstFunc;
 class AstNetlist;
+class AstNodeExpr;
+class AstNodeFTaskRef;
 class AstNodeModule;
+class AstVar;
 
 class VMemberMap;
 

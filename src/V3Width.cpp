@@ -1641,7 +1641,18 @@ class WidthVisitor final : public VNVisitor {
             AstNodeDType* const selwidthDTypep = nodep->findBitOrLogicDType(
                 selwidth, selwidth, nodep->bitp()->dtypep()->numeric(),
                 nodep->bitp()->isFourstateOrNoDtype());
-            if (widthBad(nodep->bitp(), selwidthDTypep) && nodep->bitp()->width() != 32) {
+            // Preserve random indices for the solver's bounds check. Keep the ordinary
+            // element-index width for native selects, including foreach loop variables.
+            const bool withConstraint = m_withp && VN_IS(m_withp->exprp(), NodeConstraintItem);
+            const AstNodeFTaskRef* const callp
+                = withConstraint ? VN_CAST(m_withp->backp(), NodeFTaskRef) : nullptr;
+            const bool scopeRandomize
+                = callp && callp->classOrPackagep() && callp->classOrPackagep()->name() == "std";
+            const bool solverIndex
+                = (m_constraintp || withConstraint) && adtypep->elemDTypep()->isIntegralOrPacked()
+                  && V3Randomize::isRandomIndex(nodep->bitp(), scopeRandomize ? callp : nullptr);
+            if (!solverIndex && widthBad(nodep->bitp(), selwidthDTypep)
+                && nodep->bitp()->width() != 32) {
                 nodep->v3widthWarn(selwidth, nodep->bitp()->width(),
                                    "Bit extraction of array["
                                        << frommsb << ":" << fromlsb << "] requires " << selwidth
@@ -1676,8 +1687,10 @@ class WidthVisitor final : public VNVisitor {
                         }
                     }
                 }
-                widthCheckSized(nodep, "Extract Range", nodep->bitp(), selwidthDTypep, EXTEND_EXP,
-                                false /*NOWARN*/);
+                if (!solverIndex || nodep->bitp()->width() < selwidth) {
+                    widthCheckSized(nodep, "Extract Range", nodep->bitp(), selwidthDTypep,
+                                    EXTEND_EXP, false /*NOWARN*/);
+                }
             }
         }
     }

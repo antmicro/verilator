@@ -91,6 +91,17 @@ extern void VL_FFLUSH_MT() VL_MT_SAFE;
 // EMIT_RULE: VL_RANDOM:  oclean=dirty
 inline IData VL_RANDOM_I() VL_MT_SAFE { return vl_rand64(); }
 inline QData VL_RANDOM_Q() VL_MT_SAFE { return vl_rand64(); }
+// A distribution may have a native 64-bit total weight. Rejection makes every
+// remainder equiprobable even when the bound is just over half the domain.
+inline QData VL_RANDOM_BELOW_Q(QData bound) VL_MT_SAFE {
+    if (VL_UNLIKELY(!bound)) return 0;
+    QData draw = vl_rand64();
+    if (VL_UNLIKELY(draw < bound)) {
+        const QData threshold = -bound % bound;  // 2^64 % bound
+        while (draw < threshold) draw = vl_rand64();
+    }
+    return draw % bound;
+}
 extern WDataOutP VL_RANDOM_W(int obits, WDataOutP outwp) VL_MT_SAFE;
 extern IData VL_RANDOM_SEEDED_II(IData& seedr) VL_MT_SAFE;
 extern IData VL_URANDOM_SEEDED_II(IData seed) VL_MT_SAFE;

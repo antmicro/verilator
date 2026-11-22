@@ -24,6 +24,7 @@
 #include "verilated_random.h"
 
 #include <cassert>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -1205,7 +1206,7 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, VlSolverSession& sess,
         // trivially UNSAT after the first cycle.
         if (hasRandc && !emitRandcExclusions(sess, attempt ? &restarted : nullptr)) return false;
 
-        relaxSoftConstraints(sess);
+        relaxSoftConstraints(rngr, sess);
         os << "(check-sat)\n";
         const VlSolverStatus status = sess.readStatus();
 
@@ -1603,26 +1604,430 @@ void VlRandomizer::solveDiversityXor(VlRNG& rngr, VlSolverSession& sess)
     }
 }
 
+// Counts of weighted values can exceed a machine word. Do this arithmetic only when the
+// initially sampled preference conflicts or a range depends on the current solution.
+namespace {
+class DistCount final {
+    std::vector<uint32_t> m_words;  // Unsigned, least-significant word first
+    void trim() {
+        while (!m_words.empty() && !m_words.back()) m_words.pop_back();
+    }
+
+public:
+    explicit DistCount(uint32_t value = 0) {
+        if (value) m_words.push_back(value);
+    }
+    explicit DistCount(const VlRandomizer::DistValue& value) {
+        m_words.resize(value.words.size() / sizeof(uint32_t));
+        if (!m_words.empty()) std::memcpy(m_words.data(), value.words.data(), value.words.size());
+        trim();
+    }
+    DistCount(int bits, const std::string& literal) {
+        m_words.resize(VL_WORDS_I(bits));
+        parseSMTNum(bits, WDataOutP::external(m_words.data()), literal);
+        trim();
+    }
+    bool zero() const { return m_words.empty(); }
+    bool operator<(const DistCount& rhs) const {
+        if (m_words.size() != rhs.m_words.size()) return m_words.size() < rhs.m_words.size();
+        return std::lexicographical_compare(m_words.rbegin(), m_words.rend(), rhs.m_words.rbegin(),
+                                            rhs.m_words.rend());
+    }
+    DistCount operator+(const DistCount& rhs) const {
+        DistCount out;
+        uint64_t carry = 0;
+        for (size_t i = 0; i < std::max(m_words.size(), rhs.m_words.size()); ++i) {
+            if (i < m_words.size()) carry += m_words[i];
+            if (i < rhs.m_words.size()) carry += rhs.m_words[i];
+            out.m_words.push_back(static_cast<uint32_t>(carry));
+            carry >>= 32;
+        }
+        if (carry) out.m_words.push_back(static_cast<uint32_t>(carry));
+        return out;
+    }
+    DistCount operator-(const DistCount& rhs) const {
+        DistCount out = *this;
+        uint64_t borrow = 0;
+        for (size_t i = 0; i < m_words.size(); ++i) {
+            if (i < rhs.m_words.size()) borrow += rhs.m_words[i];
+            out.m_words[i] -= static_cast<uint32_t>(borrow);
+            borrow = m_words[i] < borrow;
+        }
+        out.trim();
+        return out;
+    }
+    DistCount operator*(const DistCount& rhs) const {
+        DistCount out;
+        if (zero() || rhs.zero()) return out;
+        out.m_words.resize(m_words.size() + rhs.m_words.size());
+        for (size_t i = 0; i < m_words.size(); ++i) {
+            uint64_t carry = 0;
+            for (size_t j = 0; j < rhs.m_words.size(); ++j) {
+                carry += static_cast<uint64_t>(m_words[i]) * rhs.m_words[j] + out.m_words[i + j];
+                out.m_words[i + j] = static_cast<uint32_t>(carry);
+                carry >>= 32;
+            }
+            out.m_words[i + rhs.m_words.size()] = static_cast<uint32_t>(carry);
+        }
+        out.trim();
+        return out;
+    }
+    static DistCount power2(size_t bits) {
+        DistCount out;
+        out.m_words.resize(bits / 32 + 1);
+        out.m_words.back() = 1U << (bits % 32);
+        return out;
+    }
+    size_t bits() const {
+        return zero() ? 0 : 32 * (m_words.size() - 1) + VL_MOSTSETBITP1_I(m_words.back());
+    }
+    size_t asIndex() const { return zero() ? 0 : m_words.front(); }
+    DistCount half() const {
+        DistCount out = *this;
+        uint32_t carry = 0;
+        for (auto it = out.m_words.rbegin(); it != out.m_words.rend(); ++it) {
+            const uint32_t next = *it << 31;
+            *it = (*it >> 1) | carry;
+            carry = next;
+        }
+        out.trim();
+        return out;
+    }
+    DistCount drawBelow(VlRNG& rngr) const {
+        const DistCount max = *this - DistCount{1};
+        if (max.zero()) return max;
+        DistCount draw = max;
+        const uint32_t mask = VL_MASK_I(VL_MOSTSETBITP1_I(max.m_words.back()));
+        do {
+            for (uint32_t& word : draw.m_words) word = VL_RANDOM_RNG_I(rngr);
+            draw.m_words.back() &= mask;
+        } while (max < draw);
+        draw.trim();
+        return draw;
+    }
+    std::string literal(int bits) const {
+        std::string s(bits + 2, '0');
+        s[0] = '#';
+        s[1] = 'b';
+        for (int i = 0; i < bits && static_cast<size_t>(i / 32) < m_words.size(); ++i)
+            s[s.size() - 1 - i] += (m_words[i / 32] >> (i % 32)) & 1;
+        return s;
+    }
+};
+}  // namespace
+
+// IEEE 1800-2023 18.5.3: retain the entire weight of each feasible range, even
+// when only part of it survives. First choose a bucket, then choose its value.
+bool VlRandomizer::retryDist(VlRNG& rngr, VlSolverSession& sess, size_t index)
+    VL_REQUIRES(sess.m_mutex) {
+    const DistCount one{1};
+    struct Bucket final {
+        const DistItem* itemp;
+        DistCount weight, count;  // A symbolic count stays in the solver
+        bool symbolicCount;
+        std::string start, end;  // Cumulative SMT masses when a := size is symbolic
+    };
+    const DistChoice& choice = m_distChoices[index];
+    std::vector<Bucket> buckets;
+    size_t maxMassBits = 1;
+    for (size_t n = index ? m_distChoices[index - 1].end : 0; n < choice.end; ++n) {
+        const DistItem& item = m_distItems[n];
+        const DistCount weight{item.weight};
+        const DistCount count
+            = !item.offsetBits || item.count.solverBits ? one : DistCount{item.count};
+        if (weight.zero() || (count.zero() && !item.whole)) continue;
+        const size_t countBits = item.count.solverBits ? item.count.solverBits : count.bits();
+        maxMassBits = std::max(maxMassBits, weight.bits() + (item.whole ? 0 : countBits));
+        buckets.push_back({&item, weight, count, item.count.solverBits != 0, {}, {}});
+    }
+    if (buckets.empty()) return true;
+    std::iostream& os = sess.os();
+    const std::string offset = "|@dist.offset." + std::to_string(index) + "|";
+    const std::string rank = "|@dist.rank." + std::to_string(index) + "|";
+    const auto declare = [&](const std::string& name, size_t bits) {
+        os << "(declare-fun " << name << " () (_ BitVec " << bits << "))\n";
+    };
+    const auto zeroExtend = [](const std::string& value, size_t bits, size_t target) {
+        return bits == target
+                   ? value
+                   : "((_ zero_extend " + std::to_string(target - bits) + ") " + value + ")";
+    };
+    const auto range = [](const std::string& lower, const std::string& value,
+                          const std::string& upper) {
+        return "(and (bvule " + lower + " " + value + ") (bvult " + value + " " + upper + "))";
+    };
+    const auto member
+        = [&](const DistItem& item, const std::string& point, const std::string& rule) {
+              os << "(assert (= #b1 (let ((|@dist.offset| " << point << ") (|@dist.rank-ok| "
+                 << rule << ")) " << item.term << ")))\n";
+          };
+    const auto check = [&](bool commit) VL_REQUIRES(sess.m_mutex) {
+        os << "(check-sat)\n";
+        const VlSolverStatus status = sess.readStatus();
+        if (!commit || status != VlSolverStatus::SAT) os << "(pop 1)\n";
+        return status;
+    };
+    // A previous solve layer or a relation between two still-free endpoints can
+    // determine the size exactly. Use native arithmetic only after proving that
+    // every remaining model has that size. The endpoints themselves remain free.
+    for (Bucket& b : buckets) {
+        if (!b.symbolicCount) continue;
+        const DistValue& count = b.itemp->count;
+        os << "(push 1)\n(define-fun |@dist.count| () (_ BitVec " << count.solverBits << ") "
+           << count.words << ")\n(check-sat)\n";
+        const VlSolverStatus base = sess.readStatus();
+        if (base != VlSolverStatus::SAT) {
+            os << "(pop 1)\n";
+            return base != VlSolverStatus::FAIL;
+        }
+        os << "(get-value (|@dist.count|))\n";
+        std::map<std::string, std::string> values;
+        if (!readPhaseValues(sess, values) || values.size() != 1
+            || !validSMTNum(values.begin()->second)) {
+            os << "(pop 1)\n";
+            return false;
+        }
+        const std::string& literal = values.begin()->second;
+        os << "(assert (distinct |@dist.count| " << literal << "))\n";
+        const VlSolverStatus different = check(false);
+        if (different == VlSolverStatus::FAIL) return false;
+        if (different == VlSolverStatus::UNSAT) {
+            b.count = DistCount{count.solverBits, literal};
+            b.symbolicCount = false;
+        }
+    }
+    buckets.erase(
+        std::remove_if(buckets.begin(), buckets.end(),
+                       [](const Bucket& b) { return b.count.zero() && !b.itemp->whole; }),
+        buckets.end());
+    if (buckets.empty()) return true;
+    const auto rankTerm
+        = [&](const DistCount& lo, const DistCount& end, size_t bits, bool commit) {
+              if (commit) return lo.literal(bits);
+              declare(rank, bits);
+              os << "(assert (bvuge " << rank << " " << lo.literal(bits) << "))\n"
+                 << "(assert (bvule " << rank << " " << (end - one).literal(bits) << "))\n";
+              return rank;
+          };
+    // A uniform rank in [0,P) gives exactly floor(P/size) tickets to every
+    // ordinal. The unused upper tail is rejected. Bounds remain free to vary.
+    const auto partition = [&](size_t bits, const std::string& r, const std::string& size,
+                               const std::string& lo, const std::string& end) {
+        const std::string stride
+            = "(bvudiv " + DistCount::power2(bits).literal(bits + 1) + " " + size + ")";
+        return "(let ((|@dist.unit| " + stride + ")) "
+               + range("(bvmul |@dist.unit| " + lo + ")", zeroExtend(r, bits, bits + 1),
+                       "(bvmul |@dist.unit| " + end + ")")
+               + ")";
+    };
+    const auto sampleDistValues = [&](const DistCount& count,
+                                      const auto& probe) VL_REQUIRES(sess.m_mutex) {
+        using Span = std::pair<DistCount, DistCount>;  // Half-open intervals of possible ranks
+        std::vector<Span> spans{{DistCount{}, count}};
+        while (!spans.empty()) {
+            DistCount available;
+            for (const Span& span : spans) available = available + (span.second - span.first);
+            DistCount pick = available.drawBelow(rngr);
+            size_t selected = 0;
+            while (!(pick < spans[selected].second - spans[selected].first)) {
+                pick = pick - (spans[selected].second - spans[selected].first);
+                ++selected;
+            }
+            const Span span = spans[selected];
+            const DistCount value = span.first + pick;
+            VlSolverStatus status = probe(value, value + one, true);
+            if (status != VlSolverStatus::UNSAT) return status;
+            DistCount lo = span.first, end = span.second;
+            // A sparse 128-bit range may have just one feasible value. Remove a whole
+            // proven-infeasible interval, keeping every other value equally likely.
+            while (one < end - lo) {
+                status = probe(lo, end, false);
+                if (status == VlSolverStatus::UNSAT) break;
+                if (status != VlSolverStatus::SAT) return status;
+                const DistCount mid = lo + (end - lo).half();
+                if (value < mid)
+                    end = mid;
+                else
+                    lo = mid;
+            }
+            spans.erase(spans.begin() + selected);
+            if (span.first < lo) spans.emplace_back(span.first, lo);
+            if (end < span.second) spans.emplace_back(end, span.second);
+        }
+        return VlSolverStatus::UNSAT;
+    };
+    const auto drawValue = [&](const Bucket& bucket) VL_REQUIRES(sess.m_mutex) {
+        const DistItem& item = *bucket.itemp;
+        if (bucket.count.zero()) return VlSolverStatus::UNSAT;
+        if (!bucket.symbolicCount) {
+            return sampleDistValues(bucket.count, [&](const DistCount& lo, const DistCount& end,
+                                                      bool commit) VL_REQUIRES(sess.m_mutex) {
+                os << "(push 1)\n";
+                const std::string point
+                    = !item.offsetBits ? "#b0" : rankTerm(lo, end, item.offsetBits, commit);
+                member(item, point, "true");
+                return check(commit);
+            });
+        }
+        const size_t bits = item.count.solverBits + 32;
+        const std::string count = zeroExtend(item.count.words, item.count.solverBits, bits + 1);
+        const std::string off = zeroExtend(offset, item.offsetBits, bits + 1);
+        const std::string upper = "(bvadd " + off + " " + one.literal(bits + 1) + ")";
+        return sampleDistValues(DistCount::power2(bits),
+                                [&](const DistCount& lo, const DistCount& end, bool commit)
+                                    VL_REQUIRES(sess.m_mutex) {
+                                        os << "(push 1)\n";
+                                        declare(offset, item.offsetBits);
+                                        const std::string r = rankTerm(lo, end, bits, commit);
+                                        // off < count also excludes an empty/descending range.
+                                        member(item, offset,
+                                               "(and (bvult " + off + " " + count + ") "
+                                                   + partition(bits, r, count, off, upper) + ")");
+                                        return check(commit);
+                                    });
+    };
+    if (std::none_of(buckets.begin(), buckets.end(),
+                     [](const Bucket& b) { return !b.itemp->whole && b.symbolicCount; })) {
+        // A failed sample inside a still-feasible bucket must stay in that bucket.
+        // Subsequent tickets are needed only after exhausting an entire bucket.
+        DistCount ticket;
+        bool original = !choice.symbolic;
+        if (original) ticket = DistCount{choice.ticket} - one;
+        while (!buckets.empty()) {
+            const auto mass
+                = [](const Bucket& b) { return b.itemp->whole ? b.weight : b.weight * b.count; };
+            if (!original) {
+                DistCount total;
+                for (const Bucket& b : buckets) total = total + mass(b);
+                ticket = total.drawBelow(rngr);
+            }
+            original = false;
+            size_t selected = 0;
+            while (selected + 1 < buckets.size() && !(ticket < mass(buckets[selected]))) {
+                ticket = ticket - mass(buckets[selected]);
+                ++selected;
+            }
+            const VlSolverStatus status = drawValue(buckets[selected]);
+            if (status != VlSolverStatus::UNSAT) return status != VlSolverStatus::FAIL;
+            buckets.erase(buckets.begin() + selected);
+        }
+        return true;
+    }
+    // A := weight depends on a solver-chosen cardinality. Select by its cumulative
+    // mass within the current model, without introducing a solve-before edge or
+    // substituting a previous randomize() call's C++ endpoint values.
+    for (auto it = buckets.begin(); it != buckets.end();) {
+        os << "(push 1)\n";
+        if (it->itemp->offsetBits) declare(offset, it->itemp->offsetBits);
+        member(*it->itemp, it->itemp->offsetBits ? offset : "#b0", "true");
+        const VlSolverStatus status = check(false);
+        if (status == VlSolverStatus::UNSAT)
+            it = buckets.erase(it);
+        else if (status == VlSolverStatus::SAT)
+            ++it;
+        else
+            return status != VlSolverStatus::FAIL;
+    }
+    if (buckets.empty()) return true;
+    const size_t bits = maxMassBits + DistCount{static_cast<uint32_t>(buckets.size())}.bits() + 32;
+    const size_t width = bits + 1;
+    os << "(push 1)\n";
+    std::string total = DistCount{}.literal(width);
+    for (size_t i = 0; i < buckets.size(); ++i) {
+        Bucket& b = buckets[i];
+        b.start = total;
+        std::string mass = b.weight.literal(width);
+        if (!b.itemp->whole) {
+            const auto& c = b.itemp->count;
+            const std::string count = b.symbolicCount ? zeroExtend(c.words, c.solverBits, width)
+                                                      : b.count.literal(width);
+            mass = "(bvmul " + mass + " " + count + ")";
+        }
+        b.end = "|@dist.sum." + std::to_string(index) + "." + std::to_string(i) + "|";
+        os << "(define-fun " << b.end << " () (_ BitVec " << width << ") (bvadd " << total << " "
+           << mass << "))\n";
+        total = b.end;
+    }
+    size_t selected = 0;
+    const size_t first
+        = DistCount{static_cast<uint32_t>(buckets.size())}.drawBelow(rngr).asIndex();
+    const std::string bucketOffset = "|@dist.bucket.offset." + std::to_string(index) + "|";
+    const auto choose
+        = [&](const DistCount& lo, const DistCount& end, bool commit) VL_REQUIRES(sess.m_mutex) {
+              for (size_t j = 0; j < buckets.size(); ++j) {
+                  const size_t i = (j + first) % buckets.size();
+                  Bucket& b = buckets[i];
+                  os << "(push 1)\n";
+                  if (b.itemp->offsetBits) declare(bucketOffset, b.itemp->offsetBits);
+                  const std::string r = rankTerm(lo, end, bits, commit);
+                  member(*b.itemp, b.itemp->offsetBits ? bucketOffset : "#b0",
+                         partition(bits, r, total, b.start, b.end));
+                  const VlSolverStatus status = check(commit);
+                  if (status != VlSolverStatus::UNSAT) {
+                      selected = i;
+                      return status;
+                  }
+              }
+              return VlSolverStatus::UNSAT;
+          };
+    VlSolverStatus status = sampleDistValues(DistCount::power2(bits), choose);
+    if (status == VlSolverStatus::SAT) {
+        status = drawValue(buckets[selected]);
+        if (status != VlSolverStatus::SAT) os << "(pop 1)\n";
+    }
+    if (status != VlSolverStatus::SAT) os << "(pop 1)\n";
+    return status != VlSolverStatus::FAIL;
+}
+
 // Re-add softs highest-priority first, dropping incompatible ones.
-void VlRandomizer::relaxSoftConstraints(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
+void VlRandomizer::relaxSoftConstraints(VlRNG& rngr, VlSolverSession& sess,
+                                        const std::vector<std::string>* layerp,
+                                        const std::map<std::string, std::string>* solvedp)
+    VL_REQUIRES(sess.m_mutex) {
     if (m_softConstraints.empty()) return;
     std::iostream& os = sess.os();
-    os << "(push 1)\n";
-    for (const auto& soft : m_softConstraints) os << "(assert (= #b1 " << soft.term << "))\n";
-    os << "(check-sat)\n";
-    const VlSolverStatus status = sess.readStatus();
-    if (status == VlSolverStatus::SAT || status == VlSolverStatus::FAIL) return;
-    os << "(pop 1)\n";
+    const auto omit = [&](const SoftConstraint& soft) {
+        if (!solvedp || soft.distIndex == std::string::npos) return false;
+        // A later target's preference must not bias the current layer. Its hard
+        // membership and any ordinary source soft still constrain every phase.
+        const std::string& target = m_distChoices[soft.distIndex].target;
+        if (target.empty()) return false;
+        if (layerp) return std::find(layerp->begin(), layerp->end(), target) == layerp->end();
+        return solvedp->count(target) != 0;
+    };
+    const auto needsModel = [&](const SoftConstraint& soft) {
+        return !omit(soft) && soft.distIndex != std::string::npos
+               && m_distChoices[soft.distIndex].symbolic;
+    };
+    if (std::none_of(m_softConstraints.begin(), m_softConstraints.end(), needsModel)) {
+        os << "(push 1)\n";
+        for (const SoftConstraint& soft : m_softConstraints) {
+            if (!omit(soft)) os << "(assert (= #b1 " << soft.term << "))\n";
+        }
+        os << "(check-sat)\n";
+        const VlSolverStatus status = sess.readStatus();
+        if (status == VlSolverStatus::SAT || status == VlSolverStatus::FAIL) return;
+        os << "(pop 1)\n";
+    }
     // IEEE 18.5.13.2: even a lower-priority source soft precedes a bucket draw.
     for (const bool choices : {false, true}) {
         for (auto it = m_softConstraints.rbegin(); it != m_softConstraints.rend(); ++it) {
             if ((it->kind != SoftKind::SOURCE) != choices) continue;
+            if (omit(*it)) continue;
+            if (needsModel(*it)) {
+                if (!retryDist(rngr, sess, it->distIndex)) return;
+                continue;
+            }
             os << "(push 1)\n";
             os << "(assert (= #b1 " << it->term << "))\n";
             os << "(check-sat)\n";
             const VlSolverStatus probe = sess.readStatus();
             if (probe == VlSolverStatus::FAIL) return;
-            if (probe != VlSolverStatus::SAT) os << "(pop 1)\n";
+            if (probe != VlSolverStatus::SAT) {
+                os << "(pop 1)\n";
+                if (it->distIndex != std::string::npos && !retryDist(rngr, sess, it->distIndex))
+                    return;
+            }
         }
     }
 }
@@ -1929,6 +2334,8 @@ void VlRandomizer::clearConstraints() {
     m_constraints_line.clear();
     m_solveBefore.clear();
     m_softConstraints.clear();
+    m_distItems.clear();
+    m_distChoices.clear();
     m_uniqueArrays.clear();  // Re-registered by constraint setup
     // Keep m_vars for class member randomization
 }
@@ -2050,7 +2457,7 @@ bool VlRandomizer::solvePhases(VlRNG& rngr, VlSolverSession& sess,
         if (!emitRandcExclusions(sess, restartp)) return false;
 
         // Soft constraints participate in every phase, priority-ordered.
-        relaxSoftConstraints(sess);
+        relaxSoftConstraints(rngr, sess, isFinalPhase ? nullptr : &layers[phase], &solvedValues);
 
         // Initial check-sat WITHOUT diversity (guaranteed sat if constraints are consistent)
         os << "(check-sat)\n";

@@ -2570,6 +2570,14 @@ class ConstraintExprVisitor final : public VNVisitor {
             logIfp->dtypeSetBit();
             logIfp->user1(true);
             cexprp->exprp(logIfp);
+            for (AstDistItem* const itemp : cexprp->retryspList()) {
+                AstLogIf* const retryGuardp = new AstLogIf{fl, guardp->cloneTreePure(false),
+                                                           itemp->rangep()->unlinkFrBack()};
+                retryGuardp->dtypeSetBit();
+                retryGuardp->user1(true);
+                retryGuardp->user4(true);
+                itemp->rangep(retryGuardp);
+            }
             hoistedp = AstNode::addNextNull(hoistedp, cexprp->unlinkFrBack());
         }
     }
@@ -2982,8 +2990,16 @@ class ConstraintExprVisitor final : public VNVisitor {
                 nodep->exprp(neqp);
             }
         }
+        // Save the bucket alternatives before converting the main preference. Only that
+        // main expression records variable names, solve ordering and soft references.
+        AstDistItem* const retriesp
+            = nodep->retrysp() ? nodep->retrysp()->unlinkFrBackWithNext() : nullptr;
+        AstNodeExpr* const ticketp = nodep->ticketp() ? nodep->ticketp()->unlinkFrBack() : nullptr;
+        AstNodeExpr* const targetp = nodep->targetp() ? nodep->targetp()->unlinkFrBack() : nullptr;
         iterateChildren(nodep);
         if (m_wantSingle) {
+            UASSERT_OBJ(!retriesp, nodep,
+                        "Weighted preference folded into an unrelated constraint");
             nodep->replaceWith(nodep->exprp()->unlinkFrBack());
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
@@ -3027,6 +3043,56 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         callp->addPinsp(
             new AstCExpr{nodep->fileline(), AstCExpr::Pure{}, "\"" + prettyText + "\""});
+        if (retriesp) {
+            const auto addValue = [](AstCExpr* listp, AstNodeExpr* valuep) {
+                if (valuep->width() > 64) listp->add("{" + cvtToStr(valuep->widthWords()) + ", ");
+                listp->add(valuep);
+                if (valuep->width() > 64) listp->add("}");
+            };
+            unsigned count = 0;
+            for (AstDistItem* itemp = retriesp; itemp; itemp = VN_AS(itemp->nextp(), DistItem))
+                ++count;
+            AstCExpr* const listp
+                = new AstCExpr{nodep->fileline(), AstCExpr::Pure{},
+                               "std::array<VlRandomizer::DistItem, " + cvtToStr(count) + ">{{"};
+            for (AstDistItem* itemp = retriesp; itemp; itemp = VN_AS(itemp->nextp(), DistItem)) {
+                if (itemp != retriesp) listp->add(", ");
+                listp->add("{");
+                AstNodeExpr* termp = itemp->rangep()->unlinkFrBack();
+                listp->add(VN_AS(iterateSubtreeReturnEdits(termp), NodeExpr));
+                listp->add(", ");
+                addValue(listp, itemp->weightp()->unlinkFrBack());
+                if (AstNodeExpr* const countp = itemp->countp()) {
+                    listp->add(", " + cvtToStr(countp->width() - 1) + ", ");
+                    if (countp->user1()) {
+                        const int bits = countp->width();
+                        listp->add("{");
+                        listp->add(
+                            VN_AS(iterateSubtreeReturnEdits(countp->unlinkFrBack()), NodeExpr));
+                        listp->add(", " + cvtToStr(bits) + "}");
+                    } else {
+                        addValue(listp, countp->unlinkFrBack());
+                    }
+                    listp->add(itemp->isWhole() ? ", true" : ", false");
+                }
+                listp->add("}");
+            }
+            listp->add("}}");
+            callp->addPinsp(listp);
+            AstCExpr* const argp = new AstCExpr{nodep->fileline(), AstCExpr::Pure{}, ""};
+            addValue(argp, ticketp);
+            callp->addPinsp(argp);
+            // Unsized bounds commonly widen the target. Width adaptation and other unary
+            // operations still depend on exactly the same solve-before variable.
+            AstNodeExpr* basep = targetp;
+            while (const AstNodeUniop* const unop = VN_CAST(basep, NodeUniop))
+                basep = unop->lhsp();
+            if (AstNodeExpr* const namep = buildSolveBeforeNameExpr(nodep->fileline(), basep)) {
+                callp->addPinsp(namep);
+            }
+            VL_DO_DANGLING(pushDeletep(targetp), targetp);
+            VL_DO_DANGLING(pushDeletep(retriesp), retriesp);
+        }
         AstNodeStmt* stmtp = callp->makeStmt();
         if (m_rowSizeText || !m_reducedSizes.empty()) {
             // Element terms expand using the current array bounds; rebuild them after resize.
@@ -3810,33 +3876,107 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstNodeExpr* weightExprp;  // Weight of all values in this bucket
     };
 
-    // Non-zero-weight buckets with each weight extended to 64 bits.
-    std::vector<DistBucket> collectDistBuckets(AstDist* const distp) {
+    static AstNodeExpr* distResize(FileLine* flp, AstNodeExpr* exprp, int width) {
+        if (exprp->width() < width) return new AstExtend{flp, exprp, width};
+        if (exprp->width() > width) return new AstSel{flp, exprp, 0, width};
+        return exprp;
+    }
+
+    // Subtract at the bounds' width, then widen before adding one. This also handles
+    // signed ranges crossing zero and the full domain, whose cardinality needs an extra bit.
+    static AstNodeExpr* newDistRangeSize(const AstInsideRange* irp, int width, bool sign,
+                                         bool symbolic = false) {
+        FileLine* const flp = irp->fileline();
+        AstNodeExpr* const diffp = new AstSub{flp, irp->rhsp()->cloneTreePure(false),
+                                              irp->lhsp()->cloneTreePure(false)};
+        AstNodeExpr* const widep = distResize(flp, diffp, width);
+        AstNodeExpr* const sizep
+            = new AstAdd{flp, new AstConst{flp, AstConst::WidthedValue{}, width, 1}, widep};
+        if (symbolic) {
+            for (AstNodeExpr* const partp : {diffp, widep, sizep}) partp->user1(true);
+        }
+        // An unsigned range starting at zero or ending at the maximum cannot be empty.
+        const AstConst* const lowConstp = VN_CAST(irp->lhsp(), Const);
+        const AstConst* const highConstp = VN_CAST(irp->rhsp(), Const);
+        if (!sign
+            && ((lowConstp && lowConstp->isZero())
+                || (highConstp && highConstp->num().isEqAllOnes())))
+            return sizep;
+        AstNodeExpr* const lowp = irp->lhsp()->cloneTreePure(false);
+        AstNodeExpr* const highp = irp->rhsp()->cloneTreePure(false);
+        AstNodeExpr* const validp = sign ? static_cast<AstNodeExpr*>(new AstLteS{flp, lowp, highp})
+                                         : static_cast<AstNodeExpr*>(new AstLte{flp, lowp, highp});
+        AstNodeExpr* const countp = new AstCond{
+            flp, validp, sizep, new AstConst{flp, AstConst::WidthedValue{}, width, 0}};
+        if (symbolic) {
+            validp->user1(true);
+            countp->user1(true);
+        }
+        return countp;
+    }
+
+    // Number of bits in the largest offset from the low end of the range.
+    static int distRangeBits(const AstInsideRange* irp) {
+        const int width = irp->lhsp()->width();
+        const AstConst* const lop = VN_CAST(irp->lhsp(), Const);
+        const AstConst* const hip = VN_CAST(irp->rhsp(), Const);
+        if (!lop || !hip || lop->num().isFourState() || hip->num().isFourState()) return width;
+        V3Number delta{irp->fileline(), width, 0};
+        delta.opSub(hip->num(), lop->num());
+        return delta.mostSetBitP1();
+    }
+
+    // The bucket draw must represent the sum of the weights, including every element
+    // of a per-value (:=) range. Keep the usual 64-bit draw for small distributions.
+    static int distWeightBits(const AstDist* distp) {
+        unsigned count = 0;
+        int maxBits = 1;
+        for (const AstDistItem* const itemp : distp->itemspList()) {
+            const AstConst* const weightp = VN_CAST(itemp->weightp(), Const);
+            if (weightp && weightp->isZero()) continue;
+            ++count;
+            int bits = weightp ? static_cast<int>(weightp->num().mostSetBitP1())
+                               : itemp->weightp()->width();
+            if (!itemp->isWhole()) {
+                if (const AstInsideRange* const irp = VN_CAST(itemp->rangep(), InsideRange)) {
+                    bits += distRangeBits(irp);
+                }
+            }
+            maxBits = std::max(maxBits, bits);
+        }
+        return maxBits + (count > 1 ? V3Number::log2b(count - 1) + 1 : 0);
+    }
+
+    // Keep at least a word of excess randomness when reducing modulo a wide bound,
+    // just as $urandom_range uses a 64-bit draw for a 32-bit range.
+    static AstNodeExpr* newDistDraw(AstNodeExpr* boundp, int boundBits, int resultWidth) {
+        FileLine* const flp = boundp->fileline();
+        if (boundBits > 32 && boundBits <= 64) {
+            AstCExpr* const drawp = new AstCExpr{flp, "VL_RANDOM_BELOW_Q(", 64};
+            drawp->add(distResize(flp, boundp, 64));
+            drawp->add(")");
+            return distResize(flp, drawp, resultWidth);
+        }
+        const int drawWidth = std::max(64, boundBits + 32);
+        AstNodeExpr* const randp = new AstRand{flp, nullptr, false};
+        randp->dtypeSetBitSized(drawWidth, VSigning::UNSIGNED);
+        return distResize(flp, new AstModDiv{flp, randp, distResize(flp, boundp, drawWidth)},
+                          resultWidth);
+    }
+
+    std::vector<DistBucket> collectDistBuckets(AstDist* const distp, int weightWidth) {
         FileLine* const fl = distp->fileline();
         std::vector<DistBucket> buckets;
         for (AstDistItem* const ditemp : distp->itemspList()) {
-            if (const AstConst* const constp = VN_CAST(ditemp->weightp(), Const)) {
-                if (constp->toUQuad() == 0) continue;
-            }
+            const AstConst* const wp = VN_CAST(ditemp->weightp(), Const);
+            if (wp && wp->isZero()) continue;
             AstNodeExpr* weightExprp
-                = new AstExtend{fl, ditemp->weightp()->cloneTreePure(false), 64};
-            // := on a range weights every element, so scale by the range size.
+                = distResize(fl, ditemp->weightp()->cloneTreePure(false), weightWidth);
             if (!ditemp->isWhole()) {
                 if (const AstInsideRange* const irp = VN_CAST(ditemp->rangep(), InsideRange)) {
-                    const AstConst* const lop = VN_CAST(irp->lhsp(), Const);
-                    const AstConst* const hip = VN_CAST(irp->rhsp(), Const);
-                    AstNodeExpr* rangeSizep;
-                    if (lop && hip) {
-                        const uint64_t rangeSize = hip->toUQuad() - lop->toUQuad() + 1;
-                        rangeSizep = new AstConst{fl, AstConst::Unsized64{}, rangeSize};
-                    } else {
-                        rangeSizep = new AstAdd{
-                            fl, new AstConst{fl, AstConst::Unsized64{}, 1},
-                            new AstSub{fl,
-                                       new AstExtend{fl, irp->rhsp()->cloneTreePure(false), 64},
-                                       new AstExtend{fl, irp->lhsp()->cloneTreePure(false), 64}}};
-                    }
-                    weightExprp = new AstMul{fl, weightExprp, rangeSizep};
+                    weightExprp = new AstMul{
+                        fl, weightExprp,
+                        newDistRangeSize(irp, weightWidth, distp->exprp()->isSigned())};
                 }
             }
             buckets.push_back({ditemp, weightExprp});
@@ -4038,31 +4178,9 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstNodeExpr* const distExprCopyp = distp->exprp()->cloneTreePure(false);
         distExprCopyp->user1(true);
         const int distWidth = distp->exprp()->width();
-        const AstConst* const lopCp = VN_CAST(irp->lhsp(), Const);
-        const AstConst* const hipCp = VN_CAST(irp->rhsp(), Const);
-        AstNodeExpr* rangeSzp;
-        if (lopCp && hipCp) {
-            const uint64_t rsz = hipCp->toUQuad() - lopCp->toUQuad() + 1;
-            rangeSzp = new AstConst{fl, AstConst::Unsized64{}, rsz};
-        } else {
-            const bool isSigned = irp->lhsp()->isSigned();
-            AstNodeExpr* const lo64p
-                = isSigned ? static_cast<AstNodeExpr*>(
-                                 new AstExtendS{fl, irp->lhsp()->cloneTreePure(false), 64})
-                           : static_cast<AstNodeExpr*>(
-                                 new AstExtend{fl, irp->lhsp()->cloneTreePure(false), 64});
-            AstNodeExpr* const hi64p
-                = isSigned ? static_cast<AstNodeExpr*>(
-                                 new AstExtendS{fl, irp->rhsp()->cloneTreePure(false), 64})
-                           : static_cast<AstNodeExpr*>(
-                                 new AstExtend{fl, irp->rhsp()->cloneTreePure(false), 64});
-            rangeSzp = new AstAdd{fl, new AstConst{fl, AstConst::Unsized64{}, 1ULL},
-                                  new AstSub{fl, hi64p, lo64p}};
-        }
-        AstNodeExpr* const rand64p = new AstRand{fl, nullptr, false};
-        rand64p->dtypeSetUInt64();
         AstNodeExpr* const offsetp
-            = new AstCCast{fl, new AstModDiv{fl, rand64p, rangeSzp}, distWidth};
+            = newDistDraw(newDistRangeSize(irp, distWidth + 1, distp->exprp()->isSigned()),
+                          distRangeBits(irp) + 1, distWidth);
         AstNodeExpr* const valuep = new AstAdd{fl, irp->lhsp()->cloneTreePure(false), offsetp};
         AstNodeExpr* const eqp = new AstEq{fl, distExprCopyp, valuep};
         eqp->user1(true);
@@ -4168,7 +4286,11 @@ class SolverSmtLowering final : public V3SolverLowering {
 
             FileLine* const fl = distp->fileline();
 
-            std::vector<DistBucket> buckets = collectDistBuckets(distp);
+            const int weightBits = distWeightBits(distp);
+            const int weightWidth = std::max(64, weightBits);
+            AstNodeDType* const weightDtp
+                = taskp->findBitDType(weightWidth, weightWidth, VSigning::UNSIGNED);
+            std::vector<DistBucket> buckets = collectDistBuckets(distp, weightWidth);
 
             if (buckets.empty()) {
                 // All weights are zero: dist is vacuously true (unconstrained)
@@ -4191,15 +4313,14 @@ class SolverSmtLowering final : public V3SolverLowering {
                 } else {
                     totalWeightExprp = new AstAdd{fl, totalWeightExprp,
                                                   bucket.weightExprp->cloneTreePure(false)};
-                    totalWeightExprp->dtypeSetUInt64();
+                    totalWeightExprp->dtypep(weightDtp);
                 }
             }
 
             // Store totalWeight in temp var (evaluated once, used twice)
             const int distId = m_distNum++;
             const std::string totalName = "__Vdist_total" + cvtToStr(distId);
-            AstVar* const totalVarp
-                = new AstVar{fl, VVarType::BLOCKTEMP, totalName, taskp->findUInt64DType()};
+            AstVar* const totalVarp = new AstVar{fl, VVarType::BLOCKTEMP, totalName, weightDtp};
             totalVarp->noSubst(true);
             totalVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             totalVarp->funcLocal(true);
@@ -4208,23 +4329,21 @@ class SolverSmtLowering final : public V3SolverLowering {
             addStmt(
                 new AstAssign{fl, new AstVarRef{fl, totalVarp, VAccess::WRITE}, totalWeightExprp});
 
-            // bucketVar = (rand64() % totalWeight) + 1
+            // bucketVar = (random() % totalWeight) + 1
             const std::string bucketName = "__Vdist_bucket" + cvtToStr(distId);
-            AstVar* const bucketVarp
-                = new AstVar{fl, VVarType::BLOCKTEMP, bucketName, taskp->findUInt64DType()};
+            AstVar* const bucketVarp = new AstVar{fl, VVarType::BLOCKTEMP, bucketName, weightDtp};
             bucketVarp->noSubst(true);
             bucketVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             bucketVarp->funcLocal(true);
             bucketVarp->isInternal(true);
             taskp->addDeclsp(bucketVarp);
 
-            AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
-            randp->dtypeSetUInt64();
+            AstNodeExpr* const drawp = newDistDraw(new AstVarRef{fl, totalVarp, VAccess::READ},
+                                                   weightBits, weightWidth);
             addStmt(new AstAssign{
                 fl, new AstVarRef{fl, bucketVarp, VAccess::WRITE},
-                new AstAdd{
-                    fl, new AstConst{fl, AstConst::Unsized64{}, 1},
-                    new AstModDiv{fl, randp, new AstVarRef{fl, totalVarp, VAccess::READ}}}});
+                new AstAdd{fl, new AstConst{fl, AstConst::WidthedValue{}, weightWidth, 1},
+                           drawp}});
 
             // Build cumulative sum expressions forward: cumSum[i] = w[0]+...+w[i]
             std::vector<AstNodeExpr*> cumSums;
@@ -4235,13 +4354,72 @@ class SolverSmtLowering final : public V3SolverLowering {
                 } else {
                     runningSump = new AstAdd{fl, runningSump,
                                              buckets[i].weightExprp->cloneTreePure(false)};
-                    runningSump->dtypeSetUInt64();
+                    runningSump->dtypep(weightDtp);
                 }
                 cumSums.push_back(runningSump->cloneTreePure(true));
             }
 
             AstConstraintExpr* const choicep
                 = buildWeightedBucketChain(distp, buckets, bucketVarp, cumSums);
+            // The common case still uses one sampled term. If it is infeasible, the
+            // solver can sample the remaining positive weight, including feasible offsets
+            // within a partially excluded range. Capture each term in this invocation's scope.
+            // With up to two singleton alternatives, rejecting one leaves at most one
+            // feasible value, already enforced by the distribution's membership constraint.
+            if (buckets.size() > 2
+                || std::any_of(buckets.begin(), buckets.end(), [](const DistBucket& bucket) {
+                       return VN_IS(bucket.itemp->rangep(), InsideRange);
+                   })) {
+                const bool needsRank
+                    = std::any_of(buckets.begin(), buckets.end(), [](const DistBucket& bucket) {
+                          const AstInsideRange* const irp
+                              = VN_CAST(bucket.itemp->rangep(), InsideRange);
+                          return irp
+                                 && (distBoundRefsRandVar(irp->lhsp())
+                                     || distBoundRefsRandVar(irp->rhsp()));
+                      });
+                choicep->targetp(distp->exprp()->cloneTreePure(false));
+                choicep->ticketp(new AstVarRef{fl, bucketVarp, VAccess::READ});
+                for (const DistBucket& bucket : buckets) {
+                    AstNodeExpr* termp = newDistMembershipTerm(distp, bucket.itemp->rangep());
+                    AstNodeExpr* countp = nullptr;
+                    AstNodeExpr* weightp = bucket.weightExprp->cloneTreePure(false);
+                    const AstInsideRange* const irp = VN_CAST(bucket.itemp->rangep(), InsideRange);
+                    if (irp) {
+                        const int width = distp->exprp()->width();
+                        // Keep solver-dependent endpoints in the same model as the sampled value.
+                        const bool symbolic = distBoundRefsRandVar(irp->lhsp())
+                                              || distBoundRefsRandVar(irp->rhsp());
+                        countp = newDistRangeSize(irp, width + 1, distp->exprp()->isSigned(),
+                                                  symbolic);
+                        VL_DO_DANGLING(pushDeletep(weightp), weightp);
+                        weightp = bucket.itemp->weightp()->cloneTreePure(false);
+                        AstSFormatF* const offsetp
+                            = new AstSFormatF{fl, "|@dist.offset|", false, nullptr};
+                        AstAdd* const valuep
+                            = new AstAdd{fl, irp->lhsp()->cloneTreePure(false), offsetp};
+                        valuep->dtypep(distp->exprp()->dtypep());
+                        valuep->user1(true);
+                        AstEq* const eqp
+                            = new AstEq{fl, distp->exprp()->cloneTreePure(false), valuep};
+                        eqp->user1(true);
+                        termp = new AstLogAnd{fl, termp, eqp};
+                        termp->user1(true);
+                    }
+                    // Keep the rank test inside the original guard. An inactive branch
+                    // must not restrict the size or endpoints of any range.
+                    if (needsRank) {
+                        AstSFormatF* const rulep
+                            = new AstSFormatF{fl, "(__Vbv |@dist.rank-ok|)", false, nullptr};
+                        termp = new AstLogAnd{fl, termp, rulep};
+                        termp->user1(true);
+                    }
+                    AstDistItem* const itemp = new AstDistItem{fl, termp, weightp};
+                    if (countp) itemp->countp(countp);
+                    itemp->isWhole(bucket.itemp->isWhole());
+                    choicep->addRetrysp(itemp);
+                }
+            }
             if (constrExprp->isSoft()) {
                 // A relaxed or disabled distribution cannot select a value outside its own
                 // positive-weight set. Keep its membership and its source-variable references

@@ -615,6 +615,7 @@ class AstDistItem final : public AstNode {
     // Constraint distribution item
     // @astgen op1 := rangep : AstNodeExpr
     // @astgen op2 := weightp : AstNodeExpr
+    // @astgen op3 := countp : Optional[AstNodeExpr]  // Offset count for a lowered range pick
     bool m_isWhole = false;  // True for weight ':/', false for ':='
 public:
     AstDistItem(FileLine* fl, AstNodeExpr* rangep, AstNodeExpr* weightp)

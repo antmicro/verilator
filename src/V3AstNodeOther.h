@@ -3178,6 +3178,9 @@ public:
 class AstConstraintExpr final : public AstNodeConstraintItem {
     // Constraint expression
     // @astgen op1 := exprp : AstNodeExpr
+    // @astgen op2 := retrysp : List[AstDistItem]  // Alternatives if a weighted draw conflicts
+    // @astgen op3 := ticketp : Optional[AstNodeExpr]  // Original one-based draw among buckets
+    // @astgen op4 := targetp : Optional[AstNodeExpr]  // Distributed variable for solve-before
     bool m_isDisableSoft = false;  // Disable soft constraint expression
     bool m_isSoft = false;  // Source soft constraint
     bool m_isDistChoice = false;  // Weighted preference after satisfying source constraints

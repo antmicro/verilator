@@ -94,4 +94,24 @@
                                      : ... Right-hand data type: 'int$[0:2]$[*]'
    60 |     n2 = n3;   
       |        ^
+%Error: t/t_assoc_wildcard_bad.v:65:26: Illegal assignment: A wildcard-index associative array requires a wildcard-index associative array on both sides
+                                      : ... note: In instance 't'
+                                      : ... Left-hand data type: 'byte$[]'
+                                      : ... Right-hand data type: 'byte$[*]'
+   65 |   initial dynamic_values = wild;
+      |                          ^
+%Error: t/t_assoc_wildcard_bad.v:70:25: Comparison requires matching data types
+                                      : ... note: In instance 't'
+                                      : ... Left-hand data type: 'byte$[*]'
+                                      : ... Right-hand data type: 'string$[*]'
+   70 |     $display("%b", wild == strings);
+      |                         ^~
+%Error: t/t_assoc_wildcard_bad.v:71:25: Operator LT expects a numeric LHS operand, but it has data type 'byte$[*]' (IEEE 1800-2023 11.3)
+                                      : ... note: In instance 't'
+   71 |     $display("%b", wild < other_wild);
+      |                         ^
+%Error: t/t_assoc_wildcard_bad.v:71:25: Operator LT expects a numeric RHS operand, but it has data type 'byte$[*]' (IEEE 1800-2023 11.3)
+                                      : ... note: In instance 't'
+   71 |     $display("%b", wild < other_wild);
+      |                         ^
 %Error: Exiting due to

@@ -4410,14 +4410,14 @@ class SolverSmtLowering final : public V3SolverLowering {
         });
     }
 
+    // Cloned operands retain their solve dependency. A non-rand field of a rand
+    // object remains state in both membership tests and weighted selections.
     // (distExpr >= lo) && (distExpr <= hi); signed comparisons for signed vars
     static AstNodeExpr* newDistRangeMembership(AstDist* distp, const AstInsideRange* irp) {
         FileLine* const fl = distp->fileline();
         const bool isSigned = distp->exprp()->isSigned();
         AstNodeExpr* const distExprGtep = distp->exprp()->cloneTreePure(false);
         AstNodeExpr* const distExprLtep = distp->exprp()->cloneTreePure(false);
-        distExprGtep->user1(true);
-        distExprLtep->user1(true);
         AstNodeExpr* const gep
             = isSigned ? static_cast<AstNodeExpr*>(
                              new AstGteS{fl, distExprGtep, irp->lhsp()->cloneTreePure(false)})
@@ -4555,7 +4555,6 @@ class SolverSmtLowering final : public V3SolverLowering {
         }
         FileLine* const fl = distp->fileline();
         AstNodeExpr* const eqExprp = distp->exprp()->cloneTreePure(false);
-        eqExprp->user1(true);
         AstNodeExpr* const eqp = new AstEq{fl, eqExprp, rangep->cloneTreePure(false)};
         eqp->user1(true);
         return eqp;
@@ -4693,6 +4692,11 @@ class SolverSmtLowering final : public V3SolverLowering {
         if (const AstStructSel* const selp = VN_CAST(nodep, StructSel)) {
             return newDistGate(selp->fromp(), randModeVarp, fl);
         }
+        if (const AstCMethodHard* const methodp = VN_CAST(nodep, CMethodHard)) {
+            if (methodp->method() == VCMethod::DYN_SIZE) {
+                return newDistGate(methodp->fromp(), randModeVarp, fl);
+            }
+        }
         // A conditional re-draws through an active selector or the selected arm.
         if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
             AstNodeExpr* const thenGatep = newDistGate(condp->thenp(), randModeVarp, fl);
@@ -4740,7 +4744,6 @@ class SolverSmtLowering final : public V3SolverLowering {
     AstNodeExpr* newUniformRangePick(AstDist* distp, const AstInsideRange* irp) {
         FileLine* const fl = distp->fileline();
         AstNodeExpr* const distExprCopyp = distp->exprp()->cloneTreePure(false);
-        distExprCopyp->user1(true);
         const int distWidth = distp->exprp()->width();
         AstNodeExpr* const offsetp
             = newDistDraw(newDistRangeSize(irp, distWidth + 1, distp->exprp()->isSigned()),
@@ -4767,7 +4770,6 @@ class SolverSmtLowering final : public V3SolverLowering {
                 constraintExprp = newUniformRangePick(distp, irp);
             } else {
                 AstNodeExpr* const distExprCopyp = distp->exprp()->cloneTreePure(false);
-                distExprCopyp->user1(true);
                 constraintExprp = new AstEq{fl, distExprCopyp,
                                             buckets[i].itemp->rangep()->cloneTreePure(false)};
                 constraintExprp->user1(true);

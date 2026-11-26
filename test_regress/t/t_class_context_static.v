@@ -4,6 +4,9 @@
 // SPDX-FileCopyrightText: 2026 Antmicro
 // SPDX-License-Identifier: CC0-1.0
 
+// Statics of classes in a module with several instances: static members and methods, static
+// variables of methods, specializations with a class of the module
+
 package pkg;
   class reg_t #(
       type T = int
@@ -16,6 +19,26 @@ package pkg;
       type T = int
   );
     static int n;
+  endclass
+endpackage
+
+package reg_pkg;
+  virtual class base_obj;
+    pure virtual function int run();
+  endclass
+  base_obj all[$];
+  class registry #(
+      type T = int,
+      string NAME = ""
+  );
+    static function void make();
+      T t = new;
+      all.push_back(t);
+    endfunction
+    static function T create();
+      T t = new;
+      return t;
+    endfunction
   endclass
 endpackage
 
@@ -86,10 +109,77 @@ interface ifc;
   endfunction
 endinterface
 
+module agent;
+  int cfg;
+  class D;
+    static function int sget();
+      return cfg;
+    endfunction
+  endclass
+  class drv extends reg_pkg::base_obj;
+    virtual function int run();
+      return cfg;
+    endfunction
+  endclass
+  class outer;
+    class mon extends reg_pkg::base_obj;
+      virtual function int run();
+        return cfg * 2;
+      endfunction
+    endclass
+  endclass
+  // Constructed by the package class, once in each instance of agent
+  typedef reg_pkg::registry#(drv, "drv") drv_reg;
+  typedef reg_pkg::registry#(outer::mon, "mon") mon_reg;
+  initial begin
+    #1;
+    drv_reg::make();
+    mon_reg::make();
+  end
+endmodule
+
+interface reg_ifc;
+  int x;
+  class C;
+    function int get();
+      return x;
+    endfunction
+  endclass
+  typedef reg_pkg::registry#(C) reg_t;
+  function int create_get();
+    return reg_t::create().get();
+  endfunction
+endinterface
+
+// Same name and static member as E in the generate block
+module gen_static;
+  class E;
+    static int n = 1;
+  endclass
+  E e = new;
+  if (1) begin : g
+    class E;
+      static int n = 2;
+    endclass
+    E e = new;
+  end
+endmodule
+
 module t;
+  int top_cfg = 7;
+  class my_test extends reg_pkg::base_obj;
+    virtual function int run();
+      return top_cfg;
+    endfunction
+  endclass
+  // One instance: needs no instance reference
+  typedef reg_pkg::registry#(my_test, "my_test") test_reg;
   // With one instance, statics stay members of the class
   single u ();
   ifc i1 (), i2 ();
+  agent a1 (), a2 ();
+  reg_ifc r1 (), r2 ();
+  gen_static gs1 (), gs2 ();
   virtual ifc v;
   initial begin
     u.c.n = 5;
@@ -115,6 +205,13 @@ module t;
     if (i1.getpeek() != 1) $stop;
     if (v.getpeek() != 2) $stop;
     if (v.c.sget() != 202) $stop;
+    // Static method through the instance
+    if (i1.C::sget() != 101) $stop;
+    if (i2.C::sget() != 202) $stop;
+    a1.cfg = 3;
+    a2.cfg = 4;
+    if (a1.D::sget() != 3) $stop;
+    if (a2.D::sget() != 4) $stop;
     // Through a handle
     i1.c.n = 5;
     if (i1.c.n != 5) $stop;
@@ -130,6 +227,27 @@ module t;
     if (i1.count() != 1) $stop;
     if (i1.count() != 2) $stop;
     if (v.count() != 1) $stop;
+    // Generate block class with the same name
+    gs2.e.n = 5;
+    gs2.g.e.n = 6;
+    if (gs1.e.n != 1 || gs1.g.e.n != 2) $stop;
+    if (gs2.e.n != 5 || gs2.g.e.n != 6) $stop;
+    // Package class specialized with classes of the module constructs them
+    a1.cfg = 11;
+    a2.cfg = 22;
+    test_reg::make();
+    #2;
+    // my_test, then drv and mon of a1 and a2
+    if (reg_pkg::all[0].run() != 7) $stop;
+    if (reg_pkg::all[1].run() != 11) $stop;
+    if (reg_pkg::all[2].run() != 22) $stop;
+    if (reg_pkg::all[3].run() != 22) $stop;
+    if (reg_pkg::all[4].run() != 44) $stop;
+    r1.x = 1;
+    r2.x = 2;
+    // Static method of a specialization with C of each instance
+    if (r1.create_get() != 1) $stop;
+    if (r2.create_get() != 2) $stop;
     $write("*-* All Finished *-*\n");
     $finish;
   end

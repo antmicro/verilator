@@ -1,21 +1,14 @@
 // DESCRIPTION: Verilator: Verilog Test module
 //
 // This file ONLY is placed under the Creative Commons Public Domain.
-// SPDX-FileCopyrightText: 2026 Wilson Snyder
+// SPDX-FileCopyrightText: 2026 Antmicro
 // SPDX-License-Identifier: CC0-1.0
 
-package pkg;
-  class reader #(type T);
-    static function int get();
-      return T::count;
-    endfunction
-  endclass
-endpackage
+// 'new' of a class in a module with several instances, outside the module
 
 module owner;
   int value;
   class C;
-    static int count;
     function int get();
       return value;
     endfunction
@@ -27,11 +20,5 @@ module t;
   owner first (), second ();
   typedef type(first.obj) class_t;
   class_t obj;
-  initial begin
-`ifdef STATIC
-    $display("%0d", pkg::reader#(type(first.obj))::get());
-`else
-    obj = new;
-`endif
-  end
+  initial obj = new;
 endmodule

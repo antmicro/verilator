@@ -1,0 +1,25 @@
+%Error-UNSUPPORTED: t/t_class_context_bad.v:31:18: Unsupported: reference 'z' through 'g.s' in a class declared in a module with several instances
+                                                 : ... note: In instance 't.second'
+   31 |       return g.s.z;
+      |                  ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-ENCAPSULATED: t/t_class_context_bad.v:39:8: 'n' is hidden as 'local' within this context (IEEE 1800-2023 8.18)
+                                                 : ... note: In instance 't.second'
+   39 |     C::n = 1;
+      |        ^
+                     t/t_class_context_bad.v:39:8: ... Location of definition
+   24 |     local static int n;
+      |                      ^
+                     ... For error description see https://verilator.org/warn/ENCAPSULATED?v=latest
+%Error-ENCAPSULATED: t/t_class_context_bad.v:40:24: 'f' is hidden as 'protected' within this context (IEEE 1800-2023 8.18)
+                                                  : ... note: In instance 't.second'
+   40 |     $display("%0d", C::f());
+      |                        ^
+                     t/t_class_context_bad.v:40:24: ... Location of definition
+   25 |     protected static function int f();
+      |                                   ^
+%Error-UNSUPPORTED: t/t_class_context_bad.v:14:30: Unsupported: static member of a class declared in a module with several instances, accessed outside the module
+                                                 : ... note: In instance 't.second.u'
+   14 |   initial $display("%0d", T::count);
+      |                              ^~~~~
+%Error: Exiting due to

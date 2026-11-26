@@ -53,9 +53,9 @@
                                                     : ... note: In instance 't.ifc1'
   106 |   logic [3:0] y;
       |               ^
-                   t/t_order_blkandnblk_bad.v:84:17: ... Location of blocking assignment (bits [3:0])
-   84 |   always @* vif.y = i;
-      |                 ^
+                   t/t_order_blkandnblk_bad.v:84:19: ... Location of blocking assignment (bits [3:0])
+   84 |   always_comb vif.y = i;
+      |                   ^
                    t/t_order_blkandnblk_bad.v:86:30: ... Location of nonblocking assignment (bits [3:0])
    86 |   always @(posedge clk) ifc1.y <= i;
       |                              ^

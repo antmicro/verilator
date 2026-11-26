@@ -918,26 +918,46 @@ class ActiveVisitor final : public VNVisitor {
             }
             guardAssignments = simple && feedsSensitivity;
         }
+        const auto initialValuep = [&](AstNodeExpr* lhsp) {
+            AstNodeExpr* const originalp = lhsp->cloneTree(false);
+            originalp->foreach([](AstVarRef* refp) { refp->access(VAccess::READ); });
+            AstVarScope* const heldp = m_observerFlags.make(flp, m_namer.scopep(), lhsp->dtypep());
+            m_namer.getSpecialActive<AstSenItem::Initial>(flp)->addProcsp(new AstInitial{
+                flp, new AstAssign{flp, new AstVarRef{flp, heldp, VAccess::WRITE}, originalp}});
+            return new AstVarRef{flp, heldp, VAccess::READ};
+        };
         if (guardAssignments) {
             // Capture the original element value before evaluating the dataflow.
             // A quiet input leaves every procedural destination at its startup value.
             for (AstNodeStmt* const stmtp : nodep->stmtspList()) {
                 AstAssign* const assignp = VN_AS(stmtp, Assign);
-                AstNodeExpr* const originalp = assignp->lhsp()->cloneTree(false);
-                originalp->foreach([](AstVarRef* refp) { refp->access(VAccess::READ); });
-                AstVarScope* const heldp
-                    = m_observerFlags.make(flp, m_namer.scopep(), originalp->dtypep());
-                m_namer.getSpecialActive<AstSenItem::Initial>(flp)->addProcsp(new AstInitial{
-                    flp,
-                    new AstAssign{flp, new AstVarRef{flp, heldp, VAccess::WRITE}, originalp}});
                 assignp->rhsp(new AstCond{flp, observedEnable(nodep, treep, flagp),
                                           assignp->rhsp()->unlinkFrBack(),
-                                          new AstVarRef{flp, heldp, VAccess::READ}});
+                                          initialValuep(assignp->lhsp())});
             }
             return;
         }
+        AstNodeStmt* heldsp = nullptr;
+        // A conditional decoder may write several independent outputs. An empty else on
+        // the startup guard makes them look latched and can introduce a false combinational
+        // loop. A private output with one writer holds its initial value until the first event.
+        // Leave branch-local compiler temporaries private to the original computation.
+        if (VN_IS(nodep->stmtsp(), If)) {
+            std::unordered_set<const AstVarScope*> seen;
+            nodep->foreach([&](AstAssign* storep) {
+                AstVarRef* const destp = VN_CAST(storep->lhsp(), VarRef);
+                if (!destp || destp->varp()->isTemp() || storep->timingControlp()
+                    || destp->varScopep()->user3p() != nodep
+                    || !destp->dtypep()->skipRefp()->isIntegralOrPacked() || destp->varp()->isIO()
+                    || destp->varp()->isSigPublic() || destp->varp()->isForced()
+                    || destp->varp()->valuep() || !seen.insert(destp->varScopep()).second)
+                    return;
+                heldsp = AstNode::addNextNull(
+                    heldsp, new AstAssign{flp, destp->cloneTree(false), initialValuep(destp)});
+            });
+        }
         nodep->addStmtsp(new AstIf{flp, observedEnable(nodep, treep, flagp),
-                                   nodep->stmtsp()->unlinkFrBackWithNext()});
+                                   nodep->stmtsp()->unlinkFrBackWithNext(), heldsp});
     }
 
     // VISITORS

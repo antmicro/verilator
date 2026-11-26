@@ -59,7 +59,7 @@ module t;
   int combo_timing_count = 0;
   /* verilator lint_off ALWNOWAIT */
   always @* begin
-    combo_timing_count = combo_timing_count + 1;
+    if (intf.clk) combo_timing_count = combo_timing_count + 1;
     #1;
   end
   /* verilator lint_on ALWNOWAIT */

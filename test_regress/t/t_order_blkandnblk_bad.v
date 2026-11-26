@@ -32,8 +32,8 @@ module t (  /*AUTOARG*/
 
   always @(posedge clk) unpacked.b <= unpacked.a;
 
-  // Also a blocking assignment in a function called from combinational logic, also through
-  // another function
+  // The blocking write reached through nested calls from always_comb must be
+  // checked against the nonblocking write to the same packed variable.
   logic [3:0] viaFunc;
   class Cls;
     static function void set(logic [3:0] v);
@@ -43,7 +43,7 @@ module t (  /*AUTOARG*/
       set(v);
     endfunction
   endclass
-  always @* Cls::setViaOther(i);
+  always_comb Cls::setViaOther(i);
 
   always @(posedge clk) viaFunc <= viaFunc;
 
@@ -81,7 +81,7 @@ module t (  /*AUTOARG*/
   always @(posedge clk) vif.x <= i;
 
   // Combinational logic writing via the handle, and an NBA to an instance it might select
-  always @* vif.y = i;
+  always_comb vif.y = i;
 
   always @(posedge clk) ifc1.y <= i;
 

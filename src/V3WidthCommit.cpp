@@ -31,8 +31,6 @@
 #include "V3Const.h"
 #include "V3MemberMap.h"
 
-#include <unordered_set>
-
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 //######################################################################
@@ -82,6 +80,29 @@ public:
 
 private:
     // METHODS
+    // Whether the process itself has a timing control, not counting forked processes
+    static bool hasTimingControl(const AstNode* nodep,
+                                 std::unordered_set<const AstNodeFTask*>& seen) {
+        for (; nodep; nodep = nodep->nextp()) {
+            if (nodep->isTimingControl()) return true;
+            if (VN_IS(nodep, Fork)) continue;
+            if (const AstNodeFTaskRef* const callp = VN_CAST(nodep, NodeFTaskRef)) {
+                const AstNodeFTask* const taskp = callp->taskp();
+                // An override may suspend even when the declared virtual task does not.
+                if (taskp && taskp->verilogTask() && seen.insert(taskp).second
+                    && (taskp->isVirtual() || hasTimingControl(taskp->stmtsp(), seen))) {
+                    return true;
+                }
+            }
+            if (hasTimingControl(nodep->op1p(), seen) || hasTimingControl(nodep->op2p(), seen)
+                || hasTimingControl(nodep->op3p(), seen)
+                || hasTimingControl(nodep->op4p(), seen)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // Sensitivity of 'always @*' (IEEE 1800-2023 9.4.2.2): ET_CHANGED items for the variables
     // read in the statement, excluding variables declared in it and identifiers only in timing
     // control expressions. Returns nullptr if there are none.
@@ -137,18 +158,6 @@ private:
             }
         });
         return itemsp;
-    }
-
-    // Pure wildcard assignments to stored inputs need their sensitivity list in V3Active.
-    static bool preserveStoredSensitivity(AstAlways* nodep) {
-        return !nodep->exists([](AstNode* np) {
-            return np->isTimingControl() || np->isOutputter() || VN_IS(np, NodeFTaskRef);
-        }) && nodep->exists([](const AstNodeVarRef* refp) {
-            const AstVar* const varp = refp->varp();
-            return refp->access().isReadOrRW() && !varp->isNetOrImplicitInout()
-                   && !varp->isPlainOutputNet()
-                   && !(varp->varType().isPort() && varp->declDirection() == VDirection::INPUT);
-        });
     }
 
     void editDType(AstNode* nodep) {
@@ -425,9 +434,24 @@ private:
         // As have not optimized SenTrees yet, an 'always .*' will be on first and only SenItem
         if (nodep->sentreep() && nodep->sentreep()->sensesp()
             && nodep->sentreep()->sensesp()->isComboStar()) {
-            const bool noReads = nodep->forall(
-                [&](const AstNodeVarRef* refp) { return !refp->access().isReadOrRW(); });
-            if (noReads) {
+            // Even with a single writer, keep event scheduling when repeated evaluation
+            // could suspend, produce output, or expose a read inside a called subroutine.
+            std::unordered_set<const AstNodeFTask*> seen;
+            const bool needsEvents
+                = (v3Global.opt.timing().isSetTrue() && hasTimingControl(nodep->stmtsp(), seen))
+                  || nodep->exists([](AstNode* stmtp) {
+                         // Even a pure function may read a nonlocal variable. Only the
+                         // caller's arguments belong in the wildcard event expression.
+                         return stmtp->isOutputter() || VN_IS(stmtp, NodeFTaskRef);
+                     });
+            // Keep the source event list until V3Active can see all writers to a scoped
+            // variable. A wildcard process with a competing writer must wait for its events.
+            AstSenItem* const itemsp = comboStarSenItems(nodep);
+            if (itemsp) {
+                pushDeletep(nodep->sentreep()->sensesp()->unlinkFrBack());
+                nodep->sentreep()->addSensesp(itemsp);
+            }
+            if (!itemsp) {
                 nodep->v3warn(ALWNEVER, "'always @*' will never execute as expression list is "
                                         "empty (no variables read)\n"
                                             << nodep->warnMore()
@@ -435,14 +459,9 @@ private:
                 VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
                 return;
             }
-            if (preserveStoredSensitivity(nodep)) {
-                if (AstSenItem* const itemsp = comboStarSenItems(nodep)) {
-                    pushDeletep(nodep->sentreep()->sensesp()->unlinkFrBack());
-                    nodep->sentreep()->addSensesp(itemsp);
-                }
-            }
-            // Defer the timing-control check until all task bodies have been visited
-            m_starAlwaysps.push_back(nodep);
+            // Ordinary wildcard logic may still use the combinational fast path in V3Active.
+            // Keep the deferred timing diagnostic for lint.
+            if (!needsEvents || v3Global.opt.lintOnly()) m_starAlwaysps.push_back(nodep);
         }
         VL_RESTORER(m_underAlwaysEdged);
         m_underAlwaysEdged

@@ -79,6 +79,81 @@ public:
 
 private:
     // METHODS
+    // Whether the process itself has a timing control, not counting forked processes
+    static bool hasTimingControl(const AstNode* nodep, std::unordered_set<const AstNodeFTask*>& seen) {
+        for (; nodep; nodep = nodep->nextp()) {
+            if (nodep->isTimingControl()) return true;
+            if (VN_IS(nodep, Fork)) continue;
+            if (const AstNodeFTaskRef* const callp = VN_CAST(nodep, NodeFTaskRef)) {
+                const AstNodeFTask* const taskp = callp->taskp();
+                // An override may suspend even when the declared virtual task does not.
+                if (taskp && taskp->verilogTask() && seen.insert(taskp).second
+                    && (taskp->isVirtual() || hasTimingControl(taskp->stmtsp(), seen))) {
+                    return true;
+                }
+            }
+            if (hasTimingControl(nodep->op1p(), seen) || hasTimingControl(nodep->op2p(), seen)
+                || hasTimingControl(nodep->op3p(), seen) || hasTimingControl(nodep->op4p(), seen)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Sensitivity of 'always @*' (IEEE 1800-2023 9.4.2.2): ET_CHANGED items for the variables
+    // read in the statement, excluding variables declared in it and identifiers only in timing
+    // control expressions. Returns nullptr if there are none.
+    static AstSenItem* comboStarSenItems(AstAlways* nodep) {
+        std::unordered_set<const AstVar*> locals;
+        nodep->foreach([&](const AstVar* varp) { locals.insert(varp); });
+        std::unordered_set<const AstNodeExpr*> excluded;
+        const auto exclude = [&](const AstNode* exprp) {
+            if (exprp) exprp->foreach([&](const AstNodeExpr* nodep) { excluded.insert(nodep); });
+        };
+        nodep->foreach([&](const AstDelay* delayp) {
+            exclude(delayp->lhsp());
+            exclude(delayp->rhsp());
+        });
+        nodep->foreach([&](const AstEventControl* ctrlp) { exclude(ctrlp->sentreep()); });
+        nodep->foreach([&](const AstWait* waitp) { exclude(waitp->condp()); });
+
+        AstSenItem* itemsp = nullptr;
+        std::unordered_set<VNRef<AstNodeExpr>> seen;
+        nodep->stmtsp()->foreachAndNext([&](AstNodeExpr* exprp) {
+            if (excluded.count(exprp)) return;
+            if (AstMemberRef* const memberp = VN_CAST(exprp, MemberRef)) {
+                if (!memberp->access().isReadOrRW() || !memberp->fromp()->isPure()
+                    || memberp->fromp()->exists([&](const AstNodeVarRef* refp) {
+                           return locals.count(refp->varp());
+                       })) {
+                    return;
+                }
+                // Watch the selected property, including its receiver. A separate read
+                // of the handle elsewhere in the statement remains a separate event.
+                for (AstNodeExpr* fromp = memberp->fromp(); fromp;) {
+                    excluded.insert(fromp);
+                    AstMemberRef* const parentp = VN_CAST(fromp, MemberRef);
+                    fromp = parentp ? parentp->fromp() : nullptr;
+                }
+            } else if (AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef)) {
+                if (!refp->access().isReadOrRW() || locals.count(refp->varp())) return;
+            } else {
+                return;
+            }
+            AstNodeExpr* const newp = exprp->cloneTree(false);
+            newp->foreach([](AstNodeVarRef* refp) { refp->access(VAccess::READ); });
+            newp->foreach([](AstMemberRef* refp) { refp->access(VAccess::READ); });
+            if (seen.emplace(*newp).second) {
+                const VEdgeType edge
+                    = newp->isEvent() ? VEdgeType::ET_EVENT : VEdgeType::ET_CHANGED;
+                itemsp = AstNode::addNext(itemsp, new AstSenItem{exprp->fileline(), edge, newp});
+            } else {
+                newp->deleteTree();
+            }
+        });
+        return itemsp;
+    }
+
     void editDType(AstNode* nodep) {
         // Called by every visitor. Edit dtypes for this node, also check for some warnings
         nodep->dtypep(editOneDType(nodep->dtypep()));
@@ -406,8 +481,20 @@ private:
         // As have not optimized SenTrees yet, an 'always .*' will be on first and only SenItem
         if (nodep->sentreep() && nodep->sentreep()->sensesp()
             && nodep->sentreep()->sensesp()->isComboStar()) {
-            const bool noReads = nodep->forall(
-                [&](const AstNodeVarRef* refp) { return !refp->access().isReadOrRW(); });
+            // With timing controls it cannot be combinational logic, make the sensitivity
+            // explicit. Otherwise V3Active schedules it as combinational logic.
+            AstSenItem* itemsp = nullptr;
+            std::unordered_set<const AstNodeFTask*> seen;
+            const bool timing
+                = v3Global.opt.timing().isSetTrue() && hasTimingControl(nodep->stmtsp(), seen);
+            if (timing) itemsp = comboStarSenItems(nodep);
+            const bool noReads = timing ? !itemsp : nodep->forall([&](const AstNodeVarRef* refp) {
+                return !refp->access().isReadOrRW();
+            });
+            if (itemsp) {
+                pushDeletep(nodep->sentreep()->sensesp()->unlinkFrBack());
+                nodep->sentreep()->addSensesp(itemsp);
+            }
             if (noReads) {
                 nodep->v3warn(ALWNEVER, "'always @*' will never execute as expression list is "
                                         "empty (no variables read)\n"
@@ -416,8 +503,9 @@ private:
                 VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
                 return;
             }
-            // Defer the timing-control check until all task bodies have been visited
-            m_starAlwaysps.push_back(nodep);
+            // Blocks with an explicit sensitivity list are already scheduled on their inputs.
+            // Keep the deferred timing diagnostic for lint.
+            if (!itemsp || v3Global.opt.lintOnly()) m_starAlwaysps.push_back(nodep);
         }
         VL_RESTORER(m_underAlwaysEdged);
         m_underAlwaysEdged

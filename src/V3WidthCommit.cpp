@@ -30,8 +30,6 @@
 #include "V3Const.h"
 #include "V3MemberMap.h"
 
-#include <unordered_set>
-
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 //######################################################################
@@ -81,6 +79,29 @@ public:
 
 private:
     // METHODS
+    // Whether the process itself has a timing control, not counting forked processes
+    static bool hasTimingControl(const AstNode* nodep,
+                                 std::unordered_set<const AstNodeFTask*>& seen) {
+        for (; nodep; nodep = nodep->nextp()) {
+            if (nodep->isTimingControl()) return true;
+            if (VN_IS(nodep, Fork)) continue;
+            if (const AstNodeFTaskRef* const callp = VN_CAST(nodep, NodeFTaskRef)) {
+                const AstNodeFTask* const taskp = callp->taskp();
+                // An override may suspend even when the declared virtual task does not.
+                if (taskp && taskp->verilogTask() && seen.insert(taskp).second
+                    && (taskp->isVirtual() || hasTimingControl(taskp->stmtsp(), seen))) {
+                    return true;
+                }
+            }
+            if (hasTimingControl(nodep->op1p(), seen) || hasTimingControl(nodep->op2p(), seen)
+                || hasTimingControl(nodep->op3p(), seen)
+                || hasTimingControl(nodep->op4p(), seen)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // Sensitivity of 'always @*' (IEEE 1800-2023 9.4.2.2): ET_CHANGED items for the variables
     // read in the statement, excluding variables declared in it and identifiers only in timing
     // control expressions. Returns nullptr if there are none.
@@ -477,8 +498,20 @@ private:
         // As have not optimized SenTrees yet, an 'always .*' will be on first and only SenItem
         if (nodep->sentreep() && nodep->sentreep()->sensesp()
             && nodep->sentreep()->sensesp()->isComboStar()) {
-            const bool noReads = nodep->forall(
-                [&](const AstNodeVarRef* refp) { return !refp->access().isReadOrRW(); });
+            // With timing controls it cannot be combinational logic, make the sensitivity
+            // explicit. Otherwise V3Active schedules it as combinational logic.
+            AstSenItem* itemsp = nullptr;
+            std::unordered_set<const AstNodeFTask*> seen;
+            const bool timing
+                = v3Global.opt.timing().isSetTrue() && hasTimingControl(nodep->stmtsp(), seen);
+            if (timing || preserveStoredSensitivity(nodep)) itemsp = comboStarSenItems(nodep);
+            const bool noReads = timing ? !itemsp : nodep->forall([&](const AstNodeVarRef* refp) {
+                return !refp->access().isReadOrRW();
+            });
+            if (itemsp) {
+                pushDeletep(nodep->sentreep()->sensesp()->unlinkFrBack());
+                nodep->sentreep()->addSensesp(itemsp);
+            }
             if (noReads) {
                 nodep->v3warn(ALWNEVER, "'always @*' will never execute as expression list is "
                                         "empty (no variables read)\n"
@@ -487,14 +520,9 @@ private:
                 VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
                 return;
             }
-            if (preserveStoredSensitivity(nodep)) {
-                if (AstSenItem* const itemsp = comboStarSenItems(nodep)) {
-                    pushDeletep(nodep->sentreep()->sensesp()->unlinkFrBack());
-                    nodep->sentreep()->addSensesp(itemsp);
-                }
-            }
-            // Defer the timing-control check until all task bodies have been visited
-            m_starAlwaysps.push_back(nodep);
+            // Blocks with an explicit sensitivity list are already scheduled on their inputs.
+            // Keep the deferred timing diagnostic for lint.
+            if (!timing || !itemsp || v3Global.opt.lintOnly()) m_starAlwaysps.push_back(nodep);
         }
         VL_RESTORER(m_underAlwaysEdged);
         m_underAlwaysEdged

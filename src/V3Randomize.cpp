@@ -1947,6 +1947,7 @@ class RandomizeVisitor final : public VNVisitor {
     std::unordered_map<AstClass*, std::vector<AstClass*>>
         m_subclasses;  // Descendants in tree order
     VDouble0 m_statDescendants;  // Number of indexed ancestor/descendant pairs
+    ActiveSet m_nestedCallbackClasses;  // Handle types whose dynamic type can own random children
     AstCDType* m_arraySnapshotDTypep = nullptr;  // Shared runtime snapshot type
     ActiveSet
         m_snapshotGraphFamilies;  // Base-most classes whose snapshots traverse object handles
@@ -2143,13 +2144,7 @@ class RandomizeVisitor final : public VNVisitor {
         std::map<AstClass*, uint32_t> rootStaticRandModeCount;
         netlistp->foreach([this, &rootStaticRandModeCount,
                            &nestedFamilies](AstClass* const classp) {
-            // Classes are fixed during this pass. Index descendants once instead
-            // of scanning the full design for each generated class method.
-            for (const AstClassExtends* basep = classp->extendsp(); basep;
-                 basep = basep->classp()->extendsp()) {
-                m_subclasses[basep->classp()].push_back(classp);
-                ++m_statDescendants;
-            }
+            bool hasChildren = false;
             bool hasConstraints = false;
             uint32_t randModeCount = 0;
             uint32_t staticRandModeCount = 0;
@@ -2186,6 +2181,7 @@ class RandomizeVisitor final : public VNVisitor {
                 } else if (AstVar* const varp = VN_CAST(memberp, Var)) {
                     if (varp->rand().isRandomizable()) {
                         if (AstClass* const childp = handleClassp(varp)) {
+                            hasChildren = true;
                             nestedFamilies.insert(childp->baseMostClassp());
                             m_basicVisitFamilies.insert(childp->baseMostClassp());
                             m_basicVisitFamilies.insert(classp->baseMostClassp());
@@ -2210,6 +2206,15 @@ class RandomizeVisitor final : public VNVisitor {
                     }
                 }
             });
+            if (hasChildren) m_nestedCallbackClasses.insert(classp);
+            // Classes are fixed during this pass. Index descendants once instead
+            // of scanning the full design for each generated class method.
+            for (const AstClassExtends* basep = classp->extendsp(); basep;
+                 basep = basep->classp()->extendsp()) {
+                m_subclasses[basep->classp()].push_back(classp);
+                if (hasChildren) m_nestedCallbackClasses.insert(basep->classp());
+                ++m_statDescendants;
+            }
             // Also account for rand_mode indices from globalConstrained sub-objects.
             // When constraints from sub-objects are flattened into this class's constraint
             // setup functions, the generated code references this->__Vrandmode.at(index).
@@ -2830,12 +2835,6 @@ class RandomizeVisitor final : public VNVisitor {
                                const string& which) {
         randomizeFuncp->addStmtsp(newVirtualPrePostCall(classp, which));
     }
-    // Check if a class (including inherited members) has any rand class-type members
-    bool classHasRandClassMembers(AstClass* classp) {
-        return classp->existsMember([](const AstClass*, const AstVar* varp) {
-            return varp->rand().isRandomizable() && handleClassp(varp);
-        });
-    }
     // True if this class owns a global constraint: a member-select chain rooted
     // at a rand class-typed handle reaching into a sub-object, or a random static
     // member of another class (V3Width turns a member select of a static into a VarRef).
@@ -2891,6 +2890,7 @@ class RandomizeVisitor final : public VNVisitor {
         AstTask* const taskp = new AstTask{fl, name};
         taskp->classMethod(true);
         taskp->recursive(true);  // Rand handles can form cycles through a dynamic subtype.
+        taskp->isVirtual(classp->isExtended());
         newVisitedArg(taskp);
         classp->addMembersp(taskp);
         m_memberMap.insert(classp, taskp);
@@ -2898,7 +2898,7 @@ class RandomizeVisitor final : public VNVisitor {
     }
 
     AstNodeStmt* newNestedCallbackCall(AstFunc* funcp, AstTask* taskp) {
-        if (!taskp->stmtsp()) return nullptr;
+        if (!taskp->stmtsp() && !taskp->isVirtual()) return nullptr;
         FileLine* const fl = taskp->fileline();
         AstVar* const visitedp = new AstVar{fl, VVarType::BLOCKTEMP, taskp->name() + "_visited",
                                             VN_AS(taskp->declsp(), Var)->dtypep()};
@@ -2934,7 +2934,7 @@ class RandomizeVisitor final : public VNVisitor {
                 }
             }
             AstTask* const nestedp
-                = classHasRandClassMembers(memberClassp)
+                = m_nestedCallbackClasses.count(memberClassp)
                       ? getCreateNestedCallbackTask(memberClassp,
                                                     cbName == "pre_randomize" ? "pre" : "post")
                       : nullptr;
@@ -3646,7 +3646,7 @@ class RandomizeVisitor final : public VNVisitor {
         AstVar* const fvarp = randomizep->fvarp();
         AstVar* const randModeVarp = RandModeVars::randModeVarp(nodep);
         AstNodeStmt* prep = newPrePostCall(nodep, "pre_randomize");
-        if (classHasRandClassMembers(nodep)) {
+        if (m_nestedCallbackClasses.count(nodep)) {
             AstTask* const preTaskp = getCreateNestedCallbackTask(nodep, "pre");
             populateNestedCallbackTask(preTaskp, nodep, "pre_randomize");
             prep = AstNode::addNextNull(prep, newNestedCallbackCall(entryp, preTaskp));
@@ -3718,7 +3718,7 @@ class RandomizeVisitor final : public VNVisitor {
 
         // Call nested post_randomize on rand class-type members (IEEE 1800-2023 18.6.2)
         AstNodeStmt* postp = nullptr;
-        if (classHasRandClassMembers(nodep)) {
+        if (m_nestedCallbackClasses.count(nodep)) {
             AstTask* const postTaskp = getCreateNestedCallbackTask(nodep, "post");
             populateNestedCallbackTask(postTaskp, nodep, "post_randomize");
             postp = newNestedCallbackCall(entryp, postTaskp);
@@ -4073,7 +4073,7 @@ class RandomizeVisitor final : public VNVisitor {
         }
 
         // Call nested pre_randomize on rand class-type members (IEEE 1800-2023 18.6.2)
-        if (classHasRandClassMembers(receiverp)) {
+        if (m_nestedCallbackClasses.count(receiverp)) {
             AstTask* const preTaskp = getCreateNestedCallbackTask(receiverp, "pre");
             if (!preTaskp->stmtsp()) {
                 populateNestedCallbackTask(preTaskp, receiverp, "pre_randomize");
@@ -4106,7 +4106,7 @@ class RandomizeVisitor final : public VNVisitor {
 
         // Call nested post_randomize on rand class-type members (IEEE 1800-2023 18.6.2)
         AstNodeStmt* postp = nullptr;
-        if (classHasRandClassMembers(receiverp)) {
+        if (m_nestedCallbackClasses.count(receiverp)) {
             AstTask* const postTaskp = getCreateNestedCallbackTask(receiverp, "post");
             if (!postTaskp->stmtsp()) {
                 populateNestedCallbackTask(postTaskp, receiverp, "post_randomize");

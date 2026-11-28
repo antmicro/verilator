@@ -307,8 +307,20 @@ static void process() {
         // Propagate constants into expressions
         if (v3Global.opt.fConstBeforeDfg()) V3Const::constifyAllLint(v3Global.rootp());
 
+        // A module-only design ignores $exit. An explicit program exit requires the
+        // program scheduler even when the HDL contains no delay or event controls.
+        const bool programTiming = v3Global.hasProgramExit()
+                                   && v3Global.rootp()->exists([](const AstInitial* initialp) {
+                                          return initialp->programCountp() != nullptr;
+                                      });
+        if (v3Global.hasProgramExit() && !programTiming) {
+            v3Global.rootp()->foreach([](AstProgramExit* exitp) {
+                VL_DO_DANGLING(exitp->unlinkFrBack()->deleteTree(), exitp);
+            });
+        }
+        const bool runTiming = programTiming || v3Global.opt.timing().isSetTrue();
         if (!(v3Global.opt.serializeOnly() && !v3Global.opt.flatten())) {
-            if (v3Global.opt.timing().isSetTrue()) {
+            if (runTiming) {
                 // Generate classes and tasks required to maintain proper lifetimes for references
                 // in forks
                 V3Fork::makeDynamicScopes(v3Global.rootp());
@@ -482,7 +494,7 @@ static void process() {
             // Reorder assignments in pipelined blocks
             if (v3Global.opt.fReorder()) V3Reorder::reorderAll(v3Global.rootp());
 
-            if (v3Global.opt.timing().isSetTrue()) {
+            if (runTiming) {
                 // Convert AST for timing if requested
                 // Needs to be after V3Gate, as that step modifies sentrees
                 // Needs to be before V3Delayed, as delayed assignments are handled differently in

@@ -88,7 +88,7 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 
 // ######################################################################
 
-enum NodeFlag : uint8_t {
+enum NodeFlag : uint16_t {
     T_SUSPENDEE = 1 << 0,  // Suspendable (due to dependence on another suspendable)
     T_SUSPENDER = 1 << 1,  // Suspendable due to a timing control (own or in a callee)
     T_ALLOCS_PROC = 1 << 2,  // Can allocate VlProcess
@@ -97,6 +97,7 @@ enum NodeFlag : uint8_t {
     T_HAS_PROC = 1 << 5,  // Has VlProcess argument in the signature
     T_NBA_UPDATE = 1 << 6,  // Fork branch of a pending NBA update, which is not a subprocess
     T_DPI_CALL = 1 << 7,  // Calls a context DPI imported task, directly or indirectly
+    T_PROGRAM_EXIT = 1 << 8,  // $exit here or in a callee can suspend a program process
 };
 
 enum ForkType : uint8_t {
@@ -112,9 +113,14 @@ enum PropagationType : uint8_t {
 };
 
 // Add timing flag to a node
-static void addFlags(AstNode* const nodep, uint8_t flags) { nodep->user2Or(flags); }
+static void addFlags(AstNode* const nodep, uint16_t flags) { nodep->user2Or(flags); }
 // Check if a node has ALL of the expected flags set
-static bool hasFlags(AstNode* const nodep, uint8_t flags) { return !(~nodep->user2() & flags); }
+static bool hasFlags(AstNode* const nodep, uint16_t flags) { return !(~nodep->user2() & flags); }
+// A final block has no originating program. Only ordinary suspension can affect its calls.
+static bool canSuspend(AstNode* const nodep, bool programOriginPossible = true) {
+    return hasFlags(nodep, T_SUSPENDEE)
+           || (programOriginPossible && hasFlags(nodep, T_PROGRAM_EXIT));
+}
 
 static AstDeferredAssertFlush* takeDeferredAssertFlush(AstNode* nodep) {
     AstDeferredAssertFlush* const flushp = VN_CAST(nodep, DeferredAssertFlush);
@@ -161,7 +167,7 @@ class TimingSuspendableVisitor final : public VNVisitor {
         VL_RTTI_IMPL(SuspendDepVtx, DepVtx)
         string dotColor() const override {
             if (hasFlags(nodep(), T_SUSPENDER)) return "red";
-            if (hasFlags(nodep(), T_SUSPENDEE)) return "blue";
+            if (canSuspend(nodep())) return "blue";
             return "black";
         }
 
@@ -281,18 +287,32 @@ class TimingSuspendableVisitor final : public VNVisitor {
         m_procp = nodep;
         getNeedsProcDepVtx(nodep);
         addFlags(nodep, T_ALLOCS_PROC);
+        if (const AstInitial* const initialp = VN_CAST(nodep, Initial)) {
+            if (initialp->programCountp()) {
+                v3Global.setUsesTiming();
+                v3Global.setUsesReactiveTiming();
+                addFlags(nodep, T_SUSPENDEE | T_SUSPENDER | T_FORCES_PROC | T_NEEDS_PROC);
+            }
+        }
         if (VN_IS(nodep, Always)) {
             UINFO(9, "Always does " << (nodep->needsVlProcess() ? "" : "NOT ") << "need process");
         }
         iterateChildren(nodep);
     }
-    void visit(AstInitial* nodep) override {
-        visit(static_cast<AstNodeProcedure*>(nodep));
-        // Suspends to start in the Reactive region, see TimingControlVisitor
-        if (nodep->inReactive()) {
-            v3Global.setUsesTiming();
-            addFlags(nodep, T_SUSPENDEE | T_SUSPENDER);
+    void visit(AstProgramExit* nodep) override {
+        if (VN_IS(m_procp, NodeProcedure)) {
+            const AstInitial* const initialp = VN_CAST(m_procp, Initial);
+            if (!initialp || !initialp->programCountp()) {
+                // Inlined calls in module procedures and final blocks cannot originate in a
+                // program.
+                VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
+                return;
+            }
         }
+        // $exit consumes no simulation time and is legal in functions. Its dynamic
+        // program-origin path can nevertheless permanently suspend this caller.
+        v3Global.setUsesTiming();
+        if (m_procp) addFlags(m_procp, T_PROGRAM_EXIT | T_NEEDS_PROC);
     }
     void visit(AstDisableFork* nodep) override {
         visit(static_cast<AstNode*>(nodep));
@@ -477,12 +497,13 @@ public:
         for (V3GraphVertex& vtx : m_suspGraph.vertices()) {
             DepVtx& depVtx = static_cast<DepVtx&>(vtx);
             if (hasFlags(depVtx.nodep(), T_SUSPENDEE)) propagateFlags(&depVtx, T_SUSPENDEE);
+            if (hasFlags(depVtx.nodep(), T_PROGRAM_EXIT)) propagateFlags(&depVtx, T_PROGRAM_EXIT);
             if (hasFlags(depVtx.nodep(), T_DPI_CALL)) propagateFlags(&depVtx, T_DPI_CALL);
             if (hasFlags(depVtx.nodep(), T_SUSPENDER)) propagateFlags(&depVtx, T_SUSPENDER);
         }
 
         for (AstCFunc* const dpiExportp : m_dpiExports) {
-            if (hasFlags(dpiExportp, T_SUSPENDEE) || hasFlags(dpiExportp, T_SUSPENDER)) {
+            if (canSuspend(dpiExportp) || hasFlags(dpiExportp, T_SUSPENDER)) {
                 ++m_suspendableExports;
                 v3Global.setUsesSuspendableExports();
             }
@@ -984,21 +1005,7 @@ class TimingControlVisitor final : public VNVisitor {
         VL_RESTORER(m_underProcedure);
         m_underProcedure = true;
         iterateChildren(nodep);
-        const AstInitial* const initialp = VN_CAST(nodep, Initial);
-        if (initialp && initialp->inReactive()) {
-            // Start in the Reactive region, where the thread then keeps resuming
-            FileLine* const flp = nodep->fileline();
-            AstCMethodHard* const reactivep = new AstCMethodHard{
-                flp, new AstVarRef{flp, getCreateDelayScheduler(), VAccess::WRITE},
-                VCMethod::SCHED_REACTIVE};
-            reactivep->dtypeSetVoid();
-            addProcessInfo(reactivep);
-            addDebugInfo(reactivep);
-            // The delay trigger also resumes design processes deferred by program threads
-            nodep->prependStmtsp(new AstCAwait{flp, reactivep, getCreateDelaySenTree()});
-            v3Global.setUsesReactiveTiming();
-        }
-        if (hasFlags(nodep, T_SUSPENDEE)) {
+        if (canSuspend(nodep, !VN_IS(nodep, Final))) {
             nodep->setSuspendable();
             ++m_statSuspendableProcs;
         }
@@ -1007,6 +1014,23 @@ class TimingControlVisitor final : public VNVisitor {
     void visit(AstInitial* nodep) override {
         if (nodep->user1SetOnce()) return;
         visit(static_cast<AstNodeProcedure*>(nodep));
+        if (AstVarRef* const countp = nodep->programCountp()) {
+            FileLine* const fl = nodep->fileline();
+            const auto method = [&](VCMethod code, AstVarRef* argp) {
+                auto* const callp = new AstCMethodHard{
+                    fl, new AstVarRef{fl, getCreateDelayScheduler(), VAccess::READWRITE}, code,
+                    argp};
+                callp->dtypeSetVoid();
+                return callp;
+            };
+            auto* const startp = method(VCMethod::SCHED_PROGRAM_START, countp->cloneTree(false));
+            startp->addPinsp(new AstCExpr{fl, "vlProcess"});
+            addDebugInfo(startp);
+            nodep->prependStmtsp(new AstCAwait{fl, startp, getCreateDelaySenTree()});
+            auto* const endp = method(VCMethod::SCHED_PROGRAM_END, countp->unlinkFrBack());
+            addDebugInfo(endp);
+            nodep->addStmtsp(endp->makeStmt());
+        }
         if (nodep->needsVlProcess()) {
             nodep->addStmtsp(
                 new AstCStmt{nodep->fileline(), "vlProcess->state(VlProcess::FINISHED);"});
@@ -1033,7 +1057,7 @@ class TimingControlVisitor final : public VNVisitor {
 
         iterateChildren(nodep);
         if (hasFlags(nodep, T_HAS_PROC)) nodep->setNeedsVlProcess();
-        if (!hasFlags(nodep, T_SUSPENDEE)) return;
+        if (!canSuspend(nodep)) return;
         FileLine* const flp = nodep->fileline();
         AstSenTree* const sentreep = m_activep->sentreep();
         if (sentreep->hasCombo() && !hasFlags(nodep, T_SUSPENDER)) {
@@ -1085,7 +1109,7 @@ class TimingControlVisitor final : public VNVisitor {
         m_hasProcess = hasFlags(nodep, T_HAS_PROC);
         iterateChildren(nodep);
         if (hasFlags(nodep, T_HAS_PROC)) nodep->setNeedsVlProcess();
-        if (!hasFlags(nodep, T_SUSPENDEE)) return;
+        if (!canSuspend(nodep)) return;
 
         nodep->rtnType("VlCoroutine");
 
@@ -1129,7 +1153,7 @@ class TimingControlVisitor final : public VNVisitor {
             // Do not use awaitable DPI dispatcher, if there are no suspendable DPI exports
             if (!v3Global.usesSuspendableExports()) return;
             // Only emit awaitable dispatcher when the enclosing scope can suspend
-            if (!hasFlags(m_procp, T_SUSPENDEE)) return;
+            if (!canSuspend(m_procp, !VN_IS(m_procp, Final))) return;
             AstStmtExpr* const stmtExprp = VN_AS(nodep->backp(), StmtExpr);
             nodep->function(VCFunction::AWAIT_IMPORT_TASK);
             AstCFuncHard* const cFuncp = nodep->unlinkFrBack();
@@ -1147,7 +1171,7 @@ class TimingControlVisitor final : public VNVisitor {
         }
 
         if (funcp->needsVlProcess()) m_hasProcess = true;
-        if (hasFlags(funcp, T_SUSPENDEE) && !nodep->user1SetOnce()) {  // If suspendable
+        if (canSuspend(funcp, !VN_IS(m_procp, Final)) && !nodep->user1SetOnce()) {
             if (VN_IS(nodep, CNew)) {
                 if (VN_IS(nodep->dtypep(), VoidDType)) {
                     iterateChildren(nodep);
@@ -1530,6 +1554,23 @@ class TimingControlVisitor final : public VNVisitor {
         if (m_hasProcess) return;
         // never reached by any process; remove to avoid compilation error
         VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
+    }
+    void visit(AstProgramExit* nodep) override {
+        FileLine* const fl = nodep->fileline();
+        AstVarScope* const schedp = getCreateDelayScheduler();
+        AstCMethodHard* const exitp = new AstCMethodHard{
+            fl, new AstVarRef{fl, schedp, VAccess::WRITE}, VCMethod::SCHED_PROGRAM_EXIT};
+        exitp->dtypeSetBit();
+        addDebugInfo(exitp);
+        AstCMethodHard* const waitp = new AstCMethodHard{
+            fl, new AstVarRef{fl, schedp, VAccess::WRITE}, VCMethod::SCHED_WAIT_FOREVER};
+        waitp->dtypeSetVoid();
+        addProcessInfo(waitp);
+        addDebugInfo(waitp);
+        // An ordinary module thread continues immediately. The exiting program thread
+        // and any caller suspended on it are destroyed by the scheduler's normal cleanup.
+        nodep->replaceWith(new AstIf{fl, exitp, new AstCAwait{fl, waitp}});
+        VL_DO_DANGLING(nodep->deleteTree(), nodep);
     }
     void visit(AstWaitFork* nodep) override {
         if (m_hasProcess) {

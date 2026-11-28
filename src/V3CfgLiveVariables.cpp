@@ -185,6 +185,7 @@ class CfgLiveVariables final : VNVisitorConst {
     void visit(AstFClose* nodep) override { references(nodep); }
     void visit(AstFFlush* nodep) override { references(nodep); }
     void visit(AstFinish* nodep) override { references(nodep); }
+    void visit(AstProgramExit* nodep) override { references(nodep); }
     void visit(AstFireEvent* nodep) override { references(nodep); }
     void visit(AstNodeReadWriteMem* nodep) override { references(nodep); }
     void visit(AstPrintTimeScale* nodep) override { references(nodep); }

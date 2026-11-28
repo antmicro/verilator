@@ -754,6 +754,8 @@ void createEval(AstNetlist* netlistp,  //
                 AstCMethodHard* const callp = new AstCMethodHard{
                     flp, new AstVarRef{flp, delaySchedVscp, VAccess::READWRITE},
                     VCMethod::SCHED_RESUME_REACTIVE};
+                callp->addPinsp(
+                    new AstConst{flp, static_cast<uint32_t>(v3Global.opt.convergeLimit())});
                 callp->dtypeSetBit();
                 workp = AstNode::addNext(
                     workp, new AstAssign{flp, new AstVarRef{flp, reactResumedVscp, VAccess::WRITE},

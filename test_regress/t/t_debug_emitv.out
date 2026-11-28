@@ -1901,6 +1901,7 @@ program pgm_reactive;
 initial begin
     #1;
 end
+IData __VprogramInitials;
 endprogram
 package escapes;
     typedef enum int{

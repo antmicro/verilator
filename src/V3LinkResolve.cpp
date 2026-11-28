@@ -47,6 +47,7 @@ class LinkResolveVisitor final : public VNVisitor {
     // STATE
     // Below state needs to be preserved between each module call.
     AstNodeModule* m_modp = nullptr;  // Current module
+    AstVar* m_programCountp = nullptr;  // Active initial procedures of the current program
     AstClass* m_classp = nullptr;  // Class we're inside
     AstNodeFTask* m_ftaskp = nullptr;  // Function or task we're inside
     int m_senitemCvtNum = 0;  // Temporary signal counter
@@ -71,6 +72,8 @@ class LinkResolveVisitor final : public VNVisitor {
         if (nodep->dead()) return;
         VL_RESTORER(m_modp);
         VL_RESTORER(m_senitemCvtNum);
+        VL_RESTORER(m_programCountp);
+        m_programCountp = nullptr;
         m_modp = nodep;
         m_senitemCvtNum = 0;
         iterateChildren(nodep);
@@ -86,6 +89,21 @@ class LinkResolveVisitor final : public VNVisitor {
         iterateChildren(nodep);
     }
 
+    void visit(AstInitial* nodep) override {
+        const AstModule* const modp = VN_CAST(m_modp, Module);
+        if (modp && modp->isProgram() && !m_classp
+            && (v3Global.opt.timing().isSetTrue() || v3Global.hasProgramExit())) {
+            FileLine* const fl = nodep->fileline();
+            if (!m_programCountp) {
+                m_programCountp = new AstVar{fl, VVarType::MODULETEMP, "__VprogramInitials",
+                                             nodep->findUInt32DType()};
+                m_programCountp->lifetime(VLifetime::STATIC_EXPLICIT);
+                m_modp->addStmtsp(m_programCountp);
+            }
+            nodep->programCountp(new AstVarRef{fl, m_programCountp, VAccess::READWRITE});
+        }
+        iterateChildren(nodep);
+    }
     void visit(AstInitialAutomatic* nodep) override {
         iterateChildren(nodep);
         // Initial assignments under function/tasks can just be simple

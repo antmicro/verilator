@@ -57,6 +57,7 @@ class VlDpiCall final {
     Verilated::ThreadLocal m_verilatedTls;  // State passed to the side that runs
     VlProcess* m_currentProcessp = nullptr;  // Current process passed at handoff
     VlDelayScheduler* m_reactivep = nullptr;  // Current program thread's scheduler at handoff
+    IData* m_programCountp = nullptr;  // Initial-count variable of the current program instance
     VlRNG m_rng{0};  // Explicit seed: the default constructor draws from the current RNG
 
     bool m_done = false;  // Set once m_fn returns

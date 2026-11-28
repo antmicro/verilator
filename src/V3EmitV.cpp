@@ -335,7 +335,7 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
     }
     void visit(AstInitial* nodep) override {
         putfs(nodep, "initial begin\n");
-        iterateChildrenConst(nodep);
+        iterateAndNextConstNull(nodep->stmtsp());
         putqs(nodep, "end\n");
     }
     void visit(AstInitialAutomatic* nodep) override { iterateChildrenConst(nodep); }
@@ -905,6 +905,7 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         emitVerilogFormat(nodep, nodep->emitVerilog());
         puts(";\n");
     }
+    void visit(AstProgramExit* nodep) override { putfs(nodep, "$exit;\n"); }
     void visit(AstFinish* nodep) override { putfs(nodep, "$finish;\n"); }
     void visit(AstFinishFork* nodep) override { putfs(nodep, "$finish;\n"); }
     void visit(AstStmtExpr* nodep) override {

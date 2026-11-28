@@ -1,7 +1,7 @@
-%Error-UNSUPPORTED: t/t_covergroup_coverpoint_method_unsup.v:26:14: Unsupported: 'get_coverage' of coverpoint or cross 'cp_a'
+%Error-UNSUPPORTED: t/t_covergroup_coverpoint_method_unsup.v:26:32: Unsupported: arguments of 'get_coverage' of coverpoint or cross 'cp_a'
                                                                   : ... note: In instance 't'
-   26 |     r = cg_i.cp_a.get_coverage();
-      |              ^~~~
+   26 |     r = cg_i.cp_a.get_coverage(covered, total);
+      |                                ^~~~~~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error-UNSUPPORTED: t/t_covergroup_coverpoint_method_unsup.v:27:10: Unsupported: 'start' of coverpoint or cross 'cp_a'
                                                                   : ... note: In instance 't'

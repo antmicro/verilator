@@ -5330,8 +5330,8 @@ class WidthVisitor final : public VNVisitor {
     // only use is as the prefix of a hierarchical name (IEEE 1800-2023 19.5, 19.6), which a
     // formal argument of the same name does not hide, as formals are not visible there (19.3).
     // 'cg.item.method' calls the covergroup's method 'item.method'.  Of the item's methods and
-    // options (19.8, 19.10), only get_inst_coverage() is such a method, made when first called
-    // as a copy of the covergroup's, and implemented by V3Covergroup.
+    // options (19.8, 19.10), the coverage queries are copied from the covergroup when first
+    // called, and implemented by V3Covergroup.
     bool memberRefCoverItem(AstMemberRef* nodep, AstClass* classp) {
         AstNodeExpr* const parentp = m_fromParentp;
         const AstMethodCall* const callp = VN_CAST(parentp, MethodCall);
@@ -5369,7 +5369,7 @@ class WidthVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return true;
         }
-        if (member == "get_coverage" || member == "start" || member == "stop" || member == "option"
+        if (member == "start" || member == "stop" || member == "option"
             || member == "type_option") {
             // Continuing as the covergroup's member of the same name avoids another error
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: " << AstNode::prettyNameQ(member)
@@ -5378,20 +5378,21 @@ class WidthVisitor final : public VNVisitor {
         } else {
             // Pretty 'item.member', which is no SystemVerilog identifier
             const string methodName = nodep->name() + "__DOT__" + member;
-            if (member == "get_inst_coverage" && callp && callp->argsp()) {
+            const bool coverageQuery = member == "get_inst_coverage" || member == "get_coverage";
+            if (coverageQuery && callp && callp->argsp()) {
                 // The covered and total bins (19.8), which the copy would never assign
-                callp->argsp()->v3warn(E_UNSUPPORTED,
-                                       "Unsupported: arguments of 'get_inst_coverage' of "
-                                       "coverpoint or cross "
-                                           << nodep->prettyNameQ());
+                callp->argsp()->v3warn(E_UNSUPPORTED, "Unsupported: arguments of "
+                                                          << AstNode::prettyNameQ(member)
+                                                          << " of coverpoint or cross "
+                                                          << nodep->prettyNameQ());
             }
-            if (member == "get_inst_coverage" && !itemp->instCoveragep()) {
+            if (coverageQuery && !m_memberMap.findMember(classp, methodName)) {
                 AstFunc* const funcp
                     = VN_AS(m_memberMap.findMember(classp, member), Func)->cloneTree(false);
                 funcp->name(methodName);
                 classp->addMembersp(funcp);
                 m_memberMap.insert(classp, funcp);
-                itemp->instCoveragep(funcp);
+                if (member == "get_inst_coverage") itemp->instCoveragep(funcp);
             }
             parentp->name(methodName);
         }

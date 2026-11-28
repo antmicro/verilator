@@ -3508,7 +3508,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             targetp = new AstVar{varp->fileline(), VVarType::MODULETEMP,
                                  varp->name() + "__VforceTarget", varp->dtypep()};
             ownerp->addStmtsp(targetp);
-            if (publicVpi) varp->forceTargetp(targetp);
+            if (publicVpi || varp->isSigUserRWPublic()) varp->forceTargetp(targetp);
         }
         targetp->isContinuously(true);
         targetp->setForcedByCode();

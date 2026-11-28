@@ -2049,6 +2049,9 @@ class SvaNfaLowering final {
                           newTypedConstp(flp, liveCountVarp->dtypep(), 0)};
     }
 
+    std::unordered_map<VNRef<AstSenTree>, AstVar*> m_observedClocks;
+    V3UniqueNames m_obsClockNames{"__VnfaObservedClock"};
+
     // Phase 3 output signals
     struct SignalSet final {
         AstNodeExpr* terminalActivep = nullptr;  // OR of all successful terminal matches
@@ -2616,29 +2619,36 @@ class SvaNfaLowering final {
         }
         // Disable iff gating (IEEE 1800-2023 16.12) on the current level value.
         if (c.disableExprp) {
+            // AssertPre samples the property predicate, while disable iff uses its
+            // current value in Observed (IEEE 1800-2023 16.12). A compiler temporary
+            // keeps that value outside the sampling of the original property operands.
+            AstVar* const disabledp
+                = new AstVar{c.flp, VVarType::MODULETEMP, m_obsClockNames.get("Disabled"),
+                             m_modp->findBitDType()};
+            disabledp->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_modp->addStmtsp(disabledp);
+            m_modp->addStmtsp(newAssertAlways(
+                c.flp, VAlwaysKwd::ALWAYS_COMB, nullptr,
+                new AstAssign{c.flp, new AstVarRef{c.flp, disabledp, VAccess::WRITE},
+                              c.disableExprp->cloneTreePure(false)}));
+            const auto enabledp = [&]() {
+                return new AstLogNot{c.flp, new AstVarRef{c.flp, disabledp, VAccess::READ}};
+            };
             // terminalActivep is always set, so gate it unconditionally.
-            AstNodeExpr* const notTermp
-                = new AstLogNot{c.flp, c.disableExprp->cloneTreePure(false)};
-            sigs.terminalActivep = new AstLogAnd{c.flp, sigs.terminalActivep, notTermp};
+            sigs.terminalActivep = new AstLogAnd{c.flp, sigs.terminalActivep, enabledp()};
             if (sigs.rejectBasep) {
-                AstNodeExpr* const notDisp
-                    = new AstLogNot{c.flp, c.disableExprp->cloneTreePure(false)};
-                sigs.rejectBasep = new AstLogAnd{c.flp, sigs.rejectBasep, notDisp};
+                sigs.rejectBasep = new AstLogAnd{c.flp, sigs.rejectBasep, enabledp()};
             }
             if (sigs.throughoutRejectp) {
-                AstNodeExpr* const notDisp
-                    = new AstLogNot{c.flp, c.disableExprp->cloneTreePure(false)};
-                sigs.throughoutRejectp = new AstLogAnd{c.flp, sigs.throughoutRejectp, notDisp};
+                sigs.throughoutRejectp = new AstLogAnd{c.flp, sigs.throughoutRejectp, enabledp()};
             }
             if (sigs.requiredStepRejectp) {
-                AstNodeExpr* const notDisp
-                    = new AstLogNot{c.flp, c.disableExprp->cloneTreePure(false)};
-                sigs.requiredStepRejectp = new AstLogAnd{c.flp, sigs.requiredStepRejectp, notDisp};
+                sigs.requiredStepRejectp
+                    = new AstLogAnd{c.flp, sigs.requiredStepRejectp, enabledp()};
             }
             if (sigs.matchCountp) {
-                sigs.matchCountp = gateCheckedCountp(
-                    c.flp, sigs.matchCountp, sigs.matchCountOverflowp,
-                    new AstLogNot{c.flp, c.disableExprp->cloneTreePure(false)});
+                sigs.matchCountp = gateCheckedCountp(c.flp, sigs.matchCountp,
+                                                     sigs.matchCountOverflowp, enabledp());
             }
         }
 
@@ -2765,6 +2775,31 @@ class SvaNfaLowering final {
     }
 
 public:
+    // A disable iff uses the current value after clock-edge NBA updates (IEEE 1800-2023
+    // 16.12). Advance the NFA and evaluate its directive together, retaining the existing
+    // sampled operands, old-state reads and asynchronous cancellation between clock events.
+    // Consume the original sensitivity and return an owned sensitivity on the observed tick.
+    AstSenTree* observedClockp(AstSenTree* senTreep) {
+        FileLine* const flp = senTreep->fileline();
+        const auto it = m_observedClocks.find(*senTreep);
+        AstVar* tickp;
+        if (it == m_observedClocks.end()) {
+            tickp = new AstVar{flp, VVarType::MODULETEMP, m_obsClockNames.get(""),
+                               m_modp->findBitDType()};
+            tickp->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_modp->addStmtsp(tickp);
+            m_observedClocks.emplace(*senTreep, tickp);
+            AstAssign* const togglep
+                = new AstAssign{flp, new AstVarRef{flp, tickp, VAccess::WRITE},
+                                new AstNot{flp, new AstVarRef{flp, tickp, VAccess::READ}}};
+            m_modp->addStmtsp(new AstAlwaysObserved{flp, senTreep, togglep});
+        } else {
+            tickp = it->second;
+            VL_DO_DANGLING(senTreep->deleteTree(), senTreep);
+        }
+        return new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_BOTHEDGE,
+                                                  new AstVarRef{flp, tickp, VAccess::READ}}};
+    }
     // Combine terminal/reject signals into final output expression.
     static AstNodeExpr* assembleResult(AstNodeCoverOrAssert* const assertp, const bool negated,
                                        AstNodeExpr* const matchCondp, const SignalSet& sigs,
@@ -3584,6 +3619,8 @@ class AssertNfaVisitor final : public VNVisitor {
             = new AstSenTree{propp->fileline(), propp->sensesp()->cloneTree(true)};
         AstNodeExpr* const disableExprp = propp->disablep();
 
+        const bool deferClock = disableExprp && !VN_IS(disableExprp, Const);
+
         // NFA lowering clones repeated operands and may hoist them into an
         // always_comb block. Resolve implicit sampled-value clocks first, while
         // the enclosing assertion clock is still available.
@@ -3599,6 +3636,9 @@ class AssertNfaVisitor final : public VNVisitor {
 
         FileLine* const flp = assertp->fileline();
 
+        // Synthetic suffix history must advance with the NFA so it still holds the
+        // previous sample when the remaining suffix operands are evaluated.
+        if (deferClock) senTreep = m_loweringp->observedClockp(senTreep);
         SvaGraph graph;
         SvaNfaBuilder builder{graph,      m_modp,     m_propTempNames,
                               isCoverSeq, isSeqEvent, coverp != nullptr};
@@ -3647,6 +3687,10 @@ class AssertNfaVisitor final : public VNVisitor {
 
         const bool needsThreadFailReplay
             = assertAssertp && assertAssertp->failsp() && !parts.hasImplication;
+        if (deferClock) {
+            propp->sensesp()->unlinkFrBackWithNext()->deleteTree();
+            propp->addSensesp(senTreep->sensesp()->cloneTree(true));
+        }
         const auto signals
             = m_loweringp->lower(assertp, graph, senTreep, result.finalCondp, disableExprp,
                                  needsThreadFailReplay, needsThreadFailReplay && !negated);

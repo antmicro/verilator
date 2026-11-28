@@ -37,6 +37,7 @@
 //  AstConstraint::user2p() -> AstTask*. Pointer to constraint setup procedure
 //  AstConstraint::user3p() -> AstTask*. Pointer to resize procedure
 //  AstConstraintIf::user4() -> bool. Guard of a globally solved array element
+//  AstCMethodHard::user4() -> bool. Row size treated as state under an optional constraint
 //  AstVar::user4p()        -> AstVar*.  Size variable for constrained queues
 //
 //*************************************************************************
@@ -129,9 +130,26 @@ public:
         return VN_IS(nodep, DynArraySel);
     }
 
+    // A state-indexed row of a random fixed or dynamic array.
+    static AstNodeExpr* rowBasep(AstCMethodHard* sizep, AstNodeExpr*& indexp) {
+        if (sizep->method() != VCMethod::DYN_SIZE || sizep->user4()) return nullptr;
+        if (!VN_IS(sizep->fromp(), ArraySel) && !SmtUtil::isFrontElementSel(sizep->fromp())) {
+            return nullptr;
+        }
+        AstNodeSel* const selp = VN_AS(sizep->fromp(), NodeSel);
+        AstNodeExpr* const basep = selp->fromp();
+        indexp = selp->bitp();
+        if (indexp->user1()) return nullptr;
+        if (const AstVarRef* const refp = VN_CAST(basep, VarRef)) {
+            return refp->varp()->rand().isRandomizable() ? basep : nullptr;
+        }
+        const AstMemberRef* const memberp = VN_CAST(basep, MemberRef);
+        return memberp && !sizeVarName(memberp).empty() ? basep : nullptr;
+    }
+
     // A queue field selected through a known index of an array of random class handles.
     static AstNodeExpr* objectFieldArrayp(AstCMethodHard* sizep) {
-        if (sizep->method() != VCMethod::DYN_SIZE) return nullptr;
+        if (sizep->method() != VCMethod::DYN_SIZE || sizep->user4()) return nullptr;
         const AstMemberRef* const memberp = VN_CAST(sizep->fromp(), MemberRef);
         if (!memberp || !memberp->varp()->rand().isRandomizable()) return nullptr;
         AstNodeExpr* arrayp = memberp->fromp();
@@ -147,6 +165,22 @@ public:
         }
         const AstVarRef* const refp = VN_CAST(arrayp, VarRef);
         return refp && refp->varp()->rand().isRandomizable() ? arrayp : nullptr;
+    }
+
+    // A discarded soft constraint or an inactive random guard must leave a row at
+    // its original size. The row-size pass currently registers only hard, active rows.
+    static bool optionalRowSize(AstCMethodHard* sizep) {
+        for (const AstNode* p = sizep->aboveLoopp(); p; p = p->aboveLoopp()) {
+            if (VN_IS(p, Constraint)) break;
+            if (const AstConstraintExpr* const exprp = VN_CAST(p, ConstraintExpr)) {
+                if (exprp->isSoft()) return true;
+            } else if (const AstConstraintIf* const ifp = VN_CAST(p, ConstraintIf)) {
+                if (ifp->condp()->user1()) return true;
+            } else if (const AstLogIf* const ifp = VN_CAST(p, LogIf)) {
+                if (ifp->lhsp()->user1()) return true;
+            }
+        }
+        return false;
     }
 
     // A solve-before item orders variables; it does not constrain container size.
@@ -2809,7 +2843,9 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (foldOwner
             && (handleGuard || nodep->user4()
                 || (!nodep->condp()->user1() && nodep->exists([](AstCMethodHard* methodp) {
-                       return SmtUtil::objectFieldArrayp(methodp) != nullptr;
+                       AstNodeExpr* indexp = nullptr;
+                       return SmtUtil::rowBasep(methodp, indexp)
+                              || SmtUtil::objectFieldArrayp(methodp);
                    })))) {
             FileLine* const fl = nodep->fileline();
             const auto takeBranch = [fl](AstNode* itemsp) {
@@ -3311,6 +3347,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (editFormat(nodep)) return;
         FileLine* const fl = nodep->fileline();
 
+        AstNodeExpr* rowIndexp = nullptr;
         if (AstNodeExpr* const arrayp = SmtUtil::objectFieldArrayp(nodep)) {
             AstMemberRef* const fieldp = VN_AS(nodep->fromp(), MemberRef)->cloneTree(false);
             castDerivedReceiver(fieldp);
@@ -3332,6 +3369,43 @@ class ConstraintExprVisitor final : public VNVisitor {
                                      VAccess::READWRITE});
             callp->add(".objectFieldSize(");
             callp->add(fieldp);
+            if (gatep) {
+                callp->add(", ");
+                callp->add(gatep);
+            }
+            callp->add(")");
+            m_rowSizeText = true;
+            nodep->replaceWith(callp);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
+        }
+        if (AstNodeExpr* const basep = SmtUtil::rowBasep(nodep, rowIndexp)) {
+            AstCExpr* const callp = new AstCExpr{fl};
+            callp->dtypep(nodep->findStringDType());
+            callp->add(new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp,
+                                     VAccess::READWRITE});
+            AstMemberRef* const memberp = VN_CAST(basep, MemberRef);
+            const std::string rowName = memberp ? SmtUtil::sizeVarName(memberp)
+                                                : SmtUtil::sizeVarName(VN_AS(basep, VarRef)->varp());
+            callp->add(".rowSize(\"" + rowName + "_row_\", ");
+            AstNodeExpr* const parentp = basep->cloneTree(false);
+            if (AstVarRef* const refp = VN_CAST(parentp, VarRef)) refp->access(VAccess::READWRITE);
+            callp->add(parentp);
+            callp->add(", ");
+            callp->add(rowIndexp->cloneTreePure(false));
+            // Every handle on the path, and the array itself, must allow the resize.
+            AstNodeExpr* pathp = basep;
+            AstNodeExpr* gatep = nullptr;
+            do {
+                AstMemberRef* const partp = VN_CAST(pathp, MemberRef);
+                AstVar* const varp = partp ? partp->varp() : VN_AS(pathp, VarRef)->varp();
+                const RandomizeMode mode = {.asUQuad = varp->user1()};
+                if (mode.usesMode) {
+                    AstNodeExpr* const bitp = newMemberModeRead(varp, partp, mode, true);
+                    gatep = gatep ? new AstLogAnd{fl, gatep, bitp} : bitp;
+                }
+                pathp = partp ? partp->fromp() : nullptr;
+            } while (pathp);
             if (gatep) {
                 callp->add(", ");
                 callp->add(gatep);
@@ -4842,8 +4916,17 @@ public:
             && (nodep->method() == VCMethod::ASSOC_SIZE
                 || nodep->method() == VCMethod::DYN_SIZE)) {
             AstClass* const classp = VN_AS(modp, Class);
+            AstNodeExpr* indexp = nullptr;
             if (AstNodeExpr* const arrayp = SmtUtil::objectFieldArrayp(nodep)) {
                 recordRowArray(m_rowArrays[classp], arrayp);
+                return;
+            }
+            if (AstNodeExpr* const basep = SmtUtil::rowBasep(nodep, indexp)) {
+                if (SmtUtil::optionalRowSize(nodep)) {
+                    nodep->user4(true);
+                    return;
+                }
+                recordRowArray(m_rowArrays[classp], basep);
                 return;
             }
             AstVarRef* const queueVarRefp = VN_CAST(nodep->fromp(), VarRef);
@@ -5165,8 +5248,17 @@ public:
                 }
             });
             for (AstCMethodHard* const methodp : sizeMethodps) {
+                AstNodeExpr* indexp = nullptr;
                 if (AstNodeExpr* const arrayp = SmtUtil::objectFieldArrayp(methodp)) {
                     recordRowArray(rowArrays, arrayp);
+                    continue;
+                }
+                if (AstNodeExpr* const basep = SmtUtil::rowBasep(methodp, indexp)) {
+                    if (SmtUtil::optionalRowSize(methodp)) {
+                        methodp->user4(true);
+                    } else {
+                        recordRowArray(rowArrays, basep);
+                    }
                     continue;
                 }
                 // Extract array variable from fromp (VarRef or MemberRef after capture)

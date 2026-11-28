@@ -1012,11 +1012,9 @@ public:
         return true;
     }
     template <typename T, size_t N>
-    std::string objectFieldSize(VlQueue<T, N>& row, bool enabled = true) {
+    std::string rowSizeTerm(const char* name, int32_t index, VlQueue<T, N>& row, bool enabled) {
         if (!m_rowPhase || !enabled) return "(_ bv" + std::to_string(row.size()) + " 32)";
-        // The first visit names the physical field, so aliased handles share its size.
-        const std::string& key
-            = m_rowNames.emplace(&row, "__Vobject_size_" + std::to_string(m_rowNames.size())).first->second;
+        const std::string& key = m_rowNames.emplace(&row, name + std::to_string(index)).first->second;
         auto& state = m_rowSizes[key];
         if (!state) {
             state = std::make_shared<RowSize>(
@@ -1026,6 +1024,23 @@ public:
             if (N) hard("(__Vbv (bvule " + key + " (_ bv" + std::to_string(N) + " 32)))");
         }
         return key;
+    }
+    template <typename T, size_t N>
+    std::string objectFieldSize(VlQueue<T, N>& field, bool enabled = true) {
+        // The first visit names the physical field, so aliases agree even for empty queues.
+        return rowSizeTerm("__Vobject_size_", m_rowNames.size(), field, enabled);
+    }
+    template <typename T, size_t N>
+    std::string rowSize(const char* name, VlQueue<T, N>& rows, int32_t index,
+                        bool enabled = true) {
+        if (index < 0 || index >= rows.size()) return "#x00000000";
+        return rowSizeTerm(name, index, rows.atWrite(index), enabled);
+    }
+    template <typename T, size_t N>
+    std::string rowSize(const char* name, VlUnpacked<T, N>& rows, int32_t index,
+                        bool enabled = true) {
+        if (static_cast<size_t>(index) >= N) return "#x00000000";
+        return rowSizeTerm(name, index, rows[index], enabled);
     }
     bool sizingAny(std::initializer_list<const char*> sizes) const {
         return m_sizePhase && std::any_of(sizes.begin(), sizes.end(), [this](const char* sizep) {

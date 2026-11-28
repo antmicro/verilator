@@ -1,0 +1,11 @@
+%Error-UNSUPPORTED: t/t_constraint_object_size_index_unsup.v:28:35: Unsupported: Unsupported size constraint inside 'with' statement of type CLASSREFDTYPE 'Item'
+                                                                  : ... note: In instance 't'
+   28 |     ok = g.randomize() with {items[pick].values.size() == 3;};
+      |                                   ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Warning-CONSTRAINTIGN: t/t_constraint_object_size_index_unsup.v:28:49: Unsupported: randomizing this expression, treating as state
+   28 |     ok = g.randomize() with {items[pick].values.size() == 3;};
+      |                                                 ^~~~
+                        ... For warning description see https://verilator.org/warn/CONSTRAINTIGN?v=latest
+                        ... Use "/* verilator lint_off CONSTRAINTIGN */" and lint_on around source to disable this message.
+%Error: Exiting due to

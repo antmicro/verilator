@@ -21,6 +21,7 @@
 #include "V3Const.h"
 #include "V3Stats.h"
 #include "V3Task.h"
+#include "V3Timing.h"
 #include "V3UniqueNames.h"
 #include "V3VNUserAllocator.h"
 
@@ -627,6 +628,7 @@ class AssertVisitor final : public VNVisitor {
     AstFinal* m_finalp = nullptr;  // Current final block
     VDouble0 m_statLiftedCaseExprs;  // Count of purified case expressions
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
+    V3UniqueNames m_timingCheckNames{"__VtimingCheck"};  // Timing check state
     V3UniqueNames m_caseTempNames{"__VCase"};  // Unique names for case temporaries
     V3UniqueNames m_matchCountNames{"__VnfaRemainingMatchCount"};  // Match replay counter names
     V3UniqueNames m_obsNames{"__VassertObs"};  // Observed deferred assertion temp names
@@ -2109,6 +2111,73 @@ class AssertVisitor final : public VNVisitor {
                                           new AstConst{fl, AstConst::BitFalse{}}});
             m_modp->addStmtsp(newp);
         }
+    }
+    void visit(AstPulseTimingCheck* nodep) override {
+        FileLine* const fl = nodep->fileline();
+        // Disabled checks and zero limits need neither event tracking nor notifier updates.
+        if (!v3Global.opt.timingChecks()
+            || (VN_IS(nodep->limitp(), Const) && VN_AS(nodep->limitp(), Const)->isZero())) {
+            VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+            return;
+        }
+        AstSenItem* const edgep = nodep->eventp()->unlinkFrBack();
+        const bool width = nodep->isWidth();
+        AstVar* const stampp
+            = newModuleTemp(fl, m_timingCheckNames.get("Stamp"), nodep->findUInt64DType(), m_modp);
+        AstVar* const validp
+            = newModuleTemp(fl, m_timingCheckNames.get("Valid"), nodep->findBitDType(), m_modp);
+        const auto now = [&]() { return new AstTime{fl, v3Global.rootp()->timeprecision()}; };
+        const auto elapsed
+            = [&]() { return new AstSub{fl, now(), new AstVarRef{fl, stampp, VAccess::READ}}; };
+        AstNodeExpr* const limitp
+            = V3Timing::delayToTicks(nodep->limitp()->unlinkFrBack(), m_modp->timeunit());
+        AstNodeExpr* condp = new AstLt{fl, elapsed(), limitp};
+        if (width) {
+            AstNodeExpr* const thresholdp
+                = nodep->thresholdp() ? V3Timing::delayToTicks(nodep->thresholdp()->unlinkFrBack(),
+                                                               m_modp->timeunit())
+                                      : new AstConst{fl, AstConst::Unsized64{}, 0};
+            condp = new AstLogAnd{fl, new AstLt{fl, thresholdp, elapsed()}, condp};
+        }
+        AstDisplay* const reportp = new AstDisplay{fl, VDisplayType::DT_DISPLAY,
+                                                   width ? "%m: $width timing violation"
+                                                         : "%m: $period timing violation",
+                                                   nullptr, nullptr};
+        reportp->fmtp()->scopeNamep(new AstScopeName{fl, true});
+        reportp->fmtp()->timeunit(m_modp->timeunit());
+        if (nodep->notifierp()) {
+            AstVarRef* const notifierp = VN_AS(nodep->notifierp(), VarRef);
+            AstVarRef* const readp = notifierp->cloneTree(false);
+            readp->access(VAccess::READ);
+            notifierp->access(VAccess::WRITE);
+            AstNode::addNext<AstNodeStmt>(
+                reportp, new AstAssign{fl, notifierp->unlinkFrBack(), new AstNot{fl, readp}});
+        }
+        AstIf* const checkp = new AstIf{
+            fl, new AstLogAnd{fl, new AstVarRef{fl, validp, VAccess::READ}, condp}, reportp};
+        AstNodeStmt* const recordp
+            = new AstAssign{fl, new AstVarRef{fl, stampp, VAccess::WRITE}, now()};
+        recordp->addNext(new AstAssign{fl, new AstVarRef{fl, validp, VAccess::WRITE},
+                                       new AstConst{fl, AstConst::BitTrue{}}});
+        AstNodeStmt* firstp = checkp;
+        if (width && edgep->edgeType() != VEdgeType::ET_BOTHEDGE) {
+            // A width check ends on the edge opposite its timestamp.
+            AstSenItem* const oppositep
+                = new AstSenItem{fl, edgep->edgeType().invert(), edgep->sensp()->cloneTree(false)};
+            // Only the reference edge starts a pulse. Consume its timestamp at the next
+            // opposite edge, including when the reference condition has since changed.
+            AstNode::addNext<AstNodeStmt>(
+                checkp, new AstAssign{fl, new AstVarRef{fl, validp, VAccess::WRITE},
+                                      new AstConst{fl, AstConst::BitFalse{}}});
+            nodep->addNextHere(
+                new AstAlways{fl, VAlwaysKwd::ALWAYS, new AstSenTree{fl, oppositep}, checkp});
+            firstp = recordp;
+        } else {
+            AstNode::addNext<AstNodeStmt>(checkp, recordp);
+        }
+        nodep->replaceWith(
+            new AstAlways{fl, VAlwaysKwd::ALWAYS, new AstSenTree{fl, edgep}, firstp});
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
     void visit(AstMonitorOff* nodep) override {
         FileLine* const flp = nodep->fileline();

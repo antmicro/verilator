@@ -3946,6 +3946,14 @@ void AstPull::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, direction);
     dumpJsonGen(str);
 }
+void AstPulseTimingCheck::dump(std::ostream& str) const {
+    Super::dump(str);
+    str << (isWidth() ? " [WIDTH]" : " [PERIOD]");
+}
+void AstPulseTimingCheck::dumpJson(std::ostream& str) const {
+    dumpJsonStr(str, "checkType", isWidth() ? "width" : "period");
+    dumpJsonGen(str);
+}
 void AstQueueDType::dumpSmall(std::ostream& str) const {
     Super::dumpSmall(str);
     str << "[queue]";

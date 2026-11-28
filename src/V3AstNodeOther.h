@@ -1996,6 +1996,32 @@ public:
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
 };
+class AstPulseTimingCheck final : public AstNode {
+    // $period / $width in a specify block (IEEE 1800-2023 31.4.4-5)
+    // @astgen op1 := eventp : AstSenItem
+    // @astgen op2 := limitp : AstNodeExpr
+    // @astgen op3 := thresholdp : Optional[AstNodeExpr]
+    // @astgen op4 := notifierp : Optional[AstNodeExpr]
+    const bool m_isWidth;
+
+public:
+    AstPulseTimingCheck(FileLine* fl, bool isWidth, AstSenItem* eventp, AstNodeExpr* limitp,
+                        AstNodeExpr* thresholdp, AstNodeExpr* notifierp)
+        : ASTGEN_SUPER_PulseTimingCheck(fl)
+        , m_isWidth{isWidth} {
+        this->eventp(eventp);
+        this->limitp(limitp);
+        this->thresholdp(thresholdp);
+        this->notifierp(notifierp);
+    }
+    ASTGEN_MEMBERS_AstPulseTimingCheck;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    bool isWidth() const { return m_isWidth; }
+    bool sameNode(const AstNode* otherp) const override {
+        return isWidth() == VN_DBG_AS(otherp, PulseTimingCheck)->isWidth();
+    }
+};
 class AstRSProd final : public AstNode {
     // randomsequence production, under a AstRandSequence
     // @astgen op1 := fvarp : Optional[AstVar]

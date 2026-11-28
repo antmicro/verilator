@@ -305,7 +305,7 @@ vnum    {vnum1}|{vnum2}|{vnum3}|{vnum4}|{vnum5}
   "$nochange"           { FL; return yaTIMINGSPEC; }
   "$nokey"              { FL; STR; ERROR_ANNEXD_WORD(); return yaD_PLI; }
   "$nolog"              { FL; STR; ERROR_ANNEXD_WORD(); return yaD_PLI; }
-  "$period"             { FL; return yaTIMINGSPEC; }
+  "$period"             { FL; return yD_PERIOD; }
   "$pow"                { FL; return yD_POW; }
   "$printtimescale"     { FL; return yD_PRINTTIMESCALE; }
   "$psprintf"           { FL; yylval.fl->v3warn(NONSTD, "Non-standard system function '" << yytext << "';"
@@ -374,7 +374,7 @@ vnum    {vnum1}|{vnum2}|{vnum3}|{vnum4}|{vnum5}
   "$urandom"            { FL; return yD_URANDOM; }
   "$urandom_range"      { FL; return yD_URANDOM_RANGE; }
   "$value$plusargs"     { FL; return yD_VALUEPLUSARGS; }
-  "$width"              { FL; return yaTIMINGSPEC; }
+  "$width"              { FL; return yD_WIDTH; }
   "$write"              { FL; return yD_WRITE; }
   "$writeb"             { FL; return yD_WRITEB; }
   "$writeh"             { FL; return yD_WRITEH; }

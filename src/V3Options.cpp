@@ -1281,7 +1281,7 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
         addLibExtV(exts);
     }).notForRerun();
     DECL_OPTION("+librescan", CbCall, []() {}).notForRerun();  // NOP
-    DECL_OPTION("+notimingchecks", CbCall, []() {}).notForRerun();  // NOP
+    DECL_OPTION("+notimingchecks", CbCall, [this]() { m_timingChecks = false; });
     DECL_OPTION("+systemverilogext+", CbPartialMatch, [this](const char* optp) {
         addLangExt(optp, V3LangCode::L1800_2017);
     }).notForRerun();

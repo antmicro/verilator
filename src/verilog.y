@@ -756,6 +756,8 @@ BISONPRE_VERSION(3.7,%define api.header.include {"V3ParseBison.h"})
 %token<fl>              yD_RTOI         "$rtoi"
 %token<fl>              yD_SAMPLED      "$sampled"
 %token<fl>              yD_SDF_ANNOTATE "$sdf_annotate"
+%token<fl>              yD_PERIOD       "$period"
+%token<fl>              yD_WIDTH        "$width"
 %token<fl>              yD_SETUPHOLD    "$setuphold"
 %token<fl>              yD_SET_COVERAGE_DB_NAME "$set_coverage_db_name"
 %token<fl>              yD_SFORMAT      "$sformat"
@@ -6104,9 +6106,7 @@ specparam_declaration<nodep>:       // ==IEEE: specparam_declaration
 specparam_declarationFront:     // IEEE: part of specparam_declaration
         //                      // Front must execute first so VARDTYPE is ready before list of vars
                 ySPECPARAM
-                        { VARRESET_NONLIST(SPECPARAM);
-                          AstNodeDType* dtp = new AstBasicDType{$1, VBasicDTypeKwd::DOUBLE};
-                          VARDTYPE(dtp); }
+                        { VARRESET_NONLIST(SPECPARAM); }
         |       ySPECPARAM packed_dimension
                         { VARRESET_NONLIST(SPECPARAM);
                           AstNodeDType* const dtp = GRAMMARP->addRange(
@@ -6138,6 +6138,29 @@ specparam_assignment<varp>:     // ==IEEE: specparam_assignment
 
 system_timing_check<nodep>:         // ==IEEE: system_timing_check
                 setuphold_timing_check                      { $$ = $1; }
+        |       yD_PERIOD '(' pulse_check_event ',' timing_check_limit ')' ';'
+                        { $$ = new AstPulseTimingCheck{$1, false, $3, $5, nullptr, nullptr}; }
+        |       yD_PERIOD '(' pulse_check_event ',' timing_check_limit ',' idAnyE ')' ';'
+                        { $$ = new AstPulseTimingCheck{$1, false, $3, $5, nullptr, $7 ? new AstParseRef{$<fl>7, *$7} : nullptr}; }
+        |       yD_WIDTH '(' pulse_check_event ',' timing_check_limit ')' ';'
+                        { $$ = new AstPulseTimingCheck{$1, true, $3, $5, nullptr, nullptr}; }
+        |       yD_WIDTH '(' pulse_check_event ',' timing_check_limit ',' expr ')' ';'
+                        { $$ = new AstPulseTimingCheck{$1, true, $3, $5, $7, nullptr}; }
+        |       yD_WIDTH '(' pulse_check_event ',' timing_check_limit ',' expr ',' idAnyE ')' ';'
+                        { $$ = new AstPulseTimingCheck{$1, true, $3, $5, $7, $9 ? new AstParseRef{$<fl>9, *$9} : nullptr}; }
+        ;
+
+pulse_check_event<senItemp>:
+                yPOSEDGE terminal_identifier { $$ = new AstSenItem{$1, VEdgeType::ET_POSEDGE, $2}; }
+        |       yNEGEDGE terminal_identifier { $$ = new AstSenItem{$1, VEdgeType::ET_NEGEDGE, $2}; }
+        |       yPOSEDGE terminal_identifier yP_ANDANDAND expr { $$ = new AstSenItem{$1, VEdgeType::ET_POSEDGE, $2, $4}; }
+        |       yNEGEDGE terminal_identifier yP_ANDANDAND expr { $$ = new AstSenItem{$1, VEdgeType::ET_NEGEDGE, $2, $4}; }
+        |       yEDGE terminal_identifier { $$ = new AstSenItem{$1, VEdgeType::ET_BOTHEDGE, $2}; }
+        |       yEDGE terminal_identifier yP_ANDANDAND expr { $$ = new AstSenItem{$1, VEdgeType::ET_BOTHEDGE, $2, $4}; }
+        |       yEDGE '[' edge_descriptor_list ']' terminal_identifier
+                        { $1->v3warn(SPECIFYIGN, "Ignoring timing check with explicit edge descriptors"); $$ = new AstSenItem{$1, VEdgeType::ET_BOTHEDGE, $5, new AstConst{$1, AstConst::BitFalse{}}}; }
+        |       yEDGE '[' edge_descriptor_list ']' terminal_identifier yP_ANDANDAND expr
+                        { $1->v3warn(SPECIFYIGN, "Ignoring timing check with explicit edge descriptors"); DEL($7); $$ = new AstSenItem{$1, VEdgeType::ET_BOTHEDGE, $5, new AstConst{$1, AstConst::BitFalse{}}}; }
         ;
 
 setuphold_timing_check<nodep>:      // ==IEEE: $setuphold_timing_check
@@ -6198,7 +6221,7 @@ junkToSemiList<fl>:
         ;
 
 junkToSemi:
-                BISONPRE_NOT(';',yD_SETUPHOLD,yENDMODULE,yENDSPECIFY,ySPECPARAM)        { }
+                BISONPRE_NOT(';',yD_PERIOD,yD_WIDTH,yD_SETUPHOLD,yENDMODULE,yENDSPECIFY,ySPECPARAM)        { }
         |       error                                   { }  // LCOV_EXCL_LINE
         ;
 

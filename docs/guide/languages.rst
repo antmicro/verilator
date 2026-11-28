@@ -332,11 +332,16 @@ primitives are not supported. User-defined primitive (UDP) tables are
 supported.
 
 
+.. _specify blocks:
+
 Specify blocks
 --------------
 
-All specify blocks and timing checks are ignored. All min:typ:max delays
-use the typical value.
+Verilator supports specparams and the $period and $width timing checks on
+positive, negative, or both edges of scalar terminals. A violation prints
+the check name and instance and toggles its optional notifier. Explicit
+edge descriptor lists and vector terminals are unsupported. Min:typ:max
+delays use the typical value.
 
 
 Array Out of Bounds
@@ -487,8 +492,7 @@ shortreal
    other simulators either do not support float, or convert likewise.
 
 specify specparam
-   All timing checks and specify blocks (except specparam, which is
-   supported) are ignored.
+   See :ref:`Specify blocks` for supported timing checks and specparams.
 
 uwire
    Verilator does not perform warning checking on uwires; it treats the
@@ -524,8 +528,11 @@ $exit, $finish, $stop
 $fopen, $fclose, $fdisplay, $ferror, $feof, $fflush, $fgetc, $fgets, $fscanf, $fwrite, $fscanf, $sscanf
    Generally supported.
 
-$fullskew, $hold, $nochange, $period, $recovery, $recrem, $removal, $setup, $setuphold, $skew, $timeskew, $width
-   All specify blocks and timing checks are ignored.
+$period, $width
+   See :ref:`Specify blocks`.
+
+$fullskew, $hold, $nochange, $recovery, $recrem, $removal, $setup, $setuphold, $skew, $timeskew
+   These checks do not report timing violations.
 
 $random, $urandom, $urandom_range
    Use :vlopt:`+verilator+seed+\<value\>` runtime option to set the seed if

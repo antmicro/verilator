@@ -523,7 +523,7 @@ detailed descriptions of these arguments.
     --MMD                       Create .d dependency files
     --mod-prefix <topname>      Name to prepend to lower classes
     --MP                        Create phony dependency targets
-     +notimingchecks            Ignored
+     +notimingchecks            Disable specify timing checks
      -o <executable>            Name of final executable
      -O0                        Disable optimizations
      -O1                        Default optimizations

@@ -83,8 +83,10 @@ module t (
 
   initial $assertvacuousoff;
 
+  // Change the enable between assertion clocks; this test measures within matches.
+  always @(negedge clk) cyc <= cyc + 1;
+
   always @(posedge clk) begin
-    cyc <= cyc + 1;
     crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};
 
     if (cyc == 0) begin

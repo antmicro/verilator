@@ -24,6 +24,7 @@ module t (
   int low0_fail_q[$];
   int low2_fail_q[$];
   int drop_fail_q[$];
+  int drop_sample_q[$];
 
   // Constant-true input: never fails at any tick.
   assert property (@(posedge clk) always[2: $] a_high)
@@ -40,7 +41,10 @@ module t (
   // a_drop is high then drops at cyc 5 and stays low: deterministic single
   // transition, so Verilator and others agree on the failing ticks exactly.
   assert property (@(posedge clk) always[2: $] a_drop)
-  else drop_fail_q.push_back(cyc);
+  else begin
+    drop_sample_q.push_back($sampled(cyc));
+    drop_fail_q.push_back(cyc);
+  end
 
   always @(posedge clk) begin
     cyc <= cyc + 1;
@@ -53,7 +57,9 @@ module t (
       `checkd(high_fail_q.size(), 0);
       `checkd(low0_fail_q.size(), 19);
       `checkd(low2_fail_q.size(), 17);
-      `checkd(drop_fail_q[0], 5);  // All others: 6; first fail tick: a_drop sampled low from cyc 5
+      // a_drop is first sampled low at 5; the NBA advances cyc before its failure action.
+      `checkd(drop_sample_q[0], 5);
+      `checkd(drop_fail_q[0], 6);
       $write("*-* All Finished *-*\n");
       $finish;
     end

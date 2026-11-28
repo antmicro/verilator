@@ -22,9 +22,11 @@ if test.vlt_all:
     test.file_grep(test.stats, r'Optimizations, Expand, expanded wide words\s+(\d+)', 0)
     test.file_grep(test.stats, r'Optimizations, Expand, expanded wides\s+(\d+)', 0)
 
-    # Keep the wide rings bit-packed to avoid 32x storage.
-    test.file_grep(test.stats,
-                   r'Optimizations, Expand, pattern assign to sel var wide one bit\s+(\d+)', 8)
+    # The 1024-cycle and 296-slot rings carry one occupancy bit per slot.
+    root = test.obj_dir + "/" + test.vm_prefix + "___024root.h"
+    test.file_grep(root, r'VlWide<32>/\*1023:0\*/ .*__Vnfa.*_ring;')
+    test.file_grep(root, r'VlWide<10>/\*295:0\*/ .*__Vnfa.*_ring;')
+    test.file_grep_not(root, r'VlUnpacked<.*__Vnfa.*_ring;')
 
 test.execute()
 

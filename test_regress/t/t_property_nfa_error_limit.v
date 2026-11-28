@@ -82,9 +82,11 @@ module t (
 
   always @(negedge clk) begin
     if (cyc == 8) begin
+      // early_b at tick 2 resolves the endpoint at tick 1. At tick 3, b
+      // resolves both endpoints (ticks 1 and 2), for both antecedent shapes.
       `checkd(temporal_small_fail, 1);
-      `checkd(temporal_ring_fail, 1);
-      `checkd(boolean_ant_fail, 1);
+      `checkd(temporal_ring_fail, 2);
+      `checkd(boolean_ant_fail, 2);
       `checkd(impossible_pass, 0);
       `checkd(impossible_fail, 0);
       $write("*-* All Finished *-*\n");

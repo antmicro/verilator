@@ -15,4 +15,9 @@ test.compile(timing_loop=True, verilator_flags2=['--assert', '--timing'])
 
 test.execute(all_run_flags=['+verilator+error+limit+10'], expect_filename=test.golden_filename)
 
+# The second report at time seven reaches the limit within a single clock tick.
+test.execute(fails=True,
+             all_run_flags=['+verilator+error+limit+3'],
+             expect_filename=test.t_dir + '/' + test.name + '_limit3.out')
+
 test.passes()

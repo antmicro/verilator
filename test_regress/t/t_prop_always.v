@@ -46,10 +46,12 @@ module t (
   assert property (@(posedge clk) 1'b1 or(always[0: $] a_low));
 
   // Bounded weak always over constant-true input.
-  assert property (@(posedge clk) always[0: 3] a_high) high_bounded_pass_q.push_back(cyc);
+  assert property (@(posedge clk) always[0: 3] a_high)
+    high_bounded_pass_q.push_back($sampled(cyc));
 
   // Degenerate [0:0]: equivalent to immediate sample.
-  assert property (@(posedge clk) always[0: 0] a_high) high_degenerate_pass_q.push_back(cyc);
+  assert property (@(posedge clk) always[0: 0] a_high)
+    high_degenerate_pass_q.push_back($sampled(cyc));
 
   // Constant-false: every attempt fails.
   assert property (@(posedge clk) always[0: 3] a_low)
@@ -90,11 +92,11 @@ module t (
     if (cyc == 19) begin
       // Constant-true window [0:3]: K=0..15 succeed at cyc K+3 = 3..18.
       `checkd(high_bounded_pass_q.size(), 16);
-      `checkd(high_bounded_pass_q[0], 3);  // Other sims: 4
+      `checkd(high_bounded_pass_q[0], 3);
       `checkd(high_bounded_pass_q[$], 18);
       // Degenerate [0:0]: K=0..18 succeed at cyc K = 0..18.
       `checkd(high_degenerate_pass_q.size(), 19);
-      `checkd(high_degenerate_pass_q[0], 0);  // Some other sims: 1
+      `checkd(high_degenerate_pass_q[0], 0);
       `checkd(high_degenerate_pass_q[$], 18);
       // Constant-false: every attempt fails immediately.
       `checkd(low_bounded_fail_q.size(), 19);
@@ -103,9 +105,13 @@ module t (
       `checkd(rand_bounded_pass_q.size(), 0);
       `checkd(rand_bounded_fail_q.size(), 19);  // Some other sims: 11
       `checkd(disable_bounded_pass_q.size(), 0);
-      `checkd(disable_bounded_fail_q.size(), 4);  // Other sims: 5, 6
+      // Starts 1, 5, 6, 8, 15, 18 fail on sampled cycles 1, 6, 6, 8, 15, 18.
+      // The action sees cyc after its NBA update at the same edge.
+      `checkd(disable_bounded_fail_q.size(), 6);
+      if (disable_bounded_fail_q != '{2, 7, 7, 9, 16, 19}) $stop;
       `checkd(mid_disable_bounded_pass_q.size(), 0);
-      `checkd(mid_disable_bounded_fail_q.size(), 4);  // Other sims: 4
+      `checkd(mid_disable_bounded_fail_q.size(), 4);
+      if (mid_disable_bounded_fail_q != '{3, 7, 12, 17}) $stop;
       $write("*-* All Finished *-*\n");
       $finish;
     end

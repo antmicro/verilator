@@ -40,9 +40,14 @@ module t (
     if (cyc == 20) $finish;
   end
 
+  // b is sampled at cycles 3 and 11. Each sample fails all eligible outstanding
+  // attempts (three, then eight). Pending attempts have no pass action.
+  always @(negedge clk) begin
+    `checkd(np1, 0);
+    `checkd(nf1, (cyc <= 3 ? 0 : cyc <= 11 ? 3 : 11));
+  end
+
   final begin
-    `checkd(np1, 19);
-    `checkd(nf1, 2);
     `checkd(nc2, 1);
     `checkd(nc3, 5);
     `checkd(nf4, 0);

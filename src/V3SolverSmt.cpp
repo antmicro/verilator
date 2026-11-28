@@ -2761,7 +2761,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             m_nestedAccessp->addVarNamePart(herep, indexName(indexp));
         }
     }
-    void visit(AstAssocSel* nodep) override {
+    void visitAssocSelect(AstNodeSel* nodep) {
         if (editFormat(nodep)) return;
         FileLine* const fl = nodep->fileline();
         // Keep a pre-edit clone for the rand_mode hoist below.
@@ -2772,8 +2772,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         const bool keyIsString = !keyIsPackedString && keyDtp->isString();
         const bool keyIsIntegral = keyDtp->isIntegralOrPacked();
         const bool elemMemberRef = VN_IS(nodep->backp(), MemberRef);
-        AstAssocArrayDType* const assocDtp
-            = VN_AS(nodep->fromp()->dtypep()->skipRefp(), AssocArrayDType);
+        const AstNodeDType* const assocDtp = nodep->fromp()->dtypep()->skipRefp();
         if (VN_IS(assocDtp->subDTypep()->skipRefp(), ClassRefDType)
             && (keyIsString || keyIsPackedString || keyIsIntegral) && !elemMemberRef) {
             VNRelinker relinker;
@@ -2796,7 +2795,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             newp = editSMT(nodep, nodep->fromp(), idxp);
         } else if (keyIsPackedString) {
             AstCvtPackString* const stringp = VN_AS(nodep->bitp(), CvtPackString);
-            const size_t stringSize = VN_AS(stringp->lhsp(), Const)->width();
+            const size_t stringSize = stringp->lhsp()->width();
             if (stringSize > 128) {
                 stringp->v3warn(
                     CONSTRAINTIGN,
@@ -2830,6 +2829,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             VL_DO_DANGLING(origp->deleteTree(), origp);
         }
     }
+    void visit(AstAssocSel* nodep) override { visitAssocSelect(nodep); }
+    void visit(AstWildcardSel* nodep) override { visitAssocSelect(nodep); }
     void renameArrayExpr(AstSFormatF* const newp) const {
         if (m_structSel) {
             newp->name("%s.%s");

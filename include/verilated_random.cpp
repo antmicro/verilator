@@ -1806,10 +1806,11 @@ void VlRandomizer::disable_soft(const std::string& varName) {
 
 void VlRandomizer::recordObjectFields(const std::string& name) {
     const auto record = [this](const std::string& fieldName, const VlRandomVar& var) {
-        if (!m_objectFields.insert(fieldName).second || var.dimension()) return;
-        const auto entry = m_objectFieldNames.emplace(var.datap(0), fieldName);
+        if (!m_objectFields.insert(fieldName).second) return;
+        const auto entry = m_objectFieldNames.emplace(var.storagep(), fieldName);
         // Several slots may hold the same object. Every reference names the same value.
-        if (!entry.second && m_vars.at(entry.first->second)->width() == var.width()) {
+        if (!entry.second && m_vars.at(entry.first->second)->width() == var.width()
+            && m_vars.at(entry.first->second)->dimension() == var.dimension()) {
             hard("(__Vbv (= " + entry.first->second + " " + fieldName + "))");
         }
     };

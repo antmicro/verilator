@@ -1049,6 +1049,7 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
             uniqueExprs.push_back("(__Vbv (= " + entry.first + " " + alias->second + "))");
         }
     }
+    if (!checkOnly) appendSizeFallbacks(uniqueExprs);
 
     // A member retains its history until the remaining values become infeasible.
     // Solver-local cycles still restart after a successful change of constraints.
@@ -1197,7 +1198,7 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, VlSolverSession& sess,
             // Check-only results are not random, so leave the random state alone
             emitSolverSeed(os, rngr);
         }
-        os << "(set-logic QF_ABV)\n";
+        os << "(set-logic " << flatLogic() << ")\n";
         emitDefines(os);
         emitDeclares(os, m_checkOnly);
         emitAsserts(os, uniqueExprs, false);
@@ -1262,7 +1263,7 @@ bool VlRandomizer::unigen2(VlRNG& rngr, VlSolverSession& sess,
         std::iostream& solver = sess.os();
 
         solver << "(set-option :produce-models true)\n";
-        solver << "(set-logic QF_ABV)\n";
+        solver << "(set-logic " << flatLogic() << ")\n";
         emitDefines(solver);
         emitDeclares(solver, false);
         emitAsserts(solver, uniqueExprs, false);
@@ -2068,7 +2069,7 @@ void VlRandomizer::reportUnsatSetup(VlSolverSession& sess,
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     os << "(set-option :produce-unsat-cores true)\n";
-    os << "(set-logic QF_ABV)\n";
+    os << "(set-logic " << flatLogic() << ")\n";
     emitDefines(os);
     emitDeclares(os, false);
     emitAsserts(os, uniqueExprs, true);
@@ -2277,7 +2278,8 @@ void VlRandomizer::hard(std::string constraint, std::initializer_list<const char
 
 void VlRandomizer::soft(std::string constraint, const char* /*filename*/, uint32_t /*linenum*/,
                         const char* /*source*/) {
-    m_softConstraints.push_back({std::move(constraint), SoftKind::SOURCE});
+    m_softConstraints.push_back(
+        {std::move(constraint), SoftKind::SOURCE, std::string::npos, m_nextSizeRule++});
 }
 
 void VlRandomizer::disable_soft(const std::string& varName) {
@@ -2313,7 +2315,34 @@ void VlRandomizer::recordObjectFields(const std::string& name) {
     }
 }
 
+void VlRandomizer::appendSizeFallbacks(std::vector<std::string>& terms) const {
+    if (m_scopeSizes.empty()) return;
+    std::map<size_t, const std::string*> softTerms;
+    for (const auto& soft : m_softConstraints) {
+        if (soft.sizeRule != std::string::npos) softTerms.emplace(soft.sizeRule, &soft.term);
+    }
+    for (const auto& entry : m_scopeSizes) {
+        std::string alternatives;
+        for (const auto& use : entry.second.uses) {
+            std::string guard = "(= #b1 " + use.second + ")";
+            if (use.first != std::string::npos) {
+                const auto it = softTerms.find(use.first);
+                if (it == softTerms.end()) continue;
+                guard = "(and " + guard + " (= #b1 " + *it->second + "))";
+            }
+            alternatives += " " + guard;
+        }
+        std::string allowed
+            = "(= " + entry.first + " (_ bv" + std::to_string(entry.second.prior) + " 32))";
+        if (!alternatives.empty()) allowed = "(or " + allowed + alternatives + ")";
+        terms.push_back("(__Vbv " + allowed + ")");
+    }
+}
+
 void VlRandomizer::clearConstraints() {
+    m_scopeSizes.clear();
+    m_nextSizeRule = 0;
+    m_quantifiedSize = false;
     for (const auto& name : m_objectFields) {
         const auto it = m_vars.find(name);
         if (it != m_vars.end()) {
@@ -2407,7 +2436,7 @@ const char* VlRandomizer::phasedLogic() const {
         if (var.second->dimension() == 0) continue;
         if (!var.second->hasMatchingElements(m_arr_vars, var.second->name())) return "ALL";
     }
-    return "QF_ABV";
+    return flatLogic();
 }
 
 bool VlRandomizer::nextPhased(VlRNG& rngr, VlSolverSession& sess,

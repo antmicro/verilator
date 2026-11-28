@@ -357,10 +357,18 @@ private:
     std::vector<std::string>
         m_constraints_line;  // fileline content of the constraint for unsat constraints
     enum class SoftKind : uint8_t { SOURCE, DIST, SOFT_DIST };
+    struct ScopeSize final {
+        IData prior = 0;
+        std::vector<std::pair<size_t, std::string>> uses;
+    };
+    std::map<std::string, ScopeSize> m_scopeSizes;
+    size_t m_nextSizeRule = 0;
+    void appendSizeFallbacks(std::vector<std::string>& terms) const;
     struct SoftConstraint final {
         std::string term;
         SoftKind kind;
         size_t distIndex = std::string::npos;
+        size_t sizeRule = std::string::npos;
     };
     std::vector<SoftConstraint> m_softConstraints;
     std::vector<DistItem> m_distItems;
@@ -402,6 +410,7 @@ private:
     std::map<std::string, std::shared_ptr<RowSize>> m_rowSizes;
     std::map<const void*, std::string> m_rowNames;  // Multiple paths can refer to the same row
     bool m_rowPhase = false;
+    bool m_quantifiedSize = false;  // A constraint ranges over a future array dimension
     bool m_sizePhase = false;  // Solving for the array sizes, the arrays have their old sizes
     std::set<std::string> m_sizePhaseVars;  // Arrays being resized in this solve
     bool isFrozenVar(const std::string& name,
@@ -492,6 +501,7 @@ private:
     void solveDiversityXor(VlRNG& rngr, VlSolverSession& sess);
     // Layers of solve...before variables in dependency order
     bool buildSolveLayers(std::vector<std::vector<std::string>>& layersr);
+    const char* flatLogic() const { return m_quantifiedSize ? "ABV" : "QF_ABV"; }
     const char* phasedLogic() const;
     bool nextPhased(VlRNG& rngr, VlSolverSession& sess,
                     const std::vector<std::string>& uniqueExprs);
@@ -1106,6 +1116,12 @@ public:
         m_distChoices.push_back(
             {m_distItems.size(), std::move(ticket), symbolic, std::move(target)});
     }
+    void priorScopeSize(const std::string& name, IData prior) { m_scopeSizes[name].prior = prior; }
+    std::string scopeSizeUse(const std::string& name, std::string guard, bool soft) {
+        m_scopeSizes[name].uses.emplace_back(soft ? m_nextSizeRule : std::string::npos,
+                                             std::move(guard));
+        return name;
+    }
     void soft(std::string constraint, const char* filename = "", uint32_t linenum = 0,
               const char* source = "");
     // name is kept without copying until clearConstraints(), like hard()'s varNames, so it
@@ -1122,6 +1138,11 @@ public:
     void randcStateFrom(const VlRandomizer& other) {
         m_randcUsedValues = other.m_randcUsedValues;
         m_randcConstraintHash = other.m_randcConstraintHash;
+    }
+    std::string foreachSizeTerm(const std::string& predicate) {
+        if (!m_sizePhase) return "#b1";
+        m_quantifiedSize = true;
+        return "(__Vbv (forall ((__VforeachIdx (_ BitVec 32))) (__Vbool " + predicate + ")))";
     }
     void sizePhase(bool flag, std::initializer_list<const char*> sizes = {}) {
         m_sizePhase = flag;

@@ -272,18 +272,18 @@
          "lhsp": [
           {"type":"VARREF","name":"randomize","addr":"(MF)","loc":"d,7:1,7:6","dtypep":"(V)","access":"WR","varp":"(UE)"}
         ]},
-        {"type":"ASSIGN","addr":"(NF)","loc":"d,7:1,7:6","dtypep":"(V)",
-         "rhsp": [
-          {"type":"AND","addr":"(OF)","loc":"d,7:1,7:6","dtypep":"(V)",
-           "lhsp": [
-            {"type":"VARREF","name":"randomize","addr":"(PF)","loc":"d,7:1,7:6","dtypep":"(V)","access":"RD","varp":"(UE)"}
-          ],
+        {"type":"IF","addr":"(NF)","loc":"d,7:1,7:6",
+         "condp": [
+          {"type":"VARREF","name":"randomize","addr":"(OF)","loc":"d,7:1,7:6","dtypep":"(V)","access":"RD","varp":"(UE)"}
+        ],
+         "thensp": [
+          {"type":"ASSIGN","addr":"(PF)","loc":"d,7:1,7:6","dtypep":"(V)",
            "rhsp": [
             {"type":"FUNCREF","name":"__VBasicRand","addr":"(QF)","loc":"d,7:1,7:6","dtypep":"(V)","taskp":"(RF)"}
+          ],
+           "lhsp": [
+            {"type":"VARREF","name":"randomize","addr":"(SF)","loc":"d,7:1,7:6","dtypep":"(V)","access":"WR","varp":"(UE)"}
           ]}
-        ],
-         "lhsp": [
-          {"type":"VARREF","name":"randomize","addr":"(SF)","loc":"d,7:1,7:6","dtypep":"(V)","access":"WR","varp":"(UE)"}
         ]},
         {"type":"IF","addr":"(TF)","loc":"d,7:1,7:6",
          "condp": [

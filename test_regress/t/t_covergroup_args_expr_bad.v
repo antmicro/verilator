@@ -56,4 +56,25 @@ module t;
   cg_constructor_ref constructor_cov = new(constructor_value);
   cg_cross_bad cross_bad_cov = new;
   cg_cross_with cross_with_cov = new(constructor_value);
+
+  class Embedded;
+    const int late_bound;
+    const int loop_bound;
+    int mutable_bound;
+    covergroup cov with function sample(int v);
+      cp: coverpoint v {
+        bins from_late = {late_bound};
+        bins from_loop = {loop_bound};
+        bins from_mutable = {mutable_bound};
+      }
+    endgroup
+    function new(int n);
+      repeat (n) begin
+        loop_bound = n;
+        cov = new;
+      end
+      late_bound = n;
+    endfunction
+  endclass
+  Embedded embedded = new(1);
 endmodule

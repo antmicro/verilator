@@ -59,6 +59,7 @@ class VlCoverpointIf VL_NOT_FINAL {
     mutable IData m_loadedWeight = 1;  // Last option.weight loaded through m_weightp
     mutable int32_t m_weight = 1;  // option.weight; never negative
     int32_t m_typeWeight = 1;  // type_option.weight; never negative
+    bool m_trackTypeCoverage = false;  // Preserve this item's weighted coverage on retirement
     std::string m_hier;  // "covergroup.item"
     VlFileLineDebug m_fileline;  // Item declaration, where a negative weight is reported
 
@@ -69,6 +70,8 @@ public:
     virtual ~VlCoverpointIf() = default;
 
     // METHODS
+    void trackTypeCoverage() { m_trackTypeCoverage = true; }
+    bool tracksTypeCoverage() const { return m_trackTypeCoverage; }
     /// Name of the item, "covergroup.item", which its covergroup's instances share
     const std::string& hier() const { return m_hier; }
     /// Set the name of the item, as the implementor's init() does

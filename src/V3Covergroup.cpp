@@ -446,10 +446,9 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         m_cgMayMerge = m_cgMergeInstances || m_mergeableTypeOptions.count(optionVar(true));
     }
 
-    // The weight of an item in the coverage database, which merges the instances: its
-    // type_option.weight if the covergroup merges them too (IEEE 1800-2023 19.11.3); else its
-    // option.weight if a constant, and so of every instance; else its type_option.weight
-    uint32_t itemDatabaseWeight(AstNode* optionsp) const {
+    // The item type weight, or for non-merged database entries, a constant instance weight
+    // shared by all instances when available (IEEE 1800-2023 19.11.3).
+    uint32_t itemWeight(AstNode* optionsp, bool typeOnly) const {
         const AstNodeExpr* weightp = nullptr;  // The option.weight in effect
         uint32_t typeWeight = 1;
         for (AstNode* const nodep : VNList<AstNode>{optionsp}) {
@@ -462,7 +461,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                 weightp = optp->valuep();
             }
         }
-        if (m_cgMergeInstances) return typeWeight;
+        if (typeOnly) return typeWeight;
         if (!weightp) return 1;
         if (const AstConst* const constp = VN_CAST(weightp, Const)) return constp->toUInt();
         return typeWeight;
@@ -601,12 +600,12 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         // For each coverpoint, generate sampling code, and its get_inst_coverage()
         for (AstCoverpoint* cpp : m_coverpoints) {
             generateCoverpointCode(cpp);
-            generateItemCoverage(cpp, m_cpVarMap.at(cpp->name()));
+            generateItemCoverage(cpp, m_cpVarMap.at(cpp->name()), cpp->optionsp());
         }
 
         // For each cross, generate sampling code, and its get_inst_coverage()
         for (AstCoverCross* crossp : m_coverCrosses) {
-            generateItemCoverage(crossp, generateCrossCode(crossp));
+            generateItemCoverage(crossp, generateCrossCode(crossp), crossp->optionsp());
         }
         // Every cross has been built, so runtime points only need their exclusions from here.
         for (AstCoverpoint* const cpp : m_coverpoints) {
@@ -2550,7 +2549,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                 itemCall(fl, cpVarp, VCMethod::COVERGROUP_REGISTER_BINS,
                          {ctext(fl, "vlSymsp->_vm_contextp__->coveragep()"),
                           ctext(fl, quoted(page)),
-                          cnum(fl, itemDatabaseWeight(coverpointp->optionsp())),
+                          cnum(fl, itemWeight(coverpointp->optionsp(), m_cgMergeInstances)),
                           cnum(fl, m_cgTypeWeight),
                           m_cgMergeInstances
                               ? static_cast<AstNodeExpr*>(new AstConst{fl, AstConst::BitTrue{}})
@@ -3956,13 +3955,14 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             const std::string page
                 = VIdProtect::protectIf("v_covergroup/" + m_covergroupName, prot);
             m_constructorp->addStmtsp(
-                itemCall(
-                    fl, cxVarp, VCMethod::COVERGROUP_REGISTER_BINS,
-                    {ctext(fl, "vlSymsp->_vm_contextp__->coveragep()"), ctext(fl, quoted(page)),
-                     cnum(fl, itemDatabaseWeight(crossp->optionsp())), cnum(fl, m_cgTypeWeight),
-                     m_cgMergeInstances
-                         ? static_cast<AstNodeExpr*>(new AstConst{fl, AstConst::BitTrue{}})
-                         : static_cast<AstNodeExpr*>(new AstConst{fl, AstConst::BitFalse{}})})
+                itemCall(fl, cxVarp, VCMethod::COVERGROUP_REGISTER_BINS,
+                         {ctext(fl, "vlSymsp->_vm_contextp__->coveragep()"),
+                          ctext(fl, quoted(page)),
+                          cnum(fl, itemWeight(crossp->optionsp(), m_cgMergeInstances)),
+                          cnum(fl, m_cgTypeWeight),
+                          m_cgMergeInstances
+                              ? static_cast<AstNodeExpr*>(new AstConst{fl, AstConst::BitTrue{}})
+                              : static_cast<AstNodeExpr*>(new AstConst{fl, AstConst::BitFalse{}})})
                     ->makeStmt());
         }
 
@@ -4192,18 +4192,22 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                           typeCoverageCall(typeFl)});
     }
 
-    // The registry call computing the covergroup's type coverage, per its type options
-    AstCMethodHard* typeCoverageCall(FileLine* fl) {
+    AstCMethodHard* registryCoverageCall(FileLine* fl, VCMethod method) {
         AstCExpr* const registryp = ctext(fl, "vlSymsp->_vm_contextp__->covergroupRegistryp()");
         registryp->dtypeSetVoid();  // Opaque receiver; only ever the 'fromp' of the call below
-        AstCMethodHard* const callp
-            = new AstCMethodHard{fl, registryp, VCMethod::COVERGROUP_TYPE_COVERAGE};
+        AstCMethodHard* const callp = new AstCMethodHard{fl, registryp, method};
         callp->addPinsp(ctext(fl, quoted(covergroupProtectedName())));
+        callp->usePtr(true);
+        callp->dtypeSetDouble();
+        return callp;
+    }
+
+    // The registry call computing the covergroup's type coverage, per its type options
+    AstCMethodHard* typeCoverageCall(FileLine* fl) {
+        AstCMethodHard* const callp = registryCoverageCall(fl, VCMethod::COVERGROUP_TYPE_COVERAGE);
         callp->addPinsp(newOptionSel(fl, optionVar(true), "weight", VAccess::READ));
         callp->addPinsp(newOptionSel(fl, optionVar(true), "merge_instances", VAccess::READ));
         callp->addPinsp(fileLineDebug(m_covergroupp->fileline()));
-        callp->usePtr(true);
-        callp->dtypeSetDouble();
         return callp;
     }
 
@@ -4224,10 +4228,27 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE}, valuep});
     }
 
-    // The get_inst_coverage() of a coverpoint or cross, which V3Width added if called (IEEE
-    // 1800-2023 19.8): the coverage of the item's runtime 'varp' (19.11.1, 19.11.2), or without
-    // one, of a cross that is ignored, 0, as with no bins
-    void generateItemCoverage(const AstNodeFuncCovItem* itemp, AstVar* varp) {
+    // Generate the requested coverpoint and cross queries. Type coverage uses the registry
+    // across instances, while instance coverage uses the item runtime when present.
+    void generateItemCoverage(const AstNodeFuncCovItem* itemp, AstVar* varp, AstNode* optionsp) {
+        if (AstFunc* const typeFuncp
+            = VN_CAST(m_memberMap.findMember(m_covergroupp, itemp->name() + "__DOT__get_coverage"),
+                      Func)) {
+            FileLine* const fl = typeFuncp->fileline();
+            const string hier = VIdProtect::protectWordsIf(m_covergroupName + "." + itemp->name(),
+                                                           v3Global.opt.protectIds());
+            AstCMethodHard* const callp
+                = registryCoverageCall(fl, VCMethod::COVERGROUP_TYPE_ITEM_COVERAGE);
+            callp->addPinsp(ctext(fl, quoted(hier)));
+            callp->addPinsp(cnum(fl, itemWeight(optionsp, true)));
+            callp->addPinsp(newOptionSel(fl, optionVar(true), "merge_instances", VAccess::READ));
+            typeFuncp->addStmtsp(
+                new AstAssign{fl, new AstVarRef{fl, typeFuncp->fvarp(), VAccess::WRITE}, callp});
+            if (varp) {
+                m_constructorp->addStmtsp(
+                    itemCall(fl, varp, VCMethod::COVERGROUP_TRACK_TYPE_COVERAGE)->makeStmt());
+            }
+        }
         AstFunc* const funcp = itemp->instCoveragep();
         if (!funcp) return;
         FileLine* const fl = funcp->fileline();

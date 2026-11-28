@@ -2241,7 +2241,7 @@ void VlCovergroupInst::mergeInto(VlCovMergedItems& items) const {
 }
 
 double VlCovergroupInst::mergedCoverage(const VlCoverpointIf* itemp) const {
-    return m_typep->mergedCoverage(itemp->hier());
+    return m_typep->mergedCoverage(itemp->hier(), itemp->typeWeight());
 }
 
 //=============================================================================
@@ -2311,19 +2311,22 @@ std::pair<double, double> VlCovMergedItems::coverageSums(const VlCovMergedItems&
     return {100.0 * weighted, weights};
 }
 
-double VlCovMergedItems::coverage(const std::string& name, const VlCovMergedItems& other) const {
-    const auto it = m_items.find(name);
-    assert(it != m_items.end());
-    const VlCovMergedItem& item = it->second;
-    const auto otherIt = other.m_items.find(name);
+double VlCovMergedItems::coverage(const std::string& name, const VlCovMergedItems& other,
+                                  IData typeWeight) const {
+    const auto live = m_items.find(name);
+    const auto retired = other.m_items.find(name);
     double covered = 0.0;
     double total = 0.0;
-    if (otherIt == other.m_items.end()) {
-        item.coverageParts(covered, total);
-    } else {
-        item.coverageParts(otherIt->second, covered, total);
+    if (live != m_items.end()) {
+        if (retired != other.m_items.end()) {
+            live->second.coverageParts(retired->second, covered, total);
+        } else {
+            live->second.coverageParts(covered, total);
+        }
+    } else if (retired != other.m_items.end()) {
+        retired->second.coverageParts(covered, total);
     }
-    return _vl_cov_calculate(100.0 * covered, total, item.typeWeight());
+    return _vl_cov_calculate(100.0 * covered, total, typeWeight);
 }
 
 //=============================================================================
@@ -2341,9 +2344,22 @@ VlCovergroupInst* VlCovergroupType::newInstance(bool mayMerge) {
     return instp;
 }
 
+static void addItemCoverage(VlCovRetiredAvg& avg, const VlCoverpointIf& item) {
+    double covered = 0.0;
+    double total = 0.0;
+    item.coverageParts(covered, total);
+    if (total == 0.0) return;
+    const double weight = item.weight();
+    avg.sumCoverage += weight * (100.0 * covered / total);
+    avg.sumWeight += weight;
+}
+
 void VlCovergroupType::foldResidue(VlCovergroupInst* instp) {
     // Merged type coverage needs the dead instance's bins themselves
     if (m_mayMerge) instp->mergeInto(m_mergedRetired);
+    for (const auto& itemp : instp->m_items) {
+        if (itemp->tracksTypeCoverage()) addItemCoverage(m_retiredItems[itemp->hier()], *itemp);
+    }
     const std::pair<double, double> sums = instp->coverageSums();
     // Nothing coverable: excluded from both sums, so it moves neither the mean
     // nor the denominator.  Never-sampled is different: it has bins, none hit,
@@ -2434,7 +2450,7 @@ double VlCovergroupType::coverage(IData typeWeight, bool mergeInstances,
     return _vl_cov_calculate(sumCoverage, sumWeight, m_typeWeight);
 }
 
-double VlCovergroupType::mergedCoverage(const std::string& name) const {
+double VlCovergroupType::mergedCoverage(const std::string& name, IData typeWeight) const {
     // Only that item of each live instance, not all of them as mergeLive(); those of the
     // instances that have died are in m_mergedRetired
     VlCovMergedItems live;
@@ -2444,7 +2460,22 @@ double VlCovergroupType::mergedCoverage(const std::string& name) const {
             if (itemp->hier() == name) itemp->mergeInto(live);
         }
     }
-    return live.coverage(name, m_mergedRetired);
+    return live.coverage(name, m_mergedRetired, typeWeight);
+}
+
+double VlCovergroupType::itemCoverage(const std::string& name, IData typeWeight,
+                                      bool mergeInstances) const {
+    if (mergeInstances) return mergedCoverage(name, typeWeight);
+    VlCovRetiredAvg avg;
+    const auto it = m_retiredItems.find(name);
+    if (it != m_retiredItems.end()) avg = it->second;
+    for (const auto& instp : m_insts) {
+        if (instp->retained()) continue;
+        for (const auto& itemp : instp->m_items) {
+            if (itemp->hier() == name) addItemCoverage(avg, *itemp);
+        }
+    }
+    return _vl_cov_calculate(avg.sumCoverage, avg.sumWeight, typeWeight);
 }
 
 double VlCovergroupType::retiredCoverage() const {
@@ -2479,6 +2510,11 @@ VlCovergroupType* VlCovRegistry::findOrCreateType(const char* typeName) {
 
 VlCovergroupInst* VlCovRegistry::newCovergroupInst(const char* typeName, bool mayMerge) {
     return findOrCreateType(typeName)->newInstance(mayMerge);
+}
+
+double VlCovRegistry::typeItemCoverage(const char* typeName, const char* name, IData typeWeight,
+                                       bool mergeInstances) {
+    return findOrCreateType(typeName)->itemCoverage(name, typeWeight, mergeInstances);
 }
 
 double VlCovRegistry::typeCoverage(const char* typeName, IData typeWeight, bool mergeInstances,

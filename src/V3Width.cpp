@@ -2232,6 +2232,41 @@ class WidthVisitor final : public VNVisitor {
         }
     }
 
+    void visit(AstPulseTimingCheck* nodep) override {
+        AstSenItem* const edgep = nodep->eventp();
+        userIterate(edgep->sensp(), WidthVP{SELF, BOTH}.p());
+        if (edgep->sensp()->width() > 1) {
+            nodep->v3warn(SPECIFYIGN, "Ignoring timing check on a vector terminal");
+            VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+            return;
+        }
+        if (edgep->condp()) {
+            userIterate(edgep->condp(), WidthVP{SELF, BOTH}.p());
+            if (edgep->condp()->width() > 1) {
+                // IEEE 1800-2023 31.7 uses the LSB of a vector condition.
+                edgep->condp(new AstSel{edgep->fileline(), edgep->condp()->unlinkFrBack(), 0, 1});
+            }
+        }
+        userIterate(edgep, nullptr);
+        for (AstNodeExpr* limitp : {nodep->limitp(), nodep->thresholdp()}) {
+            if (!limitp) continue;
+            // Width and constant folding can replace the expression in place.
+            const bool isLimit = limitp == nodep->limitp();
+            userIterate(limitp, WidthVP{SELF, BOTH}.p());
+            limitp = isLimit ? nodep->limitp() : nodep->thresholdp();
+            V3Const::constifyParamsEdit(limitp);
+            const AstConst* const valuep
+                = VN_CAST(isLimit ? nodep->limitp() : nodep->thresholdp(), Const);
+            if (valuep && (valuep->isDouble() ? valuep->num().toDouble() < 0
+                                              : valuep->isSigned() && valuep->num().isNegative())) {
+                valuep->v3error("Timing check limit and threshold must be nonnegative");
+            }
+        }
+        if (nodep->notifierp()) {
+            userIterate(nodep->notifierp(), WidthVP{SELF, BOTH}.p());
+            V3LinkLValue::linkLValueSet(nodep->notifierp(), VAccess::READWRITE);
+        }
+    }
     void visit(AstSetuphold* nodep) override {
         FileLine* const flp = nodep->fileline();
         AstAssignW* newp = nullptr;
@@ -4294,6 +4329,14 @@ class WidthVisitor final : public VNVisitor {
         // We can't skip this step when width()!=0, as creating a AstVar
         // with non-constant range gets size 1, not size 0.  So use didWidth().
         if (nodep->didWidth()) return;
+        if (nodep->isParam() && nodep->varType() != VVarType::SPECPARAM && nodep->valuep()) {
+            // IEEE 1800-2023 6.20.5: parameter constants may not depend on specparams.
+            nodep->valuep()->foreach([](const AstNodeVarRef* refp) {
+                if (refp->varp() && refp->varp()->varType() == VVarType::SPECPARAM) {
+                    refp->v3error("Specify parameter cannot initialize a parameter or localparam");
+                }
+            });
+        }
         if (nodep->doingWidth()) {  // Early exit if have circular parameter definition
             UASSERT_OBJ(nodep->valuep(), nodep, "circular, but without value");
             nodep->v3error("Variable's initial value is circular: " << nodep->prettyNameQ());

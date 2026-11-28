@@ -2039,20 +2039,9 @@ class WidthVisitor final : public VNVisitor {
             if (nodep->ticksp()) {
                 iterateCheckSizedSelf(nodep, "Ticks", nodep->ticksp(), SELF, BOTH,
                                       /* deferUntyped */ true);
-                V3Const::constifyParamsEdit(nodep->ticksp());  // ticksp may change
-                const AstConst* const constp = VN_CAST(nodep->ticksp(), Const);
-                if (!constp) {
-                    nodep->v3error("$past tick value must be constant (IEEE 1800-2023 16.9.3)");
-                    nodep->ticksp()->unlinkFrBack()->deleteTree();
-                } else if (constp->toSInt() < 1) {
-                    constp->v3error("$past tick value must be >= 1 (IEEE 1800-2023 16.9.3)");
-                    nodep->ticksp()->unlinkFrBack()->deleteTree();
-                } else if (V3AssertCommon::checkSvaValueLimit(nodep, constp, "$past tick value")) {
-                    if (constp->toSInt() > 10) {
-                        constp->v3warn(TICKCOUNT, "$past tick value of "
-                                                      << constp->toSInt()
-                                                      << " may have a large performance cost");
-                    }
+                // A property or sequence actual can supply the constant tick count.
+                if (!V3AssertCommon::refsSvaFormal(nodep->ticksp())) {
+                    V3AssertCommon::checkPastTicks(nodep, nodep);
                 }
             }
             userIterate(nodep->sentreep(), nullptr);

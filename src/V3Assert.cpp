@@ -303,6 +303,24 @@ bool V3AssertCommon::checkSvaValueLimit(AstNode* nodep, const AstConst* constp, 
     return false;
 }
 
+void V3AssertCommon::checkPastTicks(AstPast* nodep, AstNode* errp) {
+    V3Const::constifyParamsEdit(nodep->ticksp());  // ticksp may change
+    const AstConst* const constp = VN_CAST(nodep->ticksp(), Const);
+    if (!constp) {
+        errp->v3error("$past tick value must be constant (IEEE 1800-2023 16.9.3)");
+        nodep->ticksp()->unlinkFrBack()->deleteTree();
+    } else if (constp->toSInt() < 1) {
+        constp->v3error("$past tick value must be >= 1 (IEEE 1800-2023 16.9.3)");
+        nodep->ticksp()->unlinkFrBack()->deleteTree();
+    } else if (V3AssertCommon::checkSvaValueLimit(errp, constp, "$past tick value")) {
+        if (constp->toSInt() > 10) {
+            constp->v3warn(TICKCOUNT, "$past tick value of "
+                                          << constp->toSInt()
+                                          << " may have a large performance cost");
+        }
+    }
+}
+
 // The bound of a cycle delay in a sequence, if a non-negative elaboration-time constant
 static const AstConst* checkSvaDelayBound(AstNode* errp, AstNodeExpr* boundp, const char* what) {
     const AstConst* const constp = VN_CAST(boundp, Const);

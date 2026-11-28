@@ -648,15 +648,20 @@ class EmitCSyms final : EmitCBaseVisitorConst {
 
         const ScopeVarData& enable = forceControlScopeVar(scopep, varp, varp->forceEnVarp());
         const VarDims enableDims = dimsFor(enable);
-        stmt += insertVarStatement(enable, enable.m_scopep, enable.m_varp, enableDims.udim,
-                                   enableDims.pdim, boundsString(enableDims));
+        const AstScope* const ctrlScopep = scopep;
+        const AstVar* const ctrlEnp = varp->forceEnVarp();
+        stmt += insertVarStatement(enable, ctrlScopep, ctrlEnp, enableDims.udim, enableDims.pdim,
+                                   boundsString(enableDims));
         stmt += ",";
         const ScopeVarData& value = forceControlScopeVar(scopep, varp, varp->forceValVarp());
         const VarDims valueDims = dimsFor(value);
         stmt += insertVarStatement(value, value.m_scopep, value.m_varp, valueDims.udim,
                                    valueDims.pdim, boundsString(valueDims));
 
-        stmt += "}";
+        stmt += "}, ";
+        const AstVar* const vecp = ctrlEnp->hdlForceVecp();
+        stmt
+            += vecp ? "&(vlSymsp->" + instName(ctrlScopep) + "." + varName(vecp) + ")" : "nullptr";
         stmt += ", ";
         stmt += std::to_string(udim);
         stmt += ", ";

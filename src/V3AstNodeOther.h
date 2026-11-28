@@ -2521,6 +2521,7 @@ class AstVar final : public AstNode {
     //                                                      reads from this var are sensitive
     // @astgen ptr := m_forceRdVarp : Optional[AstVar]  // [AfterForce] Generated force read signal
     // @astgen ptr := m_forceEnVarp : Optional[AstVar]  // [AfterForce] Generated force enable
+    // @astgen ptr := m_hdlForceVecp : Optional[AstVar] // [AfterForce] HDL forces on public data
     // @astgen ptr := m_forceValVarp : Optional[AstVar]  // [AfterForce] Generated force value
 
     string m_name;  // Name of variable
@@ -2880,6 +2881,8 @@ public:
     bool isForceable() const { return m_isForceable; }
     AstVar* forceRdVarp() const { return m_forceRdVarp; }
     void forceRdVarp(AstVar* const nodep) { m_forceRdVarp = nodep; }
+    AstVar* hdlForceVecp() const { return m_hdlForceVecp; }
+    void hdlForceVecp(AstVar* varp) { m_hdlForceVecp = varp; }
     AstVar* forceEnVarp() const { return m_forceEnVarp; }
     void forceEnVarp(AstVar* const nodep) { m_forceEnVarp = nodep; }
     AstVar* forceValVarp() const { return m_forceValVarp; }

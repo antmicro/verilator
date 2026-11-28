@@ -95,11 +95,9 @@ The grammar of control commands is as follows:
 
 .. option:: forceable -module "<modulename>" -var "<signame>"
 
-   Generate public `<signame>__VforceEn` and `<signame>__VforceVal` signals
-   that can force/release a signal from C++ code. The force control
-   signals are created as :option:`public_flat` signals.
-
-   Same as :option:`/*verilator&32;forceable*/` metacomment.
+   Makes the signal forceable from C++. See
+   :option:`/*verilator&32;forceable*/` for the VPI interface and the
+   deprecated public force controls.
 
 .. option:: fsm_register_wrapper -module "<modulename>" -d "<port>" -q "<port>" -clock "<port>" [-reset "<port>"] [-reset_value "<param>"]
 

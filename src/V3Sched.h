@@ -40,7 +40,7 @@ using VarScopeSet = std::unordered_set<const AstVarScope*>;
 
 inline bool isVlForceVec(const AstVarScope* vscp) {
     const AstCDType* const dtypep = VN_CAST(vscp->dtypep()->skipRefp(), CDType);
-    return dtypep && dtypep->name() == "VlForceVec";
+    return dtypep && (dtypep->name() == "VlForceVec" || dtypep->name() == "VlForceVecArray");
 }
 
 inline bool isForceReadMethod(VCMethod method) {

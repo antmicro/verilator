@@ -7714,6 +7714,11 @@ class WidthVisitor final : public VNVisitor {
         while (true) {
             AstVarRef* const vrefp = VN_CAST(nodep, VarRef);
             if (vrefp) return usesDynamicScheduler(vrefp);
+            // LinkJump lowers event returns to assignments to the function result, whose
+            // source is checked independently. A call reads that result handle.
+            if (const AstNodeFTaskRef* const callp = VN_CAST(nodep, NodeFTaskRef)) {
+                return VN_IS(callp->taskp(), Func);
+            }
             if (VN_IS(nodep, MemberRef)) {
                 return true;
             } else if (AstNodeSel* selp = VN_CAST(nodep, NodeSel)) {

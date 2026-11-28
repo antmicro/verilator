@@ -742,12 +742,13 @@ public:
                    = VN_CAST(nodep->rhsp(), CvtPackedToArray)) {
             putns(castp, "VL_UNPACK_");
             emitRU(nodep);
-            emitIQW(nodep->dtypep()->subDTypep());
+            const AstNodeDType* const elemDtp = castp->dtypep()->subDTypep()->skipRefp();
+            puts(elemDtp->charIQWN());
             puts("_");
             emitRU(castp->fromp());
             emitIQW(castp->fromp());
             puts("(");
-            putns(castp->dtypep(), cvtToStr(castp->dtypep()->subDTypep()->widthMin()));
+            putns(castp->dtypep(), cvtToStr(elemDtp->widthMin()));
             puts(", ");
             puts(cvtToStr(castp->fromp()->widthMin()));
             puts(", ");

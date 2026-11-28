@@ -447,10 +447,11 @@ class RandomizeMarkVisitor final : public VNVisitor {
     }
 
     // The globally solved objects can be single handles or allocated elements of a
-    // dynamic array, queue or fixed array of handles.
+    // dynamic array, queue, fixed array or typed associative array of handles.
     static const AstClassRefDType* objectElementp(AstVar* varp) {
         AstNodeDType* dtp = varp->dtypep()->skipRefp();
-        if (VN_IS(dtp, DynArrayDType) || VN_IS(dtp, QueueDType) || VN_IS(dtp, UnpackArrayDType)) {
+        if (VN_IS(dtp, DynArrayDType) || VN_IS(dtp, QueueDType) || VN_IS(dtp, UnpackArrayDType)
+            || VN_IS(dtp, AssocArrayDType)) {
             dtp = dtp->subDTypep()->skipRefp();
         }
         return VN_CAST(dtp, ClassRefDType);
@@ -577,9 +578,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
             indexed = true;
             while (!VN_IS(dtp, ClassRefDType)) {
+                AstAssocArrayDType* const assocp = VN_CAST(dtp, AssocArrayDType);
                 AstVar* const idxp
                     = new AstVar{fl, VVarType::BLOCKTEMP, "__VobjectIdx" + cvtToStr(scopes.size()),
-                                 arrayp->findIntDType()};
+                                 assocp ? assocp->keyDTypep() : arrayp->findIntDType()};
                 idxp->usedLoopIdx(true);
                 AstForeachHeader* const headerp
                     = new AstForeachHeader{fl, arrayp->cloneTree(false), idxp};
@@ -590,6 +592,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
                     selp = new AstArraySel{fl, arrayp, indexp};
                 } else if (VN_IS(dtp, DynArrayDType)) {
                     selp = new AstDynArraySel{fl, arrayp, indexp};
+                } else if (assocp) {
+                    selp = new AstAssocSel{fl, arrayp, indexp};
                 } else {
                     selp = new AstQueueSel{fl, arrayp, indexp};
                 }

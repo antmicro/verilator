@@ -15,4 +15,11 @@ test.lint(verilator_flags2=['+define+RANDOM_INDEX'],
           fails=True,
           expect_filename=test.golden_filename)
 
+if not test.have_solver:
+    test.skip("No constraint solver installed")
+
+test.compile(verilator_flags2=['--binary'])
+
+test.execute()
+
 test.passes()

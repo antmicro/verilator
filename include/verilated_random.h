@@ -297,6 +297,7 @@ class VlRandomizer VL_NOT_FINAL {
     };
     std::map<std::string, std::shared_ptr<RowSize>> m_rowSizes;
     std::map<const void*, std::string> m_rowNames;  // Multiple paths can refer to the same row
+    std::set<std::string> m_referencedSizes;
     bool m_rowPhase = false;
     bool m_sizePhase = false;  // Solving for the array sizes, the arrays have their old sizes
     std::set<std::string> m_sizePhaseVars;  // Arrays being resized in this solve
@@ -1005,6 +1006,11 @@ public:
         m_sizePhaseVars.insert(sizes.begin(), sizes.end());
         m_rowPhase = false;
     }
+    std::string sizeReference(const char* name) {
+        if (m_sizePhase) m_referencedSizes.emplace(name);
+        return name;
+    }
+    bool usesSize(const std::string& name) const { return m_referencedSizes.count(name); }
     bool outerSizePhase() const { return m_sizePhase && !m_rowPhase; }
     void beginRowSizes() { m_rowPhase = true; }
     bool solveRowSizes(VlRNGReseeds& rngr) {

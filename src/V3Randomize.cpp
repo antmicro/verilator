@@ -463,6 +463,51 @@ class RandomizeMarkVisitor final : public VNVisitor {
         return funcp;
     }
 
+    // A state handle in a child may point back to the current randomization root.
+    // When it does, read the root's solver variable. Otherwise read the external object.
+    void rebindRootAliases(AstConstraint* constrp, AstClass* targetp, AstNodeExpr* ownerp) {
+        FileLine* const fl = constrp->fileline();
+        std::vector<AstNodeConstraintItem*> items;
+        for (AstNodeConstraintItem* const itemp : constrp->itemspList()) items.push_back(itemp);
+        for (AstNodeConstraintItem* itemp : items) {
+            VInsertionSet<AstVar*> links;
+            const auto linkFor = [&](AstMemberRef* memberp) -> AstMemberRef* {
+                AstMemberRef* const linkp = VN_CAST(memberp->fromp(), MemberRef);
+                if (!linkp || !linkp->fromp()->sameTree(ownerp)
+                    || linkp->varp()->rand().isRandomizable()
+                    || !memberp->varp()->rand().isRandomizable())
+                    return nullptr;
+                const AstClassRefDType* const dtypep
+                    = VN_CAST(linkp->dtypep()->skipRefp(), ClassRefDType);
+                return dtypep && AstClass::isClassExtendedFrom(targetp, dtypep->classp())
+                           ? linkp
+                           : nullptr;
+            };
+            itemp->foreach([&](AstMemberRef* memberp) {
+                if (AstMemberRef* const linkp = linkFor(memberp)) links.insert(linkp->varp());
+            });
+            for (AstVar* const linkVarp : links) {
+                AstNodeConstraintItem* const localp = itemp->cloneTree(false);
+                localp->foreach([&](AstMemberRef* memberp) {
+                    AstMemberRef* const linkp = linkFor(memberp);
+                    if (!linkp || linkp->varp() != linkVarp) return;
+                    memberp->replaceWith(
+                        new AstVarRef{fl, targetp, memberp->varp(), VAccess::READ});
+                    VL_DO_DANGLING(pushDeletep(memberp), memberp);
+                });
+                AstClassRefDType* const dtypep = new AstClassRefDType{fl, targetp, nullptr};
+                v3Global.rootp()->typeTablep()->addTypesp(dtypep);
+                AstEq* const eqp
+                    = new AstEq{fl, new AstMemberRef{fl, ownerp->cloneTree(false), linkVarp},
+                                new AstThisRef{fl, dtypep}};
+                VNRelinker handle;
+                itemp->unlinkFrBack(&handle);
+                itemp = new AstConstraintIf{fl, eqp, localp, itemp};
+                handle.relink(itemp);
+            }
+        }
+    }
+
     // Process a single constraint during nested constraint cloning
     void processNestedConstraint(AstConstraint* const constrp, AstVarRef* rootVarRefp,
                                  const std::vector<AstVar*>& newPath, AstClass* targetClassp,
@@ -576,6 +621,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(funcRefp), funcRefp);
         }
         funcRefps.clear();
+        rebindRootAliases(cloneConstrp, targetClassp, ownerp);
 
         AstConstraintIf* guardp = nullptr;
         AstConstraintIf* typeGuardp = nullptr;

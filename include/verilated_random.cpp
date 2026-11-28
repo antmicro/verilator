@@ -1841,6 +1841,7 @@ void VlRandomizer::clearConstraints() {
     for (const auto& entry : m_rowSizes) m_vars.erase(entry.first);
     m_rowSizes.clear();
     m_rowNames.clear();
+    m_referencedSizes.clear();
     m_constraints.clear();
     m_constraintVarNames.clear();
     m_constraintVarEnds.clear();

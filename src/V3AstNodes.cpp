@@ -2825,6 +2825,8 @@ AstNodeDType::CTypeRecursed AstNodeDType::cTypeRecurse(bool compound, bool packe
             info.m_type = "::VlNbaGenericQueue<" + EmitCUtil::symClassName() + ">";
         } else if (bdtypep->isForkSync()) {
             info.m_type = "::VlForkSync";
+        } else if (bdtypep->keyword() == VBasicDTypeKwd::MAILBOX_MESSAGE) {
+            info.m_type = "::VlMailboxMessage";
         } else if (bdtypep->isProcessRef()) {
             info.m_type = "::VlProcessRef";
         } else if (bdtypep->isRandomGenerator()) {

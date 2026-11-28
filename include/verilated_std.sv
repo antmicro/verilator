@@ -37,7 +37,7 @@
 package std;
   // IEEE 1800-specified standard "mailbox"
   class mailbox #(
-      type T
+      type T = /*verilator mailbox_type*/
   );
     protected int m_bound;
     protected T m_queue[$];
@@ -48,6 +48,10 @@ package std;
 
     function int num();
       return m_queue.size();
+    endfunction
+
+    local function bit type_matches(const ref T message);
+      return bit'($cpure("VL_MAILBOX_MATCHES(", m_queue[0], ", ", message, ")"));
     endfunction
 
     task put(T message);
@@ -71,12 +75,15 @@ package std;
       while (m_queue.size() == 0) begin
         wait (m_queue.size() > 0);
       end
+      if (!type_matches(message))
+        $fatal(1, "Mailbox get message type mismatch");
       message = m_queue.pop_front();
 `endif
     endtask
 
     function int try_get(ref T message);
       if (num() > 0) begin
+        if (!type_matches(message)) return -1;
         message = m_queue.pop_front();
         return 1;
       end
@@ -88,12 +95,15 @@ package std;
       while (m_queue.size() == 0) begin
         wait (m_queue.size() > 0);
       end
+      if (!type_matches(message))
+        $fatal(1, "Mailbox peek message type mismatch");
       message = m_queue[0];
 `endif
     endtask
 
     function int try_peek(ref T message);
       if (num() > 0) begin
+        if (!type_matches(message)) return -1;
         message = m_queue[0];
         return 1;
       end

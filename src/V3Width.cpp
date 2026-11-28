@@ -411,6 +411,9 @@ class WidthVisitor final : public VNVisitor {
     std::map<std::tuple<const AstNodeDType*, VAttrType, size_t>, AstVarRef*> m_tableMap;
     // Queues with given index type
     std::map<const AstNodeDType*, AstQueueDType*> m_queueDTypeIndexed;
+    // Runtime type tags identify SystemVerilog-equivalent message types.
+    std::vector<AstNodeDType*> m_mailboxTypes;
+    std::map<std::pair<AstNodeFTask*, AstNodeDType*>, AstNodeFTask*> m_mailboxAdapters;
     // Unpacked conversion types, keyed by element type and outer range
     std::map<std::pair<const AstNodeDType*, VNumRange>, AstUnpackArrayDType*>
         m_unpackedConversionDTypes;
@@ -6256,6 +6259,87 @@ class WidthVisitor final : public VNVisitor {
         // check-only solve so constraints are validated against the current
         // values of every rand member (IEEE 1800-2023 18.11).
     }
+    AstNodeFTask* mailboxAdapter(AstNodeFTaskRef* callp, AstVar* formalp) {
+        AstNodeFTask* const prototypep = callp->taskp();
+        AstArg* const argp = callp->argsp();
+        if (!argp || argp->nextp() || !argp->exprp()) return prototypep;
+        userIterate(argp->exprp(), WidthVP{SELF, BOTH}.p());
+        AstNodeDType* const dtypep = argp->exprp()->dtypep()->skipRefToEnump();
+        if (dtypep->basicp() && dtypep->basicp()->keyword() == VBasicDTypeKwd::MAILBOX_MESSAGE) {
+            return prototypep;  // Already boxed by the adapter.
+        }
+        if (dtypep->isAggregateType()) {
+            argp->v3error(
+                "Generic mailbox message must have a singular type (IEEE 1800-2023 15.4)");
+            return prototypep;
+        }
+        if (dtypep->isEvent()) v3Global.setAssignsEvents();
+        const auto key = std::make_pair(prototypep, dtypep);
+        const auto cached = m_mailboxAdapters.find(key);
+        if (cached != m_mailboxAdapters.end()) return cached->second;
+        size_t tag = 0;
+        for (; tag < m_mailboxTypes.size(); ++tag) {
+            AstNodeDType* const otherp = m_mailboxTypes[tag];
+            if (dtypep->matchingDType(otherp)) break;
+            if (!VN_IS(dtypep, EnumDType) && !VN_IS(otherp, EnumDType)
+                && dtypep->isIntegralOrPacked() && otherp->isIntegralOrPacked()
+                && isEquivalentDType(dtypep, otherp))
+                break;
+        }
+        if (tag == m_mailboxTypes.size()) m_mailboxTypes.push_back(dtypep);
+        const string name = prototypep->name() + "__Vmessage" + cvtToStr(m_mailboxAdapters.size());
+        FileLine* const flp = prototypep->fileline();
+        AstNodeFTask* wrapperp;
+        AstNodeFTaskRef* invokep;
+        if (AstFunc* const funcp = VN_CAST(prototypep, Func)) {
+            wrapperp = new AstFunc{flp, name, funcp->fvarp()->dtypep()};
+            invokep = new AstFuncRef{flp, funcp};
+        } else {
+            wrapperp = new AstTask{flp, name};
+            invokep = new AstTaskRef{flp, VN_AS(prototypep, Task)};
+        }
+        wrapperp->propagateAttrFrom(prototypep);
+        wrapperp->classMethod(true);
+        AstVar* const portp = new AstVar{flp, formalp->varType(), formalp->name(), dtypep};
+        portp->propagateWrapAttrFrom(formalp);
+        portp->funcLocal(true);
+        wrapperp->addDeclsp(portp);
+        AstVar* const boxp = new AstVar{flp, VVarType::BLOCKTEMP, "__Vboxed", formalp->dtypep()};
+        boxp->funcLocal(true);
+        wrapperp->addDeclsp(boxp);
+        const auto ref
+            = [flp](AstVar* varp, VAccess access) { return new AstVarRef{flp, varp, access}; };
+
+        // References carry only the expected type on entry. The shared FIFO method
+        // puts a value into the box only after a successful get or peek.
+        AstCExpr* const packp = new AstCExpr{flp, "::VlMailboxMessage{" + cvtToStr(tag + 1)};
+        if (!formalp->isRef()) {
+            packp->add(", ");
+            packp->add(ref(portp, VAccess::READ));
+        }
+        packp->add("}");
+        packp->dtypep(boxp->dtypep());
+        wrapperp->addStmtsp(new AstAssign{flp, ref(boxp, VAccess::WRITE), packp});
+        invokep->addArgsp(new AstArg{flp, "", ref(boxp, formalp->direction().pinAccess())});
+        if (wrapperp->fvarp()) {
+            wrapperp->addStmtsp(
+                new AstAssign{flp, ref(wrapperp->fvarp(), VAccess::WRITE), invokep});
+        } else {
+            wrapperp->addStmtsp(invokep->makeStmt());
+        }
+        if (formalp->isRef()) {
+            AstCStmt* const copyp = new AstCStmt{flp};
+            copyp->add(ref(boxp, VAccess::READ));
+            copyp->add(".copyTo(");
+            copyp->add(ref(portp, VAccess::READWRITE));
+            copyp->add(");");
+            wrapperp->addStmtsp(copyp);
+        }
+        prototypep->addNextHere(wrapperp);
+        m_memberMap.insert(m_containingClassFinder.find(prototypep), wrapperp);
+        m_mailboxAdapters.emplace(key, wrapperp);
+        return wrapperp;
+    }
     void methodCallClass(AstMethodCall* nodep, AstClassRefDType* adtypep) {
         // No need to width-resolve the class, as it was done when we did the child
         AstClass* const first_classp = adtypep->classp();
@@ -9041,7 +9125,17 @@ class WidthVisitor final : public VNVisitor {
         if (nodep->didWidth()) return;
         userIterate(nodep->taskp(), nullptr);
         //
-        // And do the arguments to the task/function too
+        for (AstNode* itemp = nodep->taskp()->declsp(); itemp; itemp = itemp->nextp()) {
+            AstVar* const varp = VN_CAST(itemp, Var);
+            if (!varp || !varp->isIO() || !varp->basicp()
+                || varp->basicp()->keyword() != VBasicDTypeKwd::MAILBOX_MESSAGE)
+                continue;
+            AstNodeFTask* const methodp = mailboxAdapter(nodep, varp);
+            nodep->taskp(methodp);
+            nodep->name(methodp->name());
+            if (!methodp->didWidth()) userIterate(methodp, nullptr);
+            break;
+        }
         do {
         reloop:
             // taskConnects may create a new task, and change nodep->taskp()

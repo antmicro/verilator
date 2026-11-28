@@ -825,8 +825,15 @@ class WidthVisitor final : public VNVisitor {
             iterateCheckBool(nodep, "Conditional Test", nodep->condp(), BOTH);
             // Determine sub expression widths only relying on what's in the subops
             //  CONTEXT_DET determined, but need data type for pattern assignments
-            userIterateAndNext(nodep->thenp(), WidthVP{m_vup->dtypeNullp(), PRELIM}.p());
-            userIterateAndNext(nodep->elsep(), WidthVP{m_vup->dtypeNullp(), PRELIM}.p());
+            // When one arm is an empty queue, type the other first to get its element type.
+            const bool elseFirst = VN_IS(nodep->thenp(), EmptyQueue);
+            userIterateAndNext(elseFirst ? nodep->elsep() : nodep->thenp(),
+                               WidthVP{m_vup->dtypeNullp(), PRELIM}.p());
+            AstNodeExpr* const firstp = elseFirst ? nodep->elsep() : nodep->thenp();
+            AstNodeExpr* const secondp = elseFirst ? nodep->thenp() : nodep->elsep();
+            userIterateAndNext(secondp, WidthVP{VN_IS(secondp, EmptyQueue) ? firstp->dtypep()
+                                                                           : m_vup->dtypeNullp(),
+                                               PRELIM}.p());
             // Calculate width of this expression.
             // First call (prelim()) m_vup->width() is probably zero, so we'll return
             //  the size of this subexpression only.
@@ -870,6 +877,10 @@ class WidthVisitor final : public VNVisitor {
                                                   << " is castable to the other one");
                     }
                 }
+            } else if ((VN_IS(thenDTypeSkippedp, QueueDType)
+                        || VN_IS(thenDTypeSkippedp, DynArrayDType))
+                       && thenDTypeSkippedp->similarDType(elseDTypeSkippedp)) {
+                nodep->dtypep(thenDTypep);
             } else if (thenDTypep->isDouble() || elseDTypep->isDouble()) {
                 nodep->dtypeSetDouble();
             } else if (thenDTypep->isString() || elseDTypep->isString()) {
@@ -1970,10 +1981,12 @@ class WidthVisitor final : public VNVisitor {
         // to remain unsized, and numbers to remain unsized to avoid backp() warnings
     }
     void visit(AstEmptyQueue* nodep) override {
-        // {} in a non-default assignment pattern item is an empty unpacked array concatenation
-        // (IEEE 1800-2023 10.8, 10.10.3)
+        // A conditional arm or a non-default pattern item can take the array type
+        // from its context (IEEE 1800-2023 10.8, 10.10.3).
         const AstPatternItem* const patp = VN_CAST(nodep->backp(), PatternItem);
-        if (patp && !patp->isDefault() && !patp->isConcat()) {
+        const AstCond* const condp = VN_CAST(nodep->backp(), Cond);
+        if ((patp && !patp->isDefault() && !patp->isConcat())
+            || (condp && (condp->thenp() == nodep || condp->elsep() == nodep))) {
             AstNodeDType* const vdtypep = m_vup->dtypeNullSkipRefp();
             if (AstNodeExpr* const newp = newConsDynArrayOrQueue(nodep->fileline(), vdtypep)) {
                 newp->dtypeFrom(vdtypep);

@@ -429,6 +429,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     std::unordered_set<const AstVar*>
         m_rootHandles;  // Child constraints belong to their declaring class
     ActiveSet m_constraintReceivers;  // Receiver classes whose child constraints were cloned
+    ActiveSet m_bulkModeClasses;  // Derived constraint modes already marked for a bulk setter
     ActiveSet m_globalMembers;  // Classes reached through a rand handle
     RandModeVars& m_modeVars;  // Records the original owner of each cloned constraint
     BaseToDerivedMap m_baseToDerivedMap;  // Mapping from base classes to classes that extend them
@@ -489,6 +490,35 @@ class RandomizeMarkVisitor final : public VNVisitor {
         ActiveSet visited;
         return !hierarchyReaches(m_constraintClassp, declClassp, visited);
     }
+    void markConstraintMode(AstClass* classp, AstConstraint* constrp) {
+        if (m_modeVars.isNestedConstraint(constrp)) return;
+        // An instance constraint and its overrides have one mode on the concrete receiver.
+        if (!constrp->isStatic()) {
+            for (AstClassExtends* ep = classp->extendsp(); ep; ep = ep->classp()->extendsp()) {
+                AstConstraint* const basep
+                    = VN_CAST(m_memberMap.findMember(ep->classp(), constrp->name()), Constraint);
+                if (basep && !basep->isStatic()) constrp = basep;
+            }
+        }
+        RandomizeMode mode = {};
+        mode.usesMode = true;
+        constrp->user1(mode.asUQuad);
+    }
+
+    // Bulk mode changes act on all instance constraints of the runtime object.
+    void markDerivedConstraintModes(AstClass* classp) {
+        if (!m_bulkModeClasses.insert(classp).second) return;
+        const auto children = m_allDerivedMap.find(classp);
+        if (children == m_allDerivedMap.end()) return;
+        for (AstClass* const derivedp : children->second) {
+            for (AstNode* const memberp : derivedp->memberspList()) {
+                AstConstraint* const constrp = VN_CAST(memberp, Constraint);
+                if (constrp && !constrp->isStatic()) markConstraintMode(derivedp, constrp);
+            }
+            markDerivedConstraintModes(derivedp);
+        }
+    }
+
     void markMembers(const AstClass* nodep) {
         for (const AstClass* classp = nodep; classp;
              classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr) {
@@ -1355,16 +1385,13 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 valid = false;
             }
             if (valid) {
-                RandomizeMode constraintMode = {};
-                constraintMode.usesMode = true;
                 if (constrp) {
-                    constrp->user1(constraintMode.asUQuad);
+                    markConstraintMode(VN_AS(constrp->aboveLoopp(), Class), constrp);
                 } else {
-                    classp->foreachMember([=](AstClass*, AstConstraint* constrp) {
-                        if (!m_modeVars.isNestedConstraint(constrp)) {
-                            constrp->user1(constraintMode.asUQuad);
-                        }
+                    classp->foreachMember([&](AstClass* declp, AstConstraint* memberp) {
+                        markConstraintMode(declp, memberp);
                     });
+                    markDerivedConstraintModes(classp);
                 }
             } else {
                 if (!nodep->argsp() && !VN_IS(nodep->backp(), StmtExpr)) {
@@ -2123,7 +2150,7 @@ class RandomizeVisitor final : public VNVisitor {
             bool hasConstraints = false;
             uint32_t randModeCount = 0;
             uint32_t staticRandModeCount = 0;
-            uint32_t constraintModeCount = 0;
+            std::map<string, uint32_t> instanceConstraintModes;
             uint32_t staticConstraintModeCount = 0;
             classp->foreachMember([&](AstClass*, AstNode* memberp) {
                 // SystemVerilog only allows single inheritance, so we don't need to worry about
@@ -2131,23 +2158,28 @@ class RandomizeVisitor final : public VNVisitor {
                 if (AstConstraint* const constrp = VN_CAST(memberp, Constraint)) {
                     hasConstraints = true;
                     if (m_modeVars.isNestedConstraint(constrp)) return;
-                    RandomizeMode constraintMode = {.asUQuad = memberp->user1()};
-                    if (!constraintMode.usesMode) return;
-                    if (constraintMode.index == 0) {
-                        // Use separate index counters for static vs non-static constraints
-                        if (constrp->isStatic()) {
-                            constraintMode.index = staticConstraintModeCount++;
+                    RandomizeMode mode = {.asUQuad = constrp->user1()};
+                    if (constrp->isStatic()) {
+                        if (!mode.usesMode) return;
+                        if (mode.index == 0) {
+                            mode.index = staticConstraintModeCount++;
                         } else {
-                            constraintMode.index = constraintModeCount++;
+                            staticConstraintModeCount = mode.index + 1;
                         }
-                        memberp->user1(constraintMode.asUQuad);
                     } else {
-                        if (constrp->isStatic()) {
-                            staticConstraintModeCount = constraintMode.index + 1;
-                        } else {
-                            constraintModeCount = constraintMode.index + 1;
+                        // foreachMember visits base declarations first. Each override shares
+                        // the original declaration's mode, including when accessed via a base
+                        // handle.
+                        if (mode.usesMode) {
+                            instanceConstraintModes.emplace(constrp->name(),
+                                                            instanceConstraintModes.size());
                         }
+                        const auto it = instanceConstraintModes.find(constrp->name());
+                        if (it == instanceConstraintModes.end()) return;
+                        mode.usesMode = true;
+                        mode.index = it->second;
                     }
+                    constrp->user1(mode.asUQuad);
                 } else if (AstVar* const varp = VN_CAST(memberp, Var)) {
                     if (varp->rand().isRandomizable()) {
                         if (AstClass* const childp = handleClassp(varp)) {
@@ -2206,9 +2238,9 @@ class RandomizeVisitor final : public VNVisitor {
                 AstVar* const randModeVarp = getCreateRandModeVar(classp);
                 makeModeInit(randModeVarp, classp, randModeCount);
             }
-            if (constraintModeCount > 0) {
+            if (!instanceConstraintModes.empty()) {
                 AstVar* const constraintModeVarp = getCreateConstraintModeVar(classp);
-                makeModeInit(constraintModeVarp, classp, constraintModeCount);
+                makeModeInit(constraintModeVarp, classp, instanceConstraintModes.size());
             }
             if (staticConstraintModeCount > 0) {
                 AstVar* const staticConstraintModeVarp = getCreateStaticConstraintModeVar(classp);
@@ -2853,13 +2885,7 @@ class RandomizeVisitor final : public VNVisitor {
         AstTask* const taskp = new AstTask{fl, name};
         taskp->classMethod(true);
         taskp->recursive(true);  // Rand handles can form cycles through a dynamic subtype.
-        AstCDType* const dtypep = new AstCDType{fl, "std::set<const void*>"};
-        v3Global.rootp()->typeTablep()->addTypesp(dtypep);
-        AstVar* const visitedp = new AstVar{fl, VVarType::MEMBER, "__Vvisited", dtypep};
-        visitedp->direction(VDirection::REF);
-        visitedp->funcLocal(true);
-        visitedp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
-        taskp->addDeclsp(visitedp);
+        newVisitedArg(taskp);
         classp->addMembersp(taskp);
         m_memberMap.insert(classp, taskp);
         return taskp;
@@ -2931,15 +2957,7 @@ class RandomizeVisitor final : public VNVisitor {
                 callp->dtypeSetVoid();
                 bodyp = AstNode::addNextNull(bodyp, callp->makeStmt());
             }
-            AstCExpr* const firstp = new AstCExpr{fl};
-            firstp->add(new AstVarRef{fl, visitedp, VAccess::READWRITE});
-            firstp->add(".insert(");
-            firstp->add(receiverp->cloneTree(false));
-            firstp->add(".operator->()).second");
-            firstp->dtypeSetBit();
-            AstNodeExpr* const nonnullp
-                = new AstNeq{fl, receiverp, new AstConst{fl, AstConst::Null{}}};
-            bodyp = new AstIf{fl, new AstLogAnd{fl, nonnullp, firstp}, bodyp};
+            bodyp = visitObjectOnce(receiverp, visitedp, bodyp);
             if (headerp) bodyp = new AstForeach{fl, headerp, bodyp};
             callbackTaskp->addStmtsp(wrapIfRandMode(classp, memberVarp, bodyp));
         });

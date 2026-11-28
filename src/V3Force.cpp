@@ -163,6 +163,8 @@ private:
     ForceHelperVarsByVar& m_forceHelperVarsByVar;
     std::vector<VarForceInfo> m_varInfos;  // Indexed by stable variable ID
     std::unordered_map<AstVarScope*, int> m_varToId;
+    // Writable aliases have separate deposit storage, but a whole-net force is immediate.
+    std::unordered_map<AstVarScope*, std::vector<AstVarScope*>> m_forceAliases;
     std::unordered_set<AstVar*> m_clockedWrites;
     std::unordered_map<AstVar*, std::vector<ForceInfo*>> m_rhsDepToForces;
     std::unordered_map<AstScope*, ScopeVarCache> m_scopeVarCaches;
@@ -179,6 +181,24 @@ public:
         , m_permanentlyProtected{permanentlyProtected}
         , m_forceRdUpdateBuilt{forceRdUpdateBuilt} {}
     VL_UNCOPYABLE(ForceState);
+
+    void collectForceAliases(AstNetlist* nodep) {
+        nodep->foreach([&](AstVarScope* vscp) {
+            if (AstVarScope* const targetp = vscp->forceTargetp()) {
+                m_forceAliases[targetp].push_back(vscp);
+            }
+        });
+    }
+
+    void refreshForceAliases(const VarForceInfo& info, AstNode* stmtp) const {
+        const auto it = m_forceAliases.find(info.m_varVscp);
+        if (it == m_forceAliases.end()) return;
+        for (AstVarScope* const aliasp : it->second) {
+            FileLine* const flp = stmtp->fileline();
+            stmtp->addNext(new AstAssign{flp, new AstVarRef{flp, aliasp, VAccess::WRITE},
+                                         new AstVarRef{flp, info.m_varVscp, VAccess::READ}});
+        }
+    }
 
     // STATIC METHODS
     static AstConst* makeZeroConst(AstNode* nodep, int width) {
@@ -1257,6 +1277,7 @@ class ForceConvertVisitor final : public VNVisitor {
         if (varInfop->m_forceRdVscp && !info.m_skipRdRefresh) {
             stmtp->addNextHere(m_state.createForceRdUpdateStmt(*varInfop));
         }
+        if (!info.m_isExternal) m_state.refreshForceAliases(*varInfop, rhsAssignp);
         nodep->replaceWith(rhsAssignp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
@@ -1380,6 +1401,7 @@ class ForceConvertVisitor final : public VNVisitor {
         if (varInfop->m_forceRdVscp)
             stmtListp->addNext(m_state.createForceRdUpdateStmt(*varInfop));
 
+        m_state.refreshForceAliases(*varInfop, stmtListp);
         nodep->replaceWith(stmtListp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
@@ -1696,6 +1718,7 @@ static void forceAllImpl(AstNetlist* nodep, ForceState::ForceHelperVarsByVar& he
     UINFO(2, __FUNCTION__ << ":\n");
     if (!v3Global.hasForceableSignals()) return;
     ForceState state{false, helperVars, permanentlyProtected, forceRdUpdateBuilt};
+    state.collectForceAliases(nodep);
     { ForceDiscoveryVisitor{nodep, state}; }
     state.finalizeRhsVars();
     { ForceConvertVisitor{nodep, state}; }
@@ -1752,11 +1775,14 @@ void V3Force::forceAndAssignAll(AstNetlist* nodep) {
     // Keep only the public controls. A private backing net may be optimized away.
     nodep->foreach([](AstVarScope* vscp) {
         if (AstVarScope* const targetp = vscp->forceTargetp()) {
-            AstVar* const varp = targetp->varp();
-            UASSERT_OBJ(varp->forceEnVarp() && varp->forceValVarp(), varp, "Missing force controls");
-            vscp->scopep()->addForceAliasp(new AstForceAliasInfo{
-                vscp->fileline(), vscp->varp(), varp->forceEnVarp(), varp->forceValVarp(),
-                targetp->scopep()});
+            if (v3Global.opt.vpi()) {
+                AstVar* const varp = targetp->varp();
+                UASSERT_OBJ(varp->forceEnVarp() && varp->forceValVarp(), varp,
+                            "Missing force controls");
+                vscp->scopep()->addForceAliasp(new AstForceAliasInfo{
+                    vscp->fileline(), vscp->varp(), varp->forceEnVarp(), varp->forceValVarp(),
+                    targetp->scopep()});
+            }
             vscp->forceTargetp(nullptr);
         }
     });

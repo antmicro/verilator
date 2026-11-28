@@ -255,6 +255,10 @@ class DescopeVisitor final : public VNVisitor {
         UINFO(9, "  refout " << nodep << " selfPtr=" << nodep->selfPointer().asString());
     }
     void visit(AstCCall* nodep) override {
+        // The schedule now accounts for the accesses performed inside the called function.
+        if (AstNodeExpr* const accessesp = nodep->accessesp()) {
+            VL_DO_DANGLING(accessesp->unlinkFrBackWithNext()->deleteTree(), accessesp);
+        }
         // UINFO(9, "       " << nodep);
         iterateChildren(nodep);
         // Convert the hierch name

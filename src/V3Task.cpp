@@ -35,6 +35,7 @@
 #include "V3Control.h"
 #include "V3EmitCBase.h"
 #include "V3Graph.h"
+#include "V3Hasher.h"
 #include "V3LanguageWords.h"
 #include "V3SharedTmps.h"
 #include "V3Stats.h"
@@ -507,6 +508,7 @@ class TaskVisitor final : public VNVisitor {
     AstScope* m_scopep = nullptr;  // Current scope
     AstNode* m_insStmtp = nullptr;  // Where to insert statement
     bool m_inSensesp = false;  // Are we under a senitem?
+    std::unordered_set<AstCFunc*>& m_outlinedFuncs;  // HDL functions with static call targets
     // Variables created by createVarScope, shared by instances
     V3SharedTmps m_funcTmps{"__Vfunc", VVarType::BLOCKTEMP};  // For function calls
     AstForkItem* m_forkItemp = nullptr;
@@ -2310,7 +2312,11 @@ class TaskVisitor final : public VNVisitor {
             // or interface-local member access, which is not truly external).
             // Will likely not schedule correctly.
             // TODO: Why not if recursive? It will not work ...
-            if (noInline && !nodep->classMethod() && !nodep->recursive()) {
+            const bool trackAccesses = noInline && nodep->verilogFunction()
+                                       && !nodep->classMethod() && !nodep->recursive()
+                                       && !nodep->taskPublic() && !nodep->dpiExport()
+                                       && !nodep->dpiImport() && !needsNonInlineCFunc;
+            if (noInline && !trackAccesses && !nodep->classMethod() && !nodep->recursive()) {
                 if (AstNode* const impurep = m_statep->checkImpure(nodep)) {
                     if (!isIfaceLocalImpure(nodep, impurep)) {
                         nodep->v3warn(IMPURE, "Unsupported: External variable referenced by "
@@ -2333,6 +2339,7 @@ class TaskVisitor final : public VNVisitor {
                 if (nodep->isConstructor()) m_statep->remapFuncClassp(nodep, clonedFuncp);
                 const bool makeNonInlineFunc = noInline || needsNonInlineCFunc;
                 if (AstCFunc* const cfuncp = makeUserFunc(clonedFuncp, makeNonInlineFunc)) {
+                    if (trackAccesses) m_outlinedFuncs.insert(cfuncp);
                     nodep->addNextHere(cfuncp);
                     if (nodep->dpiImport() || makeNonInlineFunc) {
                         m_statep->ftaskCFuncp(nodep, cfuncp);
@@ -2417,8 +2424,10 @@ class TaskVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    TaskVisitor(AstNetlist* nodep, TaskStateVisitor* statep)
-        : m_statep{statep} {
+    TaskVisitor(AstNetlist* nodep, TaskStateVisitor* statep,
+                std::unordered_set<AstCFunc*>& outlinedFuncs)
+        : m_statep{statep}
+        , m_outlinedFuncs{outlinedFuncs} {
         iterate(nodep);
     }
     ~TaskVisitor() {
@@ -2426,6 +2435,103 @@ public:
         V3Stats::addStat("Optimizations, Function getters replaced with reads", m_statGetters);
         V3Stats::addStat("Optimizations, Hierarchical DPI wrappers with costs",
                          m_statHierDpisWithCosts);
+    }
+};
+
+//######################################################################
+static bool canDispatchTo(const AstNodeCCall* callp, const AstCFunc* calleep) {
+    if (callp->funcp() == calleep) return true;
+    const AstCMethodCall* const methodp = VN_CAST(callp, CMethodCall);
+    if (!methodp) return true;
+    const AstClassRefDType* const refp
+        = VN_CAST(methodp->fromp()->dtypep()->skipRefp(), ClassRefDType);
+    const AstClass* const ownerp = VN_CAST(calleep->scopep()->modp(), Class);
+    if (!refp || !ownerp) return true;
+    const AstClass* const receiverp = refp->classp();
+    // Concrete class inheritance is single. Interface references can instead denote an
+    // object implementing several independently declared interfaces.
+    return receiverp->isInterfaceClass() || ownerp->isInterfaceClass()
+           || AstClass::isClassRelated(ownerp, receiverp);
+}
+
+// After task lowering, all inlined bodies and all static call targets are available.
+// Publish nonlocal reads and writes at each call for dependency analysis. These
+// expressions are compile-time annotations and are discarded after scheduling.
+class TaskNonlocalAccesses final {
+    using Accesses = std::vector<AstNodeExpr*>;
+    using Seen = std::unordered_multimap<V3Hash, AstNodeExpr*>;
+    std::unique_ptr<V3CallTargets>
+        m_targetsp;  // Possible callees when collecting nonlocal accesses
+
+    // Each reachable body contributes once, including for recursive virtual overrides.
+    // Keep references into the original trees until every summary has been computed.
+    void summarize(AstCFunc* rootp, Accesses& accesses) {
+        Seen seen;
+        std::unordered_set<AstCFunc*> visited;
+        std::vector<AstCFunc*> work{rootp};
+        while (!work.empty()) {
+            AstCFunc* const funcp = work.back();
+            work.pop_back();
+            if (!visited.insert(funcp).second) continue;
+            collect(funcp, accesses, seen);
+            funcp->foreach([&](AstNodeCCall* callp) {
+                if (!m_targetsp) m_targetsp = V3CallTargets::build();
+                for (AstCFunc* const targetp : m_targetsp->getTargets(callp)) {
+                    if (canDispatchTo(callp, targetp)) work.push_back(targetp);
+                }
+            });
+        }
+    }
+
+    static void collect(AstCFunc* funcp, Accesses& accesses, Seen& seen) {
+        funcp->foreach([&](AstVarRef* refp) {
+            AstVarScope* const vscp = refp->varScopep();
+            if (!vscp || vscp->varp()->isFuncLocal() || vscp->varp()->isParam()
+                || vscp->varp()->constPoolEntry() || VN_IS(vscp->scopep()->modp(), Class)) {
+                return;
+            }
+            // Only static selects refine the accessed storage. A dynamic index is itself
+            // visited as a read, and is never evaluated a second time at the call site.
+            AstNodeExpr* accessp = refp;
+            while (AstNode* const parentp = accessp->backp()) {
+                if (const AstSel* const selp = VN_CAST(parentp, Sel)) {
+                    if (selp->fromp() != accessp || !VN_IS(selp->lsbp(), Const)) break;
+                } else if (const AstArraySel* const selp = VN_CAST(parentp, ArraySel)) {
+                    if (selp->fromp() != accessp || !VN_IS(selp->bitp(), Const)) break;
+                } else if (const AstStructSel* const selp = VN_CAST(parentp, StructSel)) {
+                    if (selp->fromp() != accessp) break;
+                } else {
+                    break;
+                }
+                accessp = VN_AS(parentp, NodeExpr);
+            }
+            const V3Hash hash = V3Hasher::uncachedHash(accessp);
+            const auto range = seen.equal_range(hash);
+            for (auto it = range.first; it != range.second; ++it) {
+                if (accessp->sameTree(it->second)) return;
+            }
+            seen.emplace(hash, accessp);
+            accesses.push_back(accessp);
+        });
+    }
+
+public:
+    TaskNonlocalAccesses(AstNetlist* rootp, const std::unordered_set<AstCFunc*>& outlinedFuncs) {
+        if (outlinedFuncs.empty()) return;
+        std::vector<AstCCall*> calls;
+        std::unordered_map<AstCFunc*, Accesses> summaries;
+        rootp->foreach([&](AstCCall* callp) {
+            AstCFunc* const funcp = callp->funcp();
+            if (!outlinedFuncs.count(funcp)) return;
+            calls.push_back(callp);
+            const auto pair = summaries.emplace(funcp, Accesses{});
+            if (pair.second) summarize(funcp, pair.first->second);
+        });
+        for (AstCCall* const callp : calls) {
+            for (AstNodeExpr* const accessp : summaries.at(callp->funcp())) {
+                callp->addAccessesp(accessp->cloneTree(false));
+            }
+        }
     }
 };
 
@@ -3013,20 +3119,6 @@ class TaskFinish final {
         assignp->lhsp(new AstVarRef{flp, vscp, VAccess::WRITE});
         assignp->addNextHere(new AstAssign{flp, destp, new AstVarRef{flp, vscp, VAccess::READ}});
     }
-    static bool canDispatchTo(const AstNodeCCall* callp, const AstCFunc* calleep) {
-        if (callp->funcp() == calleep) return true;
-        const AstCMethodCall* const methodp = VN_CAST(callp, CMethodCall);
-        if (!methodp) return true;
-        const AstClassRefDType* const refp
-            = VN_CAST(methodp->fromp()->dtypep()->skipRefp(), ClassRefDType);
-        const AstClass* const ownerp = VN_CAST(calleep->scopep()->modp(), Class);
-        if (!refp || !ownerp) return true;
-        const AstClass* const receiverp = refp->classp();
-        // Concrete class inheritance is single. Interface references can instead denote an
-        // object implementing several independently declared interfaces.
-        return receiverp->isInterfaceClass() || ownerp->isInterfaceClass()
-               || AstClass::isClassRelated(ownerp, receiverp);
-    }
     void insertExit(AstNodeStmt* stmtp, bool direct) {
         // At the end of the activation falling through already performs the required unwind.
         // Fork joins and expressions have their own continuations; enclosingExit handles them.
@@ -3111,10 +3203,12 @@ public:
 
 void V3Task::taskAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
+    std::unordered_set<AstCFunc*> outlinedFuncs;
     {
         TaskStateVisitor visitors{nodep};
-        const TaskVisitor visitor{nodep, &visitors};
-    }  // Destruct before checking
+        const TaskVisitor visitor{nodep, &visitors, outlinedFuncs};
+    }  // Destruct before analyzing the final function bodies
+    const TaskNonlocalAccesses accesses{nodep, outlinedFuncs};
     const TaskFinish finish{nodep};
     V3Global::dumpCheckGlobalTree("task", 0, dumpTreeEitherLevel() >= 3);
 }

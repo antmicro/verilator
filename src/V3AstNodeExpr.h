@@ -5249,6 +5249,7 @@ public:
 
 // === AstNodeCCall ===
 class AstCCall final : public AstNodeCCall {
+    // @astgen op3 := accessesp : List[AstNodeExpr]  // Nonlocal HDL accesses for scheduling
     // C++ function call
     VSelfPointerText m_selfPointer
         = VSelfPointerText{VSelfPointerText::Empty()};  // Output code object

@@ -143,6 +143,7 @@ public:
     std::string name() const { return m_name; }
     int width() const { return m_width; }
     int dimension() const { return m_dimension; }
+    void* storagep() const { return m_datap; }  // Identity of the scalar or whole container
     virtual void* datap(int /*idx*/) const { return m_datap; }
     std::uint32_t randModeIdx() const { return m_randModeIdx; }
     bool randModeIdxNone() const { return randModeIdx() == std::numeric_limits<unsigned>::max(); }

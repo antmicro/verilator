@@ -30,6 +30,8 @@ module t (
     cyc <= cyc + 1;
     crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};
     if (cyc == 99) begin
+      // Let this clock's assertion actions complete before final reads their counters.
+      @(negedge clk);
       $write("*-* All Finished *-*\n");
       $finish;
     end
@@ -67,6 +69,8 @@ module t (
     `checkd(f_var, 7);
     `checkd(f_ieee, 41);
     `checkd(f_collapse, 0);
-    `checkd(f_over, 84);
+    // The NBA update of cyc enables clock 1. The 94 failed attempts end on
+    // 85 distinct clocks; nonblocking increments on the same clock coalesce.
+    `checkd(f_over, 85);
   end
 endmodule

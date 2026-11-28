@@ -8,9 +8,6 @@
 %Error-UNSUPPORTED: t/t_cover_sys_unsup.v:20:9: Unsupported: IEEE 1800-2005 reserved word not implemented: '$get_coverage'
    20 |     r = $get_coverage();
       |         ^~~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_cover_sys_unsup.v:22:5: Unsupported: IEEE 1800-2005 reserved word not implemented: '$set_coverage_db_name'
-   22 |     $set_coverage_db_name("filename");
-      |     ^~~~~~~~~~~~~~~~~~~~~
 %Error-UNSUPPORTED: t/t_cover_sys_unsup.v:24:9: Unsupported: IEEE 1800-2005 reserved word not implemented: '$coverage_save'
    24 |     i = $coverage_save(coverage_type, "filename");
       |         ^~~~~~~~~~~~~~

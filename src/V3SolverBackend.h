@@ -30,6 +30,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class V3UniqueNames;
@@ -83,6 +84,7 @@ class RandModeVars final {
         AstFunc* scalarTagp;
         uint32_t scalarTag;
     };
+    std::unordered_set<const AstVar*> m_rootAliasSizes;
 
 public:
     struct ReceiverType final {
@@ -119,6 +121,7 @@ public:
     void addConstraintOrigin(AstConstraint* copyp, AstConstraint* declp, AstVar* rootp,
                              const std::vector<AstVar*>& path, AstConstraintIf* guardp,
                              AstConstraintIf* typeGuardp, AstFunc* tagp, unsigned tag);
+    void markRootAliasSize(const AstVar* varp) { m_rootAliasSizes.insert(varp); }
     AstVar* receiverSlot(AstClass* classp) const {
         const auto it = m_receiverSlots.find(classp);
         return it == m_receiverSlots.end() ? nullptr : it->second;
@@ -143,6 +146,7 @@ public:
         return m_receiverGraphs.at(rootp);
     }
     size_t receiverIndex(AstVar* listp) const { return m_receiverTargets.at(listp); }
+    bool hasRootAliasSize(const AstVar* varp) const { return m_rootAliasSizes.count(varp); }
     bool isNestedConstraint(const AstConstraint* constrp) const {
         return m_constraintOrigins.count(constrp);
     }

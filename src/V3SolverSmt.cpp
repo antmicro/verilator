@@ -37,6 +37,7 @@
 //  AstConstraint::user2p() -> AstTask*. Pointer to constraint setup procedure
 //  AstConstraint::user3p() -> AstTask*. Pointer to resize procedure
 //  AstConstraintIf::user4() -> bool. Guard of a globally solved array element
+//  AstVarRef::user4() -> bool. Source size expression, excluding synthetic size bounds
 //  AstCMethodHard::user4() -> bool. Row size treated as state under an optional constraint
 //  AstVar::user4p()        -> AstVar*.  Size variable for constrained queues
 //
@@ -222,7 +223,9 @@ public:
         const AstConst* const nullp = neqp ? VN_CAST(neqp->rhsp(), Const) : nullptr;
         const bool handleGuard = nullp && nullp->num().isNull()
                                  && VN_IS(neqp->lhsp()->dtypep()->skipRefp(), ClassRefDType);
-        return handleGuard || nodep->user4();
+        const AstEq* const eqp = VN_CAST(nodep->condp(), Eq);
+        const bool rootAlias = eqp && VN_IS(eqp->rhsp(), ThisRef);
+        return handleGuard || rootAlias || nodep->user4();
     }
 
     // A solve-before item orders variables; it does not constrain container size.
@@ -289,6 +292,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     std::unordered_set<const AstVar*> m_receiverFields;
 
     const std::set<const AstFunc*>& m_hiddenFunctions;  // Base bodies with another implementation
+    const std::set<AstVar*>& m_backrefSizeVars;  // Size proxies with a conditional owner
     AstClass* const m_classp;  // Class being processed
     AstBegin* const m_inlineInitBlockp;  // Block to add write_var calls to
                                          // (may be null, then new() is used)
@@ -1797,6 +1801,18 @@ class ConstraintExprVisitor final : public VNVisitor {
         // from reformatting the SMT variable name into a hex literal
         AstNodeExpr* exprp = new AstSFormatF{
             nodep->fileline(), m_nestedAccessp ? m_varNames.name(nodep) : smtName, false, nullptr};
+        if (nodep->user4() && m_backrefSizeVars.count(varp)) {
+            // Record a real size expression only when the enclosing constraint is active.
+            // The nonnegative bound on a size proxy is a domain, not a reason to resize.
+            FileLine* const fl = nodep->fileline();
+            AstCExpr* const namep = new AstCExpr{fl};
+            namep->dtypep(nodep->findStringDType());
+            namep->add(new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp,
+                                     VAccess::READWRITE});
+            namep->add(".sizeReference(\"" + smtName + "\")");
+            exprp->deleteTree();
+            exprp = new AstSFormatF{fl, "%s", false, namep};
+        }
         if (!randMode.usesMode) {
             // Global constraints keep nodep alive for write_var processing
             if (!isGlobalConstrained) VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -4430,10 +4446,10 @@ public:
     // CONSTRUCTORS
     explicit ConstraintExprVisitor(
         const RandomizeVarNames& varNames, const std::set<const AstFunc*>& hiddenFunctions,
-        AstClass* classp, VMemberMap& memberMap, AstNode* nodep, AstBegin* inlineInitp,
-        AstVar* genp, AstVar* randModeVarp, std::set<std::string>& writtenVars,
-        uint32_t* uniqueConstraintIdp, V3UniqueNames& uniqueNames,
-        AstNodeFTask* memberrefInitTaskp = nullptr,
+        const std::set<AstVar*>& backrefSizeVars, AstClass* classp, VMemberMap& memberMap,
+        AstNode* nodep, AstBegin* inlineInitp, AstVar* genp, AstVar* randModeVarp,
+        std::set<std::string>& writtenVars, uint32_t* uniqueConstraintIdp,
+        V3UniqueNames& uniqueNames, AstNodeFTask* memberrefInitTaskp = nullptr,
         VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
         AstNodeFTask* prepareConstrainedArraysp = nullptr,
         AstNodeFTask* constrSetupTaskp = nullptr, std::vector<AstNode*>* nativeBlocksp = nullptr,
@@ -4442,6 +4458,7 @@ public:
         , m_receiverListp{receiverListp}
         , m_receiverSlotp{receiverSlotp}
         , m_hiddenFunctions{hiddenFunctions}
+        , m_backrefSizeVars{backrefSizeVars}
         , m_classp{classp}
         , m_inlineInitBlockp{inlineInitp}
         , m_memberrefInitTaskp{memberrefInitTaskp}
@@ -4489,6 +4506,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         bool empty() const { return storage.empty(); }
     };
     std::map<AstClass*, RowArrays> m_rowArrays;
+    std::set<AstVar*> m_backrefSizeVars;  // Root shapes constrained through a child back-reference
     std::map<AstClass*, VInsertionSet<AstVar*>> m_resizedArrays;  // Resized by class constraints
     // A nested array's size belongs to the object being solved. Keep its receiver for
     // the resize and rand_mode checks; two members of the same class can have different sizes.
@@ -4702,10 +4720,11 @@ class SolverSmtLowering final : public V3SolverLowering {
     AstVar* phaseSizeVar(AstVar* keyp) const {
         return m_nestedSizeTargets.count(keyp) ? keyp : VN_AS(keyp->user4p(), Var);
     }
-    static AstVarRef* newSizeRef(FileLine* fl, AstVar* sizep) {
+    static AstVarRef* newSizeRef(FileLine* fl, AstVar* sizep, bool sourceUse = false) {
         AstVarRef* const refp
             = new AstVarRef{fl, VN_AS(sizep->user2p(), NodeModule), sizep, VAccess::READ};
         refp->user1(true);
+        refp->user4(sourceUse);
         return refp;
     }
     static AstConstraintExpr* sizeDomainConstraint(FileLine* fl, AstVar* sizep,
@@ -5486,7 +5505,14 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstNodeExpr* const arrRefp = targetp
                                          ? static_cast<AstNodeExpr*>(targetp->cloneTree(false))
                                          : new AstVarRef{fl, arrClassp, arrVarp, VAccess::READ};
-        AstNodeExpr* const modep = newAccessGate(arrRefp, false, randModeVarp, fl);
+        AstNodeExpr* modep = newAccessGate(arrRefp, false, randModeVarp, fl);
+        if (m_backrefSizeVars.count(phaseSizeVar(keyp))) {
+            AstCExpr* const usedp = new AstCExpr{fl};
+            usedp->dtypeSetBit();
+            usedp->add(new AstVarRef{fl, VN_AS(genp->user2p(), NodeModule), genp, VAccess::READ});
+            usedp->add(".usesSize(\"" + phaseSizeVar(keyp)->name() + "\")");
+            modep = new AstLogAnd{fl, modep, usedp};
+        }
         if (VN_IS(modep, Const) && VN_AS(modep, Const)->isOne()) {
             pushDeletep(modep);
             pushDeletep(arrRefp);
@@ -5985,6 +6011,10 @@ public:
             if (queueVarRefp) {
                 sizeVarp = createOrGetSizeVar(queueVarRefp->varp(), fl, nodep->findIntDType(),
                                               wasCreated);
+                if (m_modeVars.hasRootAliasSize(queueVarRefp->varp())) {
+                    m_backrefSizeVars.insert(sizeVarp);
+                }
+
             } else if (memberp && nodep->method() == VCMethod::DYN_SIZE) {
                 sizeVarp = nestedSizeVar(classp, memberp, wasCreated);
             }
@@ -6015,7 +6045,7 @@ public:
             if (wasCreated || needsResize) {
                 constrp->addItemsp(sizeDomainConstraint(fl, sizeVarp, arrayDTypep));
             }
-            nodep->replaceWith(newSizeRef(fl, sizeVarp));
+            nodep->replaceWith(newSizeRef(fl, sizeVarp, true));
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
         }
     }
@@ -6062,6 +6092,7 @@ public:
                     std::vector<AstNode*> nativeBlocks;
                     ConstraintExprVisitor{m_modeVars.varNames,
                                           m_hiddenFunctions,
+                                          m_backrefSizeVars,
                                           classp,
                                           m_memberMap,
                                           holderp->declsp(),
@@ -6391,7 +6422,7 @@ public:
                     resizep->dtypep(methodp->findVoidDType());
                     resizeStmtsp = AstNode::addNext(resizeStmtsp, new AstStmtExpr{fl, resizep});
                 }
-                methodp->replaceWith(newSizeRef(fl, sizeVarp));
+                methodp->replaceWith(newSizeRef(fl, sizeVarp, true));
                 VL_DO_DANGLING(methodp->deleteTree(), methodp);
             }
         }
@@ -6409,11 +6440,20 @@ public:
         // class-level size-constrained arrays.
         VInsertionSet<AstVar*> allSizeArrays;
         expandUniqueElementList(holderp->declsp());
-        ConstraintExprVisitor{
-            m_modeVars.varNames, m_hiddenFunctions,     classp,        m_memberMap,
-            holderp->declsp(),   setupBlockp,           localGenp,     randModeVarp,
-            m_writtenVars,       &m_uniqueConstraintId, m_uniqueNames, nullptr,
-            &allSizeArrays};
+        ConstraintExprVisitor{m_modeVars.varNames,
+                              m_hiddenFunctions,
+                              m_backrefSizeVars,
+                              classp,
+                              m_memberMap,
+                              holderp->declsp(),
+                              setupBlockp,
+                              localGenp,
+                              randModeVarp,
+                              m_writtenVars,
+                              &m_uniqueConstraintId,
+                              m_uniqueNames,
+                              nullptr,
+                              &allSizeArrays};
         SmtUtil::replaceWithLowered(holderp);
 
         // A with-block touching a size-constrained array (class-level, or made so by
@@ -6584,6 +6624,7 @@ public:
             randomizeFuncp->addStmtsp(elementSetupBlockp);
             ConstraintExprVisitor{m_modeVars.varNames,
                                   m_hiddenFunctions,
+                                  m_backrefSizeVars,
                                   classp,
                                   m_memberMap,
                                   capturedClonep->declsp(),
@@ -7346,9 +7387,9 @@ public:
         expandUniqueElementList(holderp->declsp());
         if (rows.depth) addShapeDomain(holderp->declsp(), stdrandp);
         ConstraintExprVisitor{
-            m_modeVars.varNames, m_hiddenFunctions, nullptr, m_memberMap,   holderp->declsp(),
-            setupBlockp,         stdrandp,          nullptr, m_writtenVars, &m_uniqueConstraintId,
-            m_uniqueNames,       nullptr,           &arrays};
+            m_modeVars.varNames,   m_hiddenFunctions, m_backrefSizeVars, nullptr, m_memberMap,
+            holderp->declsp(),     setupBlockp,       stdrandp,          nullptr, m_writtenVars,
+            &m_uniqueConstraintId, m_uniqueNames,     nullptr,           &arrays};
         SmtUtil::replaceWithLowered(holderp);
         if (priorSetupp) setupBlockp->addStmtsp(priorSetupp);
 

@@ -589,6 +589,156 @@ class RandomizeMarkVisitor final : public VNVisitor {
         return funcp;
     }
 
+    // A path through state handles and known indices can identify the randomization root.
+    static bool isStateRootLink(AstNodeExpr* pathp, AstClass* targetp, AstNodeExpr* ownerp) {
+        const AstClassRefDType* const dtypep = VN_CAST(pathp->dtypep()->skipRefp(), ClassRefDType);
+        if (!dtypep || !AstClass::isClassExtendedFrom(targetp, dtypep->classp())
+            || pathp->sameTree(ownerp))
+            return false;
+        while (!pathp->sameTree(ownerp)) {
+            if (AstMemberRef* const partp = VN_CAST(pathp, MemberRef)) {
+                if (partp->varp()->rand().isRandomizable()) return false;
+                pathp = partp->fromp();
+            } else if (AstNodeSel* const selp = VN_CAST(pathp, NodeSel)) {
+                // A rand object handle keeps its identity. Its integral rand fields are symbolic.
+                if (selp->bitp()->exists([](AstNodeExpr* exprp) {
+                        AstVar* varp = nullptr;
+                        if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) varp = refp->varp();
+                        if (AstMemberRef* const refp = VN_CAST(exprp, MemberRef))
+                            varp = refp->varp();
+                        return varp && varp->rand().isRandomizable() && !objectElementp(varp);
+                    }))
+                    return false;
+                pathp = selp->fromp();
+            } else {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Keep an array operation with its receiver so both branches lower as ordinary
+    // selections, reductions or size expressions on the appropriate storage.
+    AstNodeExpr* rootAliasOperand(AstMemberRef* fieldp) {
+        AstNodeExpr* operandp = fieldp;
+        while (!operandp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            AstNodeExpr* const exprp = VN_CAST(operandp->aboveLoopp(), NodeExpr);
+            if (!exprp || exprp->op1p() != operandp
+                || !(VN_IS(exprp, NodeSel) || VN_IS(exprp, CMethodHard) || VN_IS(exprp, MemberRef)
+                     || VN_IS(exprp, StructSel)))
+                break;
+            if (const AstCMethodHard* const methodp = VN_CAST(exprp, CMethodHard)) {
+                if (operandp == fieldp
+                    && (methodp->method() == VCMethod::DYN_SIZE
+                        || methodp->method() == VCMethod::ASSOC_SIZE)) {
+                    m_modeVars.markRootAliasSize(fieldp->varp());
+                }
+            }
+            operandp = exprp;
+        }
+        return operandp;
+    }
+
+    // Ordering and uniqueness take variable references. A soft or distribution rule also
+    // associates its priority and bookkeeping with those references. Dispatch the rule
+    // with its original operands, at the innermost source item.
+    static bool needsAliasDirective(const AstNodeConstraintItem* itemp) {
+        if (const AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr)) {
+            return exprp->isSoft() || exprp->isDisableSoft()
+                   || exprp->exprp()->exists([](const AstDist*) { return true; });
+        }
+        return VN_IS(itemp, ConstraintBefore) || VN_IS(itemp, ConstraintUnique);
+    }
+
+    void rebindAliasDirective(AstNodeConstraintItem* itemp, AstClass* targetp, AstNodeExpr* ownerp,
+                              AstClassRefDType* selfp) {
+        std::vector<AstNodeExpr*> links;
+        itemp->foreach([&](AstMemberRef* fieldp) {
+            AstNodeExpr* const linkp = fieldp->fromp();
+            if (!fieldp->varp()->rand().isRandomizable()
+                || !isStateRootLink(linkp, targetp, ownerp))
+                return;
+            if (std::none_of(links.begin(), links.end(),
+                             [linkp](AstNodeExpr* p) { return p->sameTree(linkp); }))
+                links.push_back(linkp);
+        });
+        FileLine* const fl = itemp->fileline();
+        for (AstNodeExpr* const linkp : links) {
+            AstNodeConstraintItem* const localp = itemp->cloneTree(false);
+            localp->foreach([&](AstMemberRef* fieldp) {
+                if (!fieldp->varp()->rand().isRandomizable() || !fieldp->fromp()->sameTree(linkp))
+                    return;
+                fieldp->replaceWith(new AstVarRef{fl, targetp, fieldp->varp(), VAccess::READ});
+                VL_DO_DANGLING(pushDeletep(fieldp), fieldp);
+            });
+            AstEq* const matchp
+                = new AstEq{fl, linkp->cloneTree(false), new AstThisRef{fl, selfp}};
+            VNRelinker handle;
+            itemp->unlinkFrBack(&handle);
+            itemp = new AstConstraintIf{fl, matchp, localp, itemp};
+            handle.relink(itemp);
+        }
+    }
+
+    void rebindRootAliases(AstConstraint* constrp, AstClass* targetp, AstNodeExpr* ownerp) {
+        struct Operand final {
+            AstMemberRef* fieldp;
+            AstNodeExpr* exprp;
+            unsigned depth;
+        };
+        std::vector<Operand> operands;
+        VInsertionSet<AstNodeConstraintItem*> directives;
+        constrp->foreach([&](AstMemberRef* fieldp) {
+            if (!fieldp->varp()->rand().isRandomizable()
+                || !isStateRootLink(fieldp->fromp(), targetp, ownerp))
+                return;
+            AstNodeExpr* const exprp = rootAliasOperand(fieldp);
+            // The native foreach loop already iterates the actual object in either case.
+            if (VN_IS(exprp->aboveLoopp(), ForeachHeader)) return;
+            unsigned depth = 0;
+            AstNodeConstraintItem* itemp = nullptr;
+            for (AstNode* p = exprp; p != constrp; p = p->aboveLoopp()) {
+                if (!itemp) itemp = VN_CAST(p, NodeConstraintItem);
+                ++depth;
+            }
+            if (itemp && needsAliasDirective(itemp)) {
+                directives.insert(itemp);
+                return;
+            }
+            operands.push_back({fieldp, exprp, depth});
+        });
+        if (operands.empty() && directives.empty()) return;
+        // An index can read a different alias. Finish the index before copying the selection.
+        std::stable_sort(operands.begin(), operands.end(),
+                         [](const Operand& a, const Operand& b) { return a.depth > b.depth; });
+        AstClassRefDType* const selfp
+            = new AstClassRefDType{constrp->fileline(), targetp, nullptr};
+        v3Global.rootp()->typeTablep()->addTypesp(selfp);
+        for (AstNodeConstraintItem* const itemp : directives) {
+            rebindAliasDirective(itemp, targetp, ownerp, selfp);
+        }
+        for (const Operand& operand : operands) {
+            AstMemberRef* const fieldp = operand.fieldp;
+            FileLine* const fl = fieldp->fileline();
+            AstNodeExpr* const rootFieldp
+                = new AstVarRef{fl, targetp, fieldp->varp(), VAccess::READ};
+            AstNodeExpr* localp = rootFieldp;
+            if (operand.exprp != fieldp) {
+                localp = operand.exprp->cloneTree(false);
+                AstMemberRef* const copyFieldp = fieldp->clonep();
+                copyFieldp->replaceWith(rootFieldp);
+                VL_DO_DANGLING(pushDeletep(copyFieldp), copyFieldp);
+            }
+            AstEq* const selfMatchp
+                = new AstEq{fl, fieldp->fromp()->cloneTree(false), new AstThisRef{fl, selfp}};
+            VNRelinker handle;
+            operand.exprp->unlinkFrBack(&handle);
+            AstCond* const selectedp = new AstCond{fl, selfMatchp, localp, operand.exprp};
+            selectedp->dtypeFrom(operand.exprp);
+            handle.relink(selectedp);
+        }
+    }
+
     // A copy may be evaluated in a package unrelated to the module declaring the class.
     // Keep references that need that module's hierarchy in the original class. The normal
     // method-call rebinding below then supplies the concrete child as the receiver.
@@ -769,6 +919,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(funcRefp), funcRefp);
         }
         funcRefps.clear();
+        rebindRootAliases(cloneConstrp, targetClassp, ownerp);
 
         AstConstraintIf* guardp = nullptr;
         AstConstraintIf* typeGuardp = nullptr;

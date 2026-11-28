@@ -479,6 +479,7 @@ private:
         IData prior = 0;
     };
     std::map<std::string, ScopeSize> m_scopeSizes;
+    std::set<std::string> m_referencedSizes;
     size_t m_rowDepth = 0;
     std::vector<std::string> m_membershipPredicates;  // Symbolic element tests during sizing
     bool m_quantifiedSize = false;  // A constraint ranges over a future array dimension
@@ -1287,6 +1288,11 @@ public:
         m_sizePhaseVars.insert(sizes.begin(), sizes.end());
         m_rowDepth = 0;
     }
+    std::string sizeReference(const char* name) {
+        if (m_sizePhase) m_referencedSizes.emplace(name);
+        return name;
+    }
+    bool usesSize(const std::string& name) const { return m_referencedSizes.count(name); }
     bool beforeRowDepth(size_t depth) const { return m_sizePhase && m_rowDepth < depth; }
     void priorScopeSize(const std::string& name, IData prior) {
         auto& scope = m_scopeSizes[name];

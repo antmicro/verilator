@@ -74,6 +74,22 @@ class DistVarWeightRange;
   }
 endclass
 
+package weights;
+  int value;
+  function automatic int get_weight();
+    return value;
+  endfunction
+endpackage
+
+class DistFunctionWeight;
+  rand bit x;
+  rand bit extra;
+  bit want_extra;
+  constraint c {x dist {0 := weights::get_weight(), 0 := extra, 1 := 1};}
+  constraint extra_weight {extra == want_extra;}
+  constraint only_zero {x == 0;}
+endclass
+
 class DistVarWeightWithExclusion;
   rand bit [7:0] x;
   constraint c {
@@ -98,6 +114,27 @@ module t;
     int count_range_high;
     int total;
     int randomize_result;
+
+    begin
+      automatic DistFunctionWeight fw = new;
+      weights::value = 1;
+      randomize_result = fw.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(fw.x, 0);
+      weights::value = 0;
+      randomize_result = fw.randomize();
+      `checkd(randomize_result, 0);
+      fw.want_extra = 1;
+      randomize_result = fw.randomize();
+      `checkd(randomize_result, 1);
+      fw.want_extra = 0;
+      fw.x.rand_mode(0);
+      randomize_result = fw.randomize();
+      `checkd(randomize_result, 0);
+      weights::value = 1;
+      randomize_result = fw.randomize();
+      `checkd(randomize_result, 1);
+    end
 
     total = 2000;
 

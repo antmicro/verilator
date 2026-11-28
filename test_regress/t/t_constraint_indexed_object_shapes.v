@@ -31,12 +31,38 @@ class QueuedPackets;
   rand Packet packets[$];
 endclass
 
+class MixedPackets;
+  rand Packet packets[string][-2:0];
+endclass
+
 module t;
   initial begin
     automatic NamedPackets named_packets = new;
     automatic QueuedPackets queued_packets = new;
     automatic Packet a = new, b = new;
     int ok;
+    begin
+      automatic MixedPackets mixed = new;
+      automatic Packet header = new, payload = new;
+      header.bias = 2;
+      payload.bias = 11;
+      mixed.packets["header"][-2] = header;
+      mixed.packets["header"][0] = payload;
+      mixed.packets["alias"][-1] = header;
+      header.rows = 2;
+      payload.rows = 3;
+      ok = mixed.randomize();
+      if (ok != 1 || !header.valid(2) || !payload.valid(3)) $stop;
+
+      header.rows = 3;
+      payload.rows = 1;
+      ok = mixed.randomize() with {packets["alias"][-1].data[0][0][0] == 2;};
+      if (ok != 1 || !header.valid(3) || !payload.valid(1)) $stop;
+
+      // A conflicting constraint through the alias must preserve both packets.
+      ok = mixed.randomize() with {packets["alias"][-1].data[0][0][0] == 64;};
+      if (ok != 0 || !header.valid(3) || !payload.valid(1)) $stop;
+    end
     a.bias = 2;
     b.bias = 11;
     named_packets.packets["header"] = a;

@@ -497,15 +497,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 if (!varp) continue;
                 // If member is randomizable and of class type, mark its class
                 if (varp->rand().isRandomizable()) {
-                    const AstNodeDType* const varDtypep = varp->dtypep()->skipRefp();
-                    const AstClassRefDType* classRefp = VN_CAST(varDtypep, ClassRefDType);
-                    if (!classRefp) {
-                        const AstNodeDType* subDTypep = varDtypep->subDTypep();
-                        if (subDTypep) subDTypep = subDTypep->skipRefp();
-                        classRefp = VN_CAST(subDTypep, ClassRefDType);
-                    }
-                    if (classRefp) {
-                        AstClass* const rclassp = classRefp->classp();
+                    if (AstClass* const rclassp = handleClassp(varp)) {
                         if (m_globalMembers.insert(rclassp).second) {
                             if (!rclassp->user1()) rclassp->user1(IS_RANDOMIZED_GLOBAL);
                             markGlobalConstrainedVars(rclassp);
@@ -566,8 +558,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // dynamic array, queue, fixed array or typed associative array of handles.
     static const AstClassRefDType* objectElementp(AstVar* varp) {
         AstNodeDType* dtp = varp->dtypep()->skipRefp();
-        if (VN_IS(dtp, DynArrayDType) || VN_IS(dtp, QueueDType) || VN_IS(dtp, UnpackArrayDType)
-            || VN_IS(dtp, AssocArrayDType)) {
+        while (VN_IS(dtp, DynArrayDType) || VN_IS(dtp, QueueDType) || VN_IS(dtp, UnpackArrayDType)
+               || VN_IS(dtp, AssocArrayDType)) {
             dtp = dtp->subDTypep()->skipRefp();
         }
         return VN_CAST(dtp, ClassRefDType);

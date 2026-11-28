@@ -27,8 +27,11 @@ module t;
   Bar bar;
   initial begin
     bar = new();
-    void'(bar.randomize());
+    if (bar.randomize() != 1) $stop;
     if (bar.foo_arr.size() != 10) $stop;
+    for (int i = 0; i < 3; i++) begin
+      if (bar.foo_arr[i].size() != 5) $stop;
+    end
     foreach (bar.foo_arr[i, j]) begin
       if (bar.foo_arr[i][j].abcd < 2 || bar.foo_arr[i][j].abcd >= 8) $stop;
     end

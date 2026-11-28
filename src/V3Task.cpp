@@ -30,6 +30,7 @@
 #include "V3Task.h"
 
 #include "V3Ast.h"
+#include "V3CallTargets.h"
 #include "V3Const.h"
 #include "V3Control.h"
 #include "V3EmitCBase.h"
@@ -2891,11 +2892,136 @@ void V3Task::ctorDefaultsToFlags(AstFunc* funcp) {
     }
 }
 
+// Terminate the current HDL activation after a callee executes $finish (IEEE 1800-2023
+// 9.2.3, 20.2). Task lowering has exposed copy-out and virtual calls as separate statements.
+class TaskFinish final {
+    std::unordered_map<AstNode*, AstJumpBlock*> m_exits;
+    std::set<AstFork*> m_checkedForks;  // Forks already checked for illegal timing controls
+    std::set<AstWait*> m_checkedWaits;  // Wait statements already checked for illegal timing controls
+
+    static AstNodeExpr* requested(FileLine* fl) {
+        return new AstCExpr{
+            fl, "VL_UNLIKELY(vlSymsp->_vm_contextp__->finishRequestedInProcedure())", 1};
+    }
+    AstJumpBlock* exitBlock(AstNode* ownerp, AstNodeStmt* firstp) {
+        AstJumpBlock*& blockp = m_exits[ownerp];
+        if (!blockp) {
+            VNRelinker relink;
+            firstp->unlinkFrBackWithNext(&relink);
+            blockp = new AstJumpBlock{ownerp->fileline(), firstp};
+            relink.relink(blockp);
+        }
+        return blockp;
+    }
+    AstJumpBlock* enclosingExit(AstNode* stmtp) {
+        for (AstNode* p = stmtp->aboveLoopp(); p; p = p->aboveLoopp()) {
+            if (AstNodeProcedure* const procp = VN_CAST(p, NodeProcedure)) {
+                return exitBlock(p, procp->stmtsp());
+            }
+            if (AstCFunc* const funcp = VN_CAST(p, CFunc)) return exitBlock(p, funcp->stmtsp());
+            if (AstForkItem* const itemp = VN_CAST(p, ForkItem)) {
+                AstFork* const forkp = VN_AS(itemp->aboveLoopp(), Fork);
+                if (!forkp->joinType().joinNone() && m_checkedForks.insert(forkp).second) {
+                    insertExit(forkp, false);
+                }
+                return exitBlock(p, itemp->stmtsp());
+            }
+            if (AstExprStmt* const exprp = VN_CAST(p, ExprStmt)) {
+                for (AstNode* q = exprp->aboveLoopp(); q; q = q->aboveLoopp()) {
+                    if (AstWait* const waitp = VN_CAST(q, Wait)) {
+                        if (m_checkedWaits.insert(waitp).second) {
+                            AstNodeStmt* const go = new AstIf{
+                                waitp->fileline(), requested(waitp->fileline()),
+                                new AstJumpGo{waitp->fileline(), enclosingExit(waitp)}};
+                            waitp->prependStmtsp(go);
+                        }
+                        break;
+                    }
+                    if (VN_IS(q, NodeStmt)) break;
+                }
+                return exitBlock(p, exprp->stmtsp());
+            }
+        }
+        return nullptr;
+    }
+    void insertExit(AstNodeStmt* stmtp, bool direct) {
+        AstJumpBlock* const blockp = enclosingExit(stmtp);
+        if (!blockp) return;
+        FileLine* const fl = stmtp->fileline();
+        AstNodeStmt* exitp = new AstJumpGo{fl, blockp};
+        if (!direct) exitp = new AstIf{fl, requested(fl), exitp};
+        stmtp->addNextHere(exitp);
+    }
+public:
+    explicit TaskFinish(AstNetlist* rootp) {
+        std::vector<AstNodeStmt*> finishes;
+        rootp->foreach([&](AstFinish* p) { finishes.push_back(p); });
+        rootp->foreach([&](AstFinishFork* p) { finishes.push_back(p); });
+        if (finishes.empty()) return;
+
+        std::set<AstCFunc*> seen;
+        std::vector<AstCFunc*> work;
+        bool finalMayFinish = false;
+        const auto addOwner = [&](AstNode* sitep) {
+            for (AstNode* p = sitep->aboveLoopp(); p; p = p->aboveLoopp()) {
+                if (AstCFunc* const funcp = VN_CAST(p, CFunc)) {
+                    if (seen.insert(funcp).second) work.push_back(funcp);
+                    break;
+                }
+                if (VN_IS(p, NodeProcedure)) {
+                    finalMayFinish |= VN_IS(p, Final);
+                    break;
+                }
+            }
+        };
+        for (AstNodeStmt* const finishp : finishes) {
+            addOwner(finishp);
+            if (VN_IS(finishp, FinishFork)) {
+                // This node already returns from the fork item; guard its join as well.
+                enclosingExit(finishp);
+            } else {
+                insertExit(finishp, true);
+            }
+        }
+        std::unordered_map<AstCFunc*, std::vector<AstNodeCCall*>> callers;
+        if (!work.empty()) {
+            const auto targets = V3CallTargets::build();
+            rootp->foreach([&](AstNodeCCall* callp) {
+                for (AstCFunc* const calleep : targets->getTargets(callp)) {
+                    callers[calleep].push_back(callp);
+                }
+            });
+        }
+        std::set<AstNodeStmt*> checked;
+        while (!work.empty()) {
+            AstCFunc* const calleep = work.back();
+            work.pop_back();
+            for (AstNodeCCall* const callp : callers[calleep]) {
+                addOwner(callp);
+                AstNode* p = callp->aboveLoopp();
+                while (p && !VN_IS(p, NodeStmt)) p = p->aboveLoopp();
+                AstNodeStmt* const stmtp = VN_CAST(p, NodeStmt);
+                if (stmtp && checked.insert(stmtp).second) insertExit(stmtp, false);
+            }
+        }
+        if (finalMayFinish) {
+            // Section 9.2.3: a new $finish during final suppresses remaining final blocks.
+            rootp->foreach([](AstFinal* p) {
+                if (!p->stmtsp()) return;
+                FileLine* const fl = p->fileline();
+                AstNodeStmt* const bodyp = p->stmtsp()->unlinkFrBackWithNext();
+                p->addStmtsp(new AstIf{fl, new AstLogNot{fl, requested(fl)}, bodyp});
+            });
+        }
+    }
+};
+
 void V3Task::taskAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     {
         TaskStateVisitor visitors{nodep};
         const TaskVisitor visitor{nodep, &visitors};
     }  // Destruct before checking
+    const TaskFinish finish{nodep};
     V3Global::dumpCheckGlobalTree("task", 0, dumpTreeEitherLevel() >= 3);
 }

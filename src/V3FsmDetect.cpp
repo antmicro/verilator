@@ -656,9 +656,10 @@ class FsmDetectVisitor final : public VNVisitorConst {
         std::vector<std::pair<AstCase*, FsmResetCondDesc>>
         oneBlockCandidates(AstAlways* alwaysp) const {
             std::vector<std::pair<AstCase*, FsmResetCondDesc>> candidates;
-            AstNode* const stmtsp = alwaysp->stmtsp();
+            AstNode* const stmtsp = FsmDetectVisitor::skipLeadingIgnorableStmt(alwaysp->stmtsp());
             if (AstIf* const firstIfp = VN_CAST(stmtsp, If)) {
-                if (AstCase* const casep = VN_CAST(firstIfp->elsesp(), Case)) {
+                if (AstCase* const casep = VN_CAST(
+                        FsmDetectVisitor::skipLeadingIgnorableStmt(firstIfp->elsesp()), Case)) {
                     candidates.emplace_back(
                         casep, FsmDetectVisitor::describeResetCond(firstIfp->condp()));
                 } else if (AstCase* const casep
@@ -680,7 +681,7 @@ class FsmDetectVisitor final : public VNVisitorConst {
         std::vector<std::pair<AstIf*, FsmResetCondDesc>>
         oneBlockIfCandidates(AstAlways* alwaysp) const {
             std::vector<std::pair<AstIf*, FsmResetCondDesc>> candidates;
-            AstNode* const stmtsp = alwaysp->stmtsp();
+            AstNode* const stmtsp = FsmDetectVisitor::skipLeadingIgnorableStmt(alwaysp->stmtsp());
             // Reset-else FSMs should behave like the existing case path: reset
             // information is metadata, not part of steady-state dispatch.
             if (AstIf* const firstIfp = VN_CAST(stmtsp, If)) {
@@ -721,7 +722,8 @@ class FsmDetectVisitor final : public VNVisitorConst {
             reg.resetCond() = resetCond;
             reg.hasResetCond(reg.resetCond().varScopep != nullptr);
             reg.inclCond(vscp->varp()->attrFsmArcInclCond());
-            AstIf* const firstIfp = VN_CAST(alwaysp->stmtsp(), If);
+            AstIf* const firstIfp
+                = VN_CAST(FsmDetectVisitor::skipLeadingIgnorableStmt(alwaysp->stmtsp()), If);
             if (firstIfp && reg.hasResetCond()) {
                 AstNode* const resetsp
                     = reg.resetCond().activeLow ? firstIfp->elsesp() : firstIfp->thensp();
@@ -1002,11 +1004,9 @@ class FsmDetectVisitor final : public VNVisitorConst {
         return resultp;
     }
 
-    // If/else branches are a single subtree, not a statement list, so do not
-    // walk nextp() here or we may accidentally consume the sibling else-arm.
+    // A branch may start with coverage probes before its behavioral statement.
     static AstNode* singleMeaningfulBranch(AstNode* branchp) {
-        if (!branchp) return nullptr;
-        return branchp;
+        return skipLeadingIgnorableStmt(branchp);
     }
 
     // By fsm-detect time, non-clocked always @* blocks are already admitted through
@@ -1188,8 +1188,8 @@ class FsmDetectVisitor final : public VNVisitorConst {
         if (!ifp || !ifp->elsesp()) return false;
         AstVarScope* thenVscp = nullptr;
         AstVarScope* elseVscp = nullptr;
-        AstNode* const thenNodep = singleMeaningfulBranch(skipLeadingIgnorableStmt(ifp->thensp()));
-        AstNode* const elseNodep = singleMeaningfulBranch(skipLeadingIgnorableStmt(ifp->elsesp()));
+        AstNode* const thenNodep = singleMeaningfulBranch(ifp->thensp());
+        AstNode* const elseNodep = singleMeaningfulBranch(ifp->elsesp());
         if (!thenNodep || !elseNodep) return false;
         if (!directConstStateAssignNode(thenNodep, thenVscp, thenValue)) return false;
         if (!directConstStateAssignNode(elseNodep, elseVscp, elseValue)) return false;
@@ -1614,9 +1614,12 @@ class FsmDetectVisitor final : public VNVisitorConst {
             // Any reset condition is accepted; only a plain signal is described
             AstNode* resetsp = ifp->elsesp() ? ifp->thensp() : nullptr;
             AstNode* commitp = ifp->elsesp() ? ifp->elsesp() : emptyResetBodyp(ifp);
-            if (!commitp) return false;
             const bool activeLow = activeLowResetBodyp(ifp) != nullptr;
             if (activeLow) std::swap(resetsp, commitp);
+            // An otherwise empty branch may contain coverage instrumentation alone.
+            if (!nodeStateVarAssign(singleMeaningfulBranch(commitp), stateVscp, nextVscp)) {
+                return false;
+            }
             AstVarScope* resetStateVscp = nullptr;
             const ResetAssignStatus resetStatus
                 = collectConstStateAssigns(resetsp, resetStateVscp, cand.resetArcs());
@@ -1635,9 +1638,6 @@ class FsmDetectVisitor final : public VNVisitorConst {
             } else if (resetStatus == ResetAssignStatus::MULTI_SAME_STATE) {
                 cand.resetArcs().clear();
             }
-            AstNode* const elseNodep = singleMeaningfulBranch(commitp);
-            UASSERT_OBJ(elseNodep, ifp, "register reset match requires a non-empty commit branch");
-            if (!nodeStateVarAssign(elseNodep, stateVscp, nextVscp)) return false;
             if (!emptyResetBranch && resetStateVscp != stateVscp) return false;
             cand.resetCond() = describeResetCond(ifp->condp(), activeLow);
             cand.hasResetCond(cand.resetCond().varScopep != nullptr);

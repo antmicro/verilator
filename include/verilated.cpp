@@ -257,6 +257,7 @@ void VL_FINISH_MT(const char* filename, int linenum, const char* hier) VL_MT_SAF
     const std::string filenameStr{filename ? filename : ""};
     const std::string hierStr{hier ? hier : ""};
     VerilatedContext* const contextp = Verilated::threadContextp();
+    contextp->recordFinalFinish();
     contextp->finishPendingInc();
     VerilatedThreadMsgQueue::post(VerilatedMsg{[=]() {  //
         vl_finish(filenameStr.empty() ? nullptr : filenameStr.c_str(), linenum,
@@ -3475,7 +3476,17 @@ bool VerilatedContext::executingFinal() const VL_MT_SAFE {
 }
 void VerilatedContext::executingFinal(bool flag) VL_MT_SAFE {
     const VerilatedLockGuard lock{m_mutex};
+    if (flag) m_ns.m_finishInFinal = false;
     m_ns.m_executingFinal = flag;
+}
+bool VerilatedContext::finishRequestedInProcedure() const VL_MT_SAFE {
+    if (!finishRequested()) return false;
+    const VerilatedLockGuard lock{m_mutex};
+    return !m_ns.m_executingFinal || m_ns.m_finishInFinal;
+}
+void VerilatedContext::recordFinalFinish() VL_MT_SAFE {
+    const VerilatedLockGuard lock{m_mutex};
+    if (m_ns.m_executingFinal) m_ns.m_finishInFinal = true;
 }
 void VerilatedContext::profExecStart(uint64_t flag) VL_MT_SAFE {
     const VerilatedLockGuard lock{m_mutex};

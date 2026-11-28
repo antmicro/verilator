@@ -55,6 +55,7 @@ class CoalesceVisitor final : public VNVisitorConst {
     // STATE
     std::vector<AstNodeVarRef*> m_refps;  // All references, to redirect at the end
     VDouble0 m_nCoalesced;  // Number of coalesced variables, for statistics
+    VDouble0 m_nCrossScope;  // Number of references redirected to a different scope
     VDouble0 m_nReplaced;  // Number of redirected references, for statistics
 
     // METHODS
@@ -242,9 +243,11 @@ class CoalesceVisitor final : public VNVisitorConst {
             rootp->varp()->propagateAttrFrom(vscp->varp());
             refp->varp(rootp->varp());
             refp->varScopep(rootp);
+            if (rootp->scopep() != vscp->scopep()) ++m_nCrossScope;
             ++m_nReplaced;
         }
 
+        V3Stats::addStat("Optimizations, Coalesced cross-scope references", m_nCrossScope);
         V3Stats::addStat("Optimizations, Coalesced references", m_nReplaced);
         V3Stats::addStat("Optimizations, Coalesced variables", m_nCoalesced);
     }

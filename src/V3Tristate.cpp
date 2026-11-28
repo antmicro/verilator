@@ -467,6 +467,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstPull* pullp = nullptr;  // pullup/pulldown direction (whole variable)
         AstVar* outVarp = nullptr;  // output __out var
         AstVar* senseEnp = nullptr;  // Parent-resolved drive enable for reads of a net port
+        bool hierDriver = false;  // Private resolved value/enable sent to a descendant net
+        AstVar* inputDriveEnp = nullptr;  // Enable of the input net's contribution to its parent
         bool ifaceTristate = false;  // Interface var known to be tristate (set when the
                                      // interface module is processed). Lets a module that
                                      // drives this var across hierarchy with a plain (non-Z)
@@ -475,6 +477,12 @@ class TristateVisitor final : public TristateBaseVisitor {
         std::map<int, int> bitPulls;  // Per-bit pull: bit_index -> direction (1=up, 0=down)
     };
 
+    struct StrengthPort final {
+        AstVar* const datap;
+        AstVar* const enablep;
+        const VStrength strength;
+    };
+    std::map<AstVar*, std::vector<StrengthPort>> m_strengthPorts;
     std::unordered_map<AstVar*, AstVar*> m_aliasMasks;  // Shared enable of observed aliases
     VNUser3Allocator<AstVar, AuxAstVar> m_varAux;
 
@@ -969,7 +977,20 @@ class TristateVisitor final : public TristateBaseVisitor {
         for (auto varp : vars) {
             if (!m_tgraph.isTristate(varp)) continue;
             const auto it = m_lhsmap.find(varp);
-            if (it != m_lhsmap.end()) continue;
+            if (it != m_lhsmap.end()) {
+                if (varp->declDirection().isInput() && !nodep->isTop()
+                    && findParentModule(varp) == nodep) {
+                    // A driven input net both exports its local drive mask and imports the
+                    // resolved mask. Each instance may have a different external driver.
+                    AstVar* const enp
+                        = new AstVar{varp->fileline(), VVarType::MODULETEMP,
+                                     varp->name() + "__VinputDriveEn", varp->dtypep()};
+                    enp->varType2Out();
+                    nodep->addStmtsp(enp);
+                    m_varAux(varp).inputDriveEnp = enp;
+                }
+                continue;
+            }
             // This variable is floating, set output enable to always be off on this assign.
             // For pullup/pulldown vars, use pull value with en=0 - the final resolution will
             // apply the pull formula: final = (driven_value & en) | (~en & pull_value)
@@ -1258,7 +1279,12 @@ class TristateVisitor final : public TristateBaseVisitor {
                 // Create an output enable port (__en)
                 // May already be created if have foo === 1'bz somewhere
                 envarp = getCreateEnVarp(invarp, isTopInout);  // dir set in visit(AstPin*)
-                enFromParent = !invarp->declDirection().isWritable();
+                if (AstVar* const drivep = m_varAux(invarp).inputDriveEnp) {
+                    envarp->varType2In();
+                    envarp = drivep;
+                } else {
+                    enFromParent = !invarp->declDirection().isWritable();
+                }
                 outvarp->user1p(envarp);
                 m_varAux(outvarp).pullp = m_varAux(invarp).pullp;  // AstPull* propagation
                 m_varAux(outvarp).bitPulls
@@ -1279,6 +1305,19 @@ class TristateVisitor final : public TristateBaseVisitor {
             return a.m_strength > b.m_strength;
         });
 
+        // A collapsed net port joins one resolved network. Preserve the individual
+        // drive strengths when partial resolution would erase their ordering.
+        const bool exportStrengths
+            = outvarp && !nodep->isTop()
+              && (invarp->declDirection().isInout()
+                  || (invarp->declDirection().isOutput()
+                      && invarp->dtypep()->skipRefp()->isIntegralOrPacked()
+                      && (invarp->varType() == VVarType::WIRE
+                          || invarp->varType() == VVarType::TRIWIRE
+                          || (invarp->varType().isPort() && !invarp->isDeclTyped()))))
+              && std::any_of(refsp->begin(), refsp->end(), [](const RefStrength& ref) {
+                     return ref.m_strength != VStrength::STRONG;
+                 });
         RefStrengthVec::iterator beginStrength = refsp->begin();
         while (beginStrength != refsp->end()) {
             RefStrengthVec::iterator endStrength = beginStrength + 1;
@@ -1315,6 +1354,13 @@ class TristateVisitor final : public TristateBaseVisitor {
 
             aggregateTriSameStrength(nodep, varStrengthp, enVarStrengthp, beginStrength,
                                      endStrength);
+
+            if (exportStrengths) {
+                varStrengthp->varType2Out();
+                enVarStrengthp->varType2Out();
+                m_strengthPorts[invarp].push_back(
+                    {varStrengthp, enVarStrengthp, beginStrength->m_strength});
+            }
 
             AstNodeExpr* exprCurrentStrengthp;
             if (enp) {
@@ -2568,6 +2614,89 @@ class TristateVisitor final : public TristateBaseVisitor {
         pinp->addNextHere(enPinp);
         pinp->user2Or(U2_BOTH);
     }
+    struct PortSlice final {
+        AstVar* const netp;
+        const int netLsb;
+        const int portLsb;
+        const int width;
+    };
+    static bool collectPortSlices(const AstNodeExpr* exprp, int lsb, int width, int portLsb,
+                                  std::vector<PortSlice>& slices) {
+        if (lsb < 0 || lsb > exprp->width() - width) return false;
+        if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+            AstVar* const varp = refp->varp();
+            if (!varp->isNet() && !(varp->varType().isPort() && varp->declDirection().isInout())) {
+                return false;
+            }
+            slices.push_back({refp->varp(), lsb, portLsb, width});
+            return true;
+        }
+        if (const AstSel* const selp = VN_CAST(exprp, Sel)) {
+            return VN_IS(selp->lsbp(), Const) && selp->lsbConst() >= 0
+                   && selp->lsbConst() <= selp->fromp()->width() - selp->width()
+                   && collectPortSlices(selp->fromp(), selp->lsbConst() + lsb, width, portLsb,
+                                        slices);
+        }
+        if (const AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+            const int right = std::min(width, std::max(0, concatp->rhsp()->width() - lsb));
+            return (!right || collectPortSlices(concatp->rhsp(), lsb, right, portLsb, slices))
+                   && (right == width
+                       || collectPortSlices(concatp->lhsp(),
+                                            lsb + right - concatp->rhsp()->width(), width - right,
+                                            portLsb + right, slices));
+        }
+        return false;
+    }
+    static AstNodeExpr* projectStrength(FileLine* fl, AstVar* varp, const PortSlice& slice) {
+        AstNodeExpr* valuep = new AstVarRef{fl, varp, VAccess::READ};
+        if (slice.width != varp->width()) {
+            valuep = new AstSel{fl, valuep, slice.portLsb, slice.width};
+        }
+        if (slice.netLsb) {
+            valuep = new AstConcat{fl, valuep,
+                                   new AstConst{fl, AstConst::WidthedValue{}, slice.netLsb, 0}};
+        }
+        const int highWidth = slice.netp->width() - slice.netLsb - slice.width;
+        if (highWidth) {
+            valuep = new AstConcat{fl, new AstConst{fl, AstConst::WidthedValue{}, highWidth, 0},
+                                   valuep};
+        }
+        return valuep;
+    }
+    bool connectStrengthPorts(AstPin* pinp) {
+        const auto it = m_strengthPorts.find(pinp->modVarp());
+        AstNodeExpr* const actualp = VN_CAST(pinp->exprp(), NodeExpr);
+        std::vector<PortSlice> slices;
+        if (it == m_strengthPorts.end() || !actualp || actualp->width() != pinp->modVarp()->width()
+            || !collectPortSlices(actualp, 0, actualp->width(), 0, slices)) {
+            return false;
+        }
+        FileLine* const fl = pinp->fileline();
+        const auto connect = [&](AstVar* portp) {
+            AstVar* const valuep = new AstVar{
+                fl, VVarType::MODULETEMP, portp->name() + cvtToStr(m_unique++), portp->dtypep()};
+            m_modp->addStmtsp(valuep);
+            AstPin* const newp
+                = new AstPin{fl, 0, portp->name(), new AstVarRef{fl, valuep, VAccess::WRITE}};
+            newp->modVarp(portp);
+            newp->user2Or(U2_BOTH);
+            pinp->addNextHere(newp);
+            return valuep;
+        };
+        for (const StrengthPort& port : it->second) {
+            AstVar* const datap = connect(port.datap);
+            AstVar* const enablep = connect(port.enablep);
+            for (const PortSlice& slice : slices) {
+                AstAssignW* const assignp
+                    = new AstAssignW{fl, new AstVarRef{fl, slice.netp, VAccess::WRITE},
+                                     new AstBufIf1{fl, projectStrength(fl, enablep, slice),
+                                                   projectStrength(fl, datap, slice)}};
+                assignp->strengthSpecp(new AstStrengthSpec{fl, port.strength, port.strength});
+                m_modp->addStmtsp(new AstAlways{assignp});
+            }
+        }
+        return true;
+    }
     void visit(AstPin* nodep) override {
         if (m_graphing) {
             if (nodep->user2() & U2_GRAPHING) return;  // This pin is already expanded
@@ -2596,6 +2725,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             UINFO(9, dbgState() << nodep);
             UINFOTREE(9, nodep, "", "pin-pre");
 
+            const bool connectedStrengths = connectStrengthPorts(nodep);
             // Empty/in-only; need Z to propagate
             const bool inDeclProcessing = (nodep->exprp()
                                            && nodep->modVarp()->direction() == VDirection::INPUT
@@ -2630,18 +2760,20 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstVar* const enVarp = new AstVar{nodep->fileline(), VVarType::MODULETEMP,
                                               nodep->name() + "__en" + cvtToStr(m_unique++),
                                               VFlagBitPacked{}, enModVarp->width()};
-            if (inDeclProcessing) {  // __en(from-resolver-const) or __en(from-resolver-wire)
-                enModVarp->varType2In();
+            AstVar* const drivep = m_varAux(nodep->modVarp()).inputDriveEnp;
+            AstVar* const enPortp = drivep ? drivep : enModVarp;
+            const bool enFromParent = inDeclProcessing && !drivep;
+            if (enFromParent) {
+                enPortp->varType2In();
             } else {
-                enModVarp->varType2Out();
+                enPortp->varType2Out();
             }
             UINFO(9, "       newenv " << enVarp);
             AstPin* const enpinp
-                = new AstPin{nodep->fileline(), nodep->pinNum(),
-                             enModVarp->name(),  // should be {var}"__en"
+                = new AstPin{nodep->fileline(), nodep->pinNum(), enPortp->name(),
                              new AstVarRef{nodep->fileline(), enVarp,
-                                           inDeclProcessing ? VAccess::READ : VAccess::WRITE}};
-            enpinp->modVarp(enModVarp);
+                                           enFromParent ? VAccess::READ : VAccess::WRITE}};
+            enpinp->modVarp(enPortp);
             UINFO(9, "       newpin " << enpinp);
             enpinp->user2Or(U2_BOTH);  // don't iterate the pin later
             nodep->addNextHere(enpinp);
@@ -2705,6 +2837,16 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
             const AstNode* const inAssignp = V3Inst::pinReconnectSimple(
                 nodep, m_cellp, true);  // Note may change nodep->exprp()
+            if (drivep) {
+                AstVar* const actualp = VN_AS(nodep->exprp(), VarRef)->varp();
+                AstVarRef* const maskp = new AstVarRef{
+                    nodep->fileline(), getCreateEnVarp(actualp, false), VAccess::READ};
+                AstPin* const sensePinp
+                    = new AstPin{nodep->fileline(), nodep->pinNum(), enModVarp->name(), maskp};
+                sensePinp->modVarp(enModVarp);
+                sensePinp->user2Or(U2_BOTH);
+                nodep->addNextHere(sensePinp);
+            }
             UINFOTREE(9, nodep, "", "pin-in:");
             UINFOTREE(9, inAssignp, "", "pin-as:");
 
@@ -2740,7 +2882,12 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (exprrefp) {
                 UINFO(9, "outref " << exprrefp);
                 // Mark as now tristated; iteration will pick it up from there
-                exprrefp->user1p(new AstVarRef{nodep->fileline(), enVarp, VAccess::READ});
+                if (connectedStrengths) {
+                    // The strength-specific connections already drive this actual.
+                    exprrefp->user1p(newAllZerosOrOnes(exprrefp->varp(), false));
+                } else {
+                    exprrefp->user1p(new AstVarRef{nodep->fileline(), enVarp, VAccess::READ});
+                }
                 if (!outAssignp) {
                     mapInsertLhsVarRef(exprrefp);  // insertTristates will convert
                     //                     // to a varref to the __out# variable
@@ -2894,7 +3041,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 nodep->addNextHere(newp);
                 // We'll iterate on the new AstPull later
             }
-            if (nodep->isInout()) {
+            if (nodep->isInout() || m_varAux(nodep).hierDriver) {
                 //|| varp->isOutput()
                 // Note unconnected output only changes behavior vs. previous
                 // versions and causes outputs that don't come from anywhere to
@@ -3084,6 +3231,128 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    // A downward path names one descendant for each elaborated instance of fromp.
+    // Upward paths can have several writers sharing one destination.
+    static std::vector<AstCell*> descendantPath(AstNodeModule* fromp, const string& path,
+                                                const AstNodeModule* ownerp) {
+        std::vector<AstCell*> cells;
+        size_t start = 0;
+        while (start < path.size()) {
+            const size_t dot = path.find('.', start);
+            const string name = path.substr(start, dot - start);
+            AstCell* childp = nullptr;
+            for (AstNode* const stmtp : fromp->stmtspList()) {
+                if (AstCell* const cellp = VN_CAST(stmtp, Cell)) {
+                    if (cellp->name() == name) {
+                        childp = cellp;
+                        break;
+                    }
+                }
+            }
+            if (!childp) return {};
+            cells.push_back(childp);
+            fromp = childp->modp();
+            if (dot == string::npos) break;
+            start = dot + 1;
+        }
+        if (fromp != ownerp) cells.clear();
+        return cells;
+    }
+
+    // Resolve a continuous hierarchical driver with the other drivers in the net's own
+    // module. Transfer its value and per-bit enable separately across the instance boundary.
+    void lowerHierDrivers(AstNetlist* netlistp,
+                          std::vector<std::pair<AstNodeModule*, AstAlways*>>& transfers) {
+        // A constant part-select can use the regular local-net driver lowering. It
+        // produces a per-bit enable, leaving every lane outside the select undriven.
+        std::vector<std::pair<AstAssignW*, AstVarXRef*>> drivers;
+        netlistp->foreach([&](AstAssignW* assignp) {
+            AstNodeExpr* lhsp = assignp->lhsp();
+            if (AstSel* const selp = VN_CAST(lhsp, Sel)) {
+                if (!VN_IS(selp->lsbp(), Const) || selp->lsbConst() < 0
+                    || selp->msbConst() >= selp->fromp()->width())
+                    return;
+                lhsp = selp->fromp();
+            }
+            if (AstVarXRef* const xrefp = VN_CAST(lhsp, VarXRef)) {
+                drivers.emplace_back(assignp, xrefp);
+            }
+        });
+        if (drivers.empty()) return;
+        // Alias operands share storage after scoping. Resolving each operand separately
+        // would introduce a tristate driver even for an ordinary drive on a shared bit.
+        std::unordered_set<const AstVar*> aliasVars;
+        netlistp->foreach([&](AstAlias* aliasp) {
+            aliasp->foreach([&](AstVarRef* refp) { aliasVars.insert(refp->varp()); });
+        });
+        // A downward path from any instance of sourcep has a distinct destination.
+        // Equal-strength drivers on different paths can therefore use the same target
+        // variables. Multiple drivers on one path must still resolve independently.
+        struct Slots final {
+            std::map<std::vector<AstCell*>, size_t> nextByPath;
+            std::vector<std::pair<AstVar*, AstVar*>> vars;
+        };
+        std::map<std::tuple<AstNodeModule*, AstVar*, uint8_t, uint8_t>, Slots> slotsByNet;
+        unsigned id = 0;
+        for (const auto& driver : drivers) {
+            AstAssignW* const assignp = driver.first;
+            AstVarXRef* const xrefp = driver.second;
+            if (aliasVars.count(xrefp->varp())) continue;
+            AstVar* const netp = xrefp->varp();
+            if (!netp || !netp->isNet() || !netp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+                continue;
+            }
+            AstNodeModule* const sourcep = findParentModule(assignp);
+            AstNodeModule* const ownerp = findParentModule(netp);
+            if (!sourcep || !VN_IS(ownerp, Module)) continue;
+            const auto path = descendantPath(sourcep, xrefp->dotted(), ownerp);
+            if (path.empty()) continue;
+            FileLine* const fl = assignp->fileline();
+            const string prefix = "__VhierDriver" + cvtToStr(id++);
+            // In a sibling instance with no driver, the two-state enable defaults to zero.
+            AstNodeDType* const bitsp
+                = netp->findBitDType(netp->width(), netp->width(), VSigning::UNSIGNED);
+            AstVar* const driverp = new AstVar{fl, VVarType::MODULETEMP, prefix, bitsp};
+            sourcep->addStmtsp(driverp);
+            m_varAux(driverp).hierDriver = true;
+            AstVar* const enablep = getCreateEnVarp(driverp, false);
+            Slots& slots = slotsByNet[{sourcep, netp, getStrength(assignp, false),
+                                       getStrength(assignp, true)}];
+            const size_t index = slots.nextByPath[path]++;
+            AstStrengthSpec* const strengthp = assignp->strengthSpecp();
+            if (index == slots.vars.size()) {
+                AstVar* const inDatap
+                    = new AstVar{fl, VVarType::MODULETEMP, prefix + "__data", bitsp};
+                AstVar* const inEnp
+                    = new AstVar{fl, VVarType::MODULETEMP, prefix + "__enable", bitsp};
+                ownerp->addStmtsp(inDatap);
+                ownerp->addStmtsp(inEnp);
+                AstAssignW* const drivep
+                    = new AstAssignW{fl, new AstVarRef{fl, netp, VAccess::WRITE},
+                                     new AstBufIf1{fl, new AstVarRef{fl, inEnp, VAccess::READ},
+                                                   new AstVarRef{fl, inDatap, VAccess::READ}}};
+                if (strengthp) drivep->strengthSpecp(strengthp->unlinkFrBack());
+                ownerp->addStmtsp(new AstAlways{drivep});
+                slots.vars.emplace_back(inDatap, inEnp);
+            } else if (strengthp) {
+                VL_DO_DANGLING(strengthp->unlinkFrBack()->deleteTree(), strengthp);
+            }
+            AstVar* const inDatap = slots.vars[index].first;
+            AstVar* const inEnp = slots.vars[index].second;
+            const auto transfer = [&](AstVar* destp, AstVar* srcp) {
+                AstVarXRef* const destRefp
+                    = newVarXRef(fl, destp, xrefp->dotted(), VAccess::WRITE, xrefp->inlinedDots());
+                transfers.emplace_back(sourcep,
+                                       new AstAlways{new AstAssignW{
+                                           fl, destRefp, new AstVarRef{fl, srcp, VAccess::READ}}});
+            };
+            transfer(inDatap, driverp);
+            transfer(inEnp, enablep);
+            xrefp->replaceWith(new AstVarRef{fl, driverp, VAccess::WRITE});
+            VL_DO_DANGLING(xrefp->deleteTree(), xrefp);
+        }
+    }
+
     void combineIfaceContribs() {
         // After all modules have been processed, combine per-module contributions
         // for each interface tristate signal into final resolution logic.
@@ -3153,6 +3422,8 @@ public:
     explicit TristateVisitor(AstNetlist* netlistp) {
         m_tgraph.clearAndCheck();
         prepareAliasMasks(netlistp);
+        std::vector<std::pair<AstNodeModule*, AstAlways*>> transfers;
+        lowerHierDrivers(netlistp, transfers);
         // A hierarchical reader may be processed after the cell that connects this input.
         // Declare the imported enable before visiting cells so every instance supplies its mask.
         netlistp->foreach([&](AstVarXRef* refp) {
@@ -3188,6 +3459,8 @@ public:
 
         // Combine interface tristate contributions after all modules processed
         combineIfaceContribs();
+        // These assignments transport already-resolved bits. Keep them outside the tri graph.
+        for (const auto& transfer : transfers) transfer.first->addStmtsp(transfer.second);
 
 #ifdef VL_LEAK_CHECKS
         // It's a bit chaotic up there

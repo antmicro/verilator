@@ -67,11 +67,25 @@ void VlCoroutineHandle::destroy() {
 #endif
 }
 
+thread_local VlDelayScheduler* VlPromise::t_programp = nullptr;
+
 void VlCoroutineHandle::resume() {
+    if (m_coro && m_coro.promise().m_programp
+        && VlPromise::t_programp != m_coro.promise().m_programp) {
+        m_coro.promise().m_programp->enqueueProgram(std::move(*this));
+        return;
+    }
+    resumeNow();
+}
+
+void VlCoroutineHandle::resumeNow() {
     // Only null if we have a fork..join_any and one of the other child processes resumed the
     // main process
     if (VL_LIKELY(m_coro)) {
         VL_DEBUG_IF(VL_DBG_MSGF("             Resuming: "); dump(););
+        auto& current = VlPromise::t_programp;
+        VL_RESTORER(current);
+        current = m_coro.promise().m_programp;
         if (m_process) {  // If process state is managed with std::process
             if (m_process->isKilled()) {
                 m_coro.destroy();
@@ -115,7 +129,8 @@ void VlDelayScheduler::resume() {
         m_zeroDelayesSwap.clear();
         return;
     }
-    bool resumed = false;
+    // A reactive thread may have written a design signal after Active last ran.
+    bool resumed = std::exchange(m_programUpdated, false);
 
     while (!m_queue.empty() && (m_queue.cbegin()->first == m_context.time())) {
         VlCoroutineHandle handle = std::move(m_queue.begin()->second);
@@ -133,6 +148,32 @@ void VlDelayScheduler::resume() {
         VL_FATAL_MT(__FILE__, __LINE__, "",
                     "%Error: Encountered process that should've been resumed at an "
                     "earlier simulation time. Missed a time slot?\n");
+    }
+}
+
+void VlDelayScheduler::programEnd(IData& count, const char* filename, int lineno) {
+    if (!--count) {
+        for (const auto& root : m_programRoots.at(&count)) root->disableFork();
+        m_programRoots.erase(&count);
+    }
+    if (!--m_liveProgramInitials && !m_context.gotFinish()) VL_FINISH_MT(filename, lineno, "");
+}
+
+void VlDelayScheduler::resumeProgram(uint32_t convergeLimit) {
+    std::vector<VlCoroutineHandle> ready;
+    uint32_t iterations = 0;
+    while (awaitingProgram() && !m_context.gotFinish()) {
+        if (VL_UNLIKELY(++iterations > convergeLimit)) {
+            VL_FATAL_MT(__FILE__, __LINE__, "", "Program processes did not converge in Reactive");
+            return;
+        }
+        m_programUpdated = true;
+        ready.swap(m_reactive.empty() ? m_reInactive : m_reactive);
+        for (auto& handle : ready) {
+            if (m_context.gotFinish()) break;
+            handle.resumeNow();
+        }
+        ready.clear();
     }
 }
 
@@ -277,7 +318,7 @@ bool VlDynamicTriggerScheduler::evaluate() {
     m_anyTriggered = false;
     VL_DEBUG_IF(dump(););
     std::swap(m_suspended, m_evaluated);
-    for (auto& coro : m_evaluated) coro.resume();
+    for (auto& coro : m_evaluated) coro.resumeNow();
     m_evaluated.clear();
     return m_anyTriggered;
 }
@@ -293,7 +334,7 @@ void VlDynamicTriggerScheduler::doPostUpdates() {
         m_post.clear();
         return;
     }
-    for (auto& coro : m_post) coro.resume();
+    for (auto& coro : m_post) coro.resumeNow();
     m_post.clear();
 }
 

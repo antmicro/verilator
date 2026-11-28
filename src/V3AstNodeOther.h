@@ -3733,6 +3733,8 @@ public:
     ASTGEN_MEMBERS_AstFinal;
 };
 class AstInitial final : public AstNodeProcedure {
+    // @astgen op1 := programCountp : Optional[AstVarRef] // Shared by the initials of one program
+    // instance
 public:
     AstInitial(FileLine* fl, AstNodeStmt* stmtsp)
         : ASTGEN_SUPER_Initial(fl, stmtsp) {}

@@ -719,25 +719,47 @@ void createEval(AstNetlist* netlistp,  //
             return workp;
         }());
 
+    const auto programMethod = [&](VCMethod method) {
+        return new AstCMethodHard{flp, new AstVarRef{flp, delaySchedVscp, VAccess::READWRITE},
+                                  method};
+    };
+    AstNodeExpr* programReadyp = nullptr;
+    if (v3Global.hasProgramInitials()) {
+        programReadyp = programMethod(VCMethod::SCHED_AWAITING_PROGRAM);
+        programReadyp->dtypeSetBit();
+        if (reactKit.m_vscp) {
+            programReadyp
+                = new AstLogOr{flp, trigKit.newAnySetCall(reactKit.m_vscp), programReadyp};
+        }
+    }
     // Create the 'react' region
     createEvalRegion(  //
         netlistp, VEval::REACT, 0, trigKit,
         // Use trigger
-        reactKit.m_vscp, nullptr,
+        programReadyp ? nullptr : reactKit.m_vscp, programReadyp,
         // Prep statements
         nullptr,
         // Work statements
         [&]() -> AstNodeStmt* {
-            if (reactKit.empty()) return nullptr;
-            // Invoke the 'react' function
-            AstNodeStmt* workp = util::callVoidFunc(reactKit.m_funcp);
+            AstNodeStmt* workp = nullptr;
+            if (!reactKit.empty()) workp = util::callVoidFunc(reactKit.m_funcp);
+            if (v3Global.hasProgramInitials()) {
+                auto* const resumep = programMethod(VCMethod::SCHED_RESUME_PROGRAM);
+                resumep->addPinsp(
+                    new AstConst{flp, static_cast<uint32_t>(v3Global.opt.convergeLimit())});
+                resumep->dtypeSetVoid();
+                workp = AstNode::addNext(workp, resumep->makeStmt());
+            }
+            if (!workp) return nullptr;
             // Apply nonblocking updates from Reactive after all of its actions have run.
             if (AstVarScope* const queuep = netlistp->nbaQueuep()) {
                 workp = AstNode::addNext(
                     workp, new AstNbaCommit{flp, new AstVarRef{flp, queuep, VAccess::READWRITE}});
             }
             // Clear the 'react' triggers
-            workp = AstNode::addNext(workp, trigKit.newClearCall(reactKit.m_vscp));
+            if (!reactKit.empty()) {
+                workp = AstNode::addNext(workp, trigKit.newClearCall(reactKit.m_vscp));
+            }
             return workp;
         }());
 }

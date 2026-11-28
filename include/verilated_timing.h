@@ -74,8 +74,12 @@ void resumeAborted() VL_MT_UNSAFE_ONE;
 // suspended, another VlCoroutineHandle was created to manage it.
 
 class VlCoroutine;
+class VlDelayScheduler;
 
 struct VlPromise final {
+    // A called task or forked thread inherits the region of the executing HDL thread.
+    static thread_local VlDelayScheduler* t_programp;
+    VlDelayScheduler* m_programp = t_programp;  // Scheduler of the enclosing program process
     std::coroutine_handle<VlPromise>
         m_continuation;  // Coroutine to resume after this one finishes
     VlCoroutine* m_corop = nullptr;  // Pointer to the coroutine return object
@@ -143,6 +147,7 @@ public:
     }
     // Resume the coroutine if the handle isn't null and the process isn't killed
     void resume();
+    void resumeNow();  // Execute immediately for region dispatch or sensitivity evaluation
 #ifdef VL_DEBUG
     void dump() const;
 #endif
@@ -161,6 +166,11 @@ class VlDelayScheduler final {
 
     // MEMBERS
     VerilatedContext& m_context;  // Context to get current time from
+    std::vector<VlCoroutineHandle> m_reactive;  // Program coroutines waiting for the Reactive region
+    std::vector<VlCoroutineHandle> m_reInactive;  // Program coroutines waiting after a zero delay
+    std::map<const IData*, std::vector<VlProcessRef>> m_programRoots;
+    uint32_t m_liveProgramInitials = 0;  // Number of unfinished program initial blocks
+    bool m_programUpdated = false;  // Reevaluate design logic driven by a resumed program
     VlDelayedCoroutineQueue m_queue;  // Coroutines to be restored at a certain simulation time
     std::vector<VlCoroutineHandle> m_zeroDelayed;  // Coroutines waiting for #0
     // Coroutines that waited for #0 and are being resumed now. As member to avoid reallocations
@@ -181,6 +191,27 @@ public:
     void resume();
     // Resume coroutines waiting for #0
     void resumeZeroDelay();
+    bool awaitingProgram() const { return !m_reactive.empty() || !m_reInactive.empty(); }
+    void enqueueProgram(VlCoroutineHandle&& handle) { m_reactive.emplace_back(std::move(handle)); }
+    void resumeProgram(uint32_t convergeLimit);
+    void programEnd(IData& count, const char* filename, int lineno);
+    auto programStart(IData& count, VlProcessRef process, const char* filename, int lineno) {
+        struct Awaitable final {
+            VlDelayScheduler& scheduler;
+            VlProcessRef process;
+            VlFileLineDebug fileline;
+            bool await_ready() const { return false; }
+            void await_suspend(std::coroutine_handle<VlPromise> coro) {
+                coro.promise().m_programp = &scheduler;
+                scheduler.enqueueProgram(VlCoroutineHandle{coro, process, fileline});
+            }
+            void await_resume() const {}
+        };
+        ++count;
+        ++m_liveProgramInitials;
+        m_programRoots[&count].push_back(process);
+        return Awaitable{*this, process, VlFileLineDebug{filename, lineno}};
+    }
     // Returns the simulation time of the next time slot (aborts if there are no delayed
     // coroutines)
     uint64_t nextTimeSlot() const;
@@ -189,7 +220,8 @@ public:
     // Are there coroutines to resume at the current simulation time?
     bool awaitingCurrentTime() const {
         return !m_context.gotFinish()
-               && (!m_queue.empty() && (m_queue.cbegin()->first <= m_context.time()));
+               && (m_programUpdated
+                   || (!m_queue.empty() && m_queue.cbegin()->first <= m_context.time()));
     }
     // Are there coroutines to resume in the inactive region after a #0 delay?
     bool awaitingZeroDelay() const { return !m_context.gotFinish() && !m_zeroDelayed.empty(); }
@@ -221,16 +253,21 @@ public:
         };
 
         VlDelayPhase phase;
-        if (delay != 0) {
+        const bool program = VlPromise::t_programp == this;
+        const bool startFork = program && delay == std::numeric_limits<uint64_t>::max();
+        if (delay != 0 && !startFork) {
             // UINT64_MAX is a sentinel for synthetic fork..join_none delays.
             if (delay == std::numeric_limits<uint64_t>::max()) delay = 0;
             phase = VlDelayPhase::ACTIVE;
         } else {
             phase = VlDelayPhase::INACTIVE;
         }
-        return Awaitable{process,       m_queue,
-                         m_zeroDelayed, m_context.time() + delay,
-                         phase,         VlFileLineDebug{filename, lineno}};
+        // A program #0 is drained before returning to design Active (IEEE 1800-2023 24.3.1).
+        // A detached program child starts when its parent yields, still in Reactive.
+        auto& zeroQueue = startFork ? m_reactive : program ? m_reInactive : m_zeroDelayed;
+        return Awaitable{process,   m_queue,
+                         zeroQueue, m_context.time() + delay,
+                         phase,     VlFileLineDebug{filename, lineno}};
     }
 
     // Helper awaitable func for suspending coroutines forever.
@@ -306,7 +343,10 @@ public:
             }
             void await_resume() const {}
         };
-        return Awaitable{ready ? m_fired : m_awaiting, process, VlFileLineDebug{filename, lineno}};
+        // A wait in Reactive has already tested its condition after the design settled.
+        // Wake it on the next change of the expression.
+        return Awaitable{ready && !VlPromise::t_programp ? m_fired : m_awaiting, process,
+                         VlFileLineDebug{filename, lineno}};
     }
 };
 

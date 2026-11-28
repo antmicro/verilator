@@ -1103,6 +1103,10 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_ANY_TRIGGERED,                "anyTriggered",           false,  CLEAN,  false,      "r") \
     macro(SCHED_AWAITING_CURRENT_TIME,        "awaitingCurrentTime",    PURE,   CLEAN,  false,      "") \
     macro(SCHED_AWAITING_ZERO_DELAY,          "awaitingZeroDelay",      PURE,   CLEAN,  false,      "") \
+    macro(SCHED_PROGRAM_START,                    "programStart",           false,  CLEAN,  AWAITABLE, "mrrr") \
+    macro(SCHED_PROGRAM_END,                      "programEnd",             false,  CLEAN,  false,     "mrr") \
+    macro(SCHED_AWAITING_PROGRAM,                 "awaitingProgram",        PURE,   CLEAN,  false,     "") \
+    macro(SCHED_RESUME_PROGRAM,                   "resumeProgram",          false,  CLEAN,  false,     "r") \
     macro(SCHED_READY,                        "ready",                  false,  CLEAN,  false,      "r") \
     macro(SCHED_MOVE_TO_RESUME_QUEUE,         "moveToResumeQueue",      false,  CLEAN,  false,      "r") \
     macro(SCHED_DELAY,                        "delay",                  false,  CLEAN,  AWAITABLE,  "rrrr") \

@@ -279,6 +279,13 @@ class TimingSuspendableVisitor final : public VNVisitor {
         m_procp = nodep;
         getNeedsProcDepVtx(nodep);
         addFlags(nodep, T_ALLOCS_PROC);
+        if (const AstInitial* const initialp = VN_CAST(nodep, Initial)) {
+            if (initialp->programCountp()) {
+                v3Global.setUsesTiming();
+                v3Global.setHasProgramInitials();
+                addFlags(nodep, T_SUSPENDEE | T_SUSPENDER | T_FORCES_PROC | T_NEEDS_PROC);
+            }
+        }
         if (VN_IS(nodep, Always)) {
             UINFO(9, "Always does " << (nodep->needsVlProcess() ? "" : "NOT ") << "need process");
         }
@@ -980,6 +987,23 @@ class TimingControlVisitor final : public VNVisitor {
     void visit(AstInitial* nodep) override {
         if (nodep->user1SetOnce()) return;
         visit(static_cast<AstNodeProcedure*>(nodep));
+        if (AstVarRef* const countp = nodep->programCountp()) {
+            FileLine* const fl = nodep->fileline();
+            const auto method = [&](VCMethod code, AstVarRef* argp) {
+                auto* const callp = new AstCMethodHard{
+                    fl, new AstVarRef{fl, getCreateDelayScheduler(), VAccess::READWRITE}, code,
+                    argp};
+                callp->dtypeSetVoid();
+                return callp;
+            };
+            auto* const startp = method(VCMethod::SCHED_PROGRAM_START, countp->cloneTree(false));
+            startp->addPinsp(new AstCExpr{fl, "vlProcess"});
+            addDebugInfo(startp);
+            nodep->prependStmtsp(new AstCAwait{fl, startp, getCreateDelaySenTree()});
+            auto* const endp = method(VCMethod::SCHED_PROGRAM_END, countp->unlinkFrBack());
+            addDebugInfo(endp);
+            nodep->addStmtsp(endp->makeStmt());
+        }
         if (nodep->needsVlProcess()) {
             nodep->addStmtsp(
                 new AstCStmt{nodep->fileline(), "vlProcess->state(VlProcess::FINISHED);"});

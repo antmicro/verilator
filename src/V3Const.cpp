@@ -3828,7 +3828,8 @@ class ConstVisitor final : public VNVisitor {
         if (!m_doNConst) return;
         const AstBasicDType* const bdtypep = VN_CAST(nodep->dtypep()->skipRefp(), BasicDType);
         if (!bdtypep) return;
-        if (!bdtypep->isZeroInit()) return;
+        // Resetting an event creates a fresh synchronization object.
+        if (!bdtypep->isZeroInit() || bdtypep->isEvent()) return;
         AstConst* const newp = new AstConst{nodep->fileline(), V3Number{nodep, bdtypep}};
         UINFO(9, "CRESET(0) => CONST(0) " << nodep);
         nodep->replaceWith(newp);

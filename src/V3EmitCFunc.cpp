@@ -606,8 +606,9 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
     } else if (basicp && basicp->isCovergroupInstHandle()) {
         // The handle's own constructor deals with it.
         return "";
-    } else if (basicp && (basicp->isEvent())) {
-        return "VlAssignableEvent{};\n";
+    } else if (basicp && basicp->isEvent()) {
+        if (constructing) return "";
+        return varNameProtected + suffix + " = {};\n";
     } else if (basicp) {
         const bool zeroit = varp->isZeroInit(basicp);
         splitSizeInc(1);

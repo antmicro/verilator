@@ -953,6 +953,13 @@ private:
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return;
         }
+        // Reject sequence delays before synthesizing assignments that sample the operand.
+        if (nodep->exprp()->exists([](const AstDelay* delayp) { return delayp->isCycleDelay(); })) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: cycle delay in s_eventually");
+            nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalse{}});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
+        }
         UASSERT(v3Global.rootp()->stdPackagep(), "Should be imported");
         UASSERT_OBJ(!nodep->loBoundp(), nodep,
                     "Ranged eventually should be removed by V3AssertNfa");
@@ -1025,18 +1032,8 @@ private:
 
         VL_RESTORER(m_pexprp);
         m_pexprp = new AstPExpr{flp, bodyp, finalp, nodep->dtypep()};
-        VL_RESTORER(m_hasCycleDelay);
-        m_hasCycleDelay = false;
         iterate(bodyp);
         iterate(finalp);
-
-        if (m_hasCycleDelay) {
-            nodep->v3warn(E_UNSUPPORTED, "Unsupported: cycle delay in s_eventually");
-            nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalse{}});
-            VL_DO_DANGLING(pushDeletep(nodep), nodep);
-            VL_DO_DANGLING(m_pexprp->deleteTree(), m_pexprp);
-            return;
-        }
 
         nodep->replaceWith(m_pexprp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -1586,14 +1583,16 @@ private:
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: Only one PSL clock allowed per assertion");
         const AstCover* const coverp = VN_CAST(nodep->backp(), Cover);
         const bool seqEvent = coverp && coverp->isSeqEvent();
-        if (!nodep->disablep() && m_defaultDisablep && !seqEvent) {
+        const bool methodAttempt = VN_IS(m_modp, Class) && VN_IS(nodep->propp(), PExpr);
+        if (!nodep->disablep() && m_defaultDisablep && !seqEvent && !methodAttempt) {
             nodep->disablep(m_defaultDisablep->condp()->cloneTreePure(true));
         }
         m_disablep = nodep->disablep();
         // Unlink and just keep a pointer to it, convert to sentree as needed
         m_senip = nodep->sensesp();
         iterateNull(nodep->disablep());
-        if (!VN_AS(nodep->backp(), NodeCoverOrAssert)->immediate()) {
+        if (!VN_AS(nodep->backp(), NodeCoverOrAssert)->immediate()
+            && !methodAttempt) {
             const AstNodeDType* const propDtp = nodep->propp()->dtypep();
             nodep->propp(new AstSampled{nodep->fileline(), nodep->propp()->unlinkFrBack(),
                                         propDtp->dtypep(), true});

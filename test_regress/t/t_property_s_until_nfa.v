@@ -53,9 +53,11 @@ module t (
     `checkd(pass_count[5], 5);
   end
 
-  always @(posedge clk) begin
-    cyc <= cyc + 1;
-    if (cyc == 5) begin
+  always @(posedge clk) cyc <= cyc + 1;
+
+  // Let the sixth clock's assertion actions finish before checking their totals.
+  always @(negedge clk) begin
+    if (cyc == 6) begin
       $display("*-* All Finished *-*");
       $finish;
     end

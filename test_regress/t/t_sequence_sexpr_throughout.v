@@ -219,6 +219,14 @@ module t (
     if (cyc == 0) begin
       crc <= 64'h5aef0c8d_d70a4497;
     end
+    else if (cyc == 10) begin
+      // disable iff saw the updated cyc at clock 9. Both compound properties and their
+      // expanded references fail on that first attempt (cond=0, a=0, b=1, c=1).
+      `checkd(count_fail18, 1);
+      `checkd(count_fail18_ref, 1);
+      `checkd(count_fail20, 1);
+      `checkd(count_fail20_ref, 1);
+    end
     else if (cyc == 99) begin
       `checkh(crc, 64'hc77bb9b3784ea091);
       `checkd(count_fail1, 28);
@@ -240,10 +248,12 @@ module t (
       `checkd(count_fail10_ref, 3);
       `checkd(count_fail11, 11);
       `checkd(count_fail11_ref, 11);
-      `checkd(count_fail12, 75);
-      `checkd(count_fail12_ref, 75);
-      `checkd(count_fail13, 67);
-      `checkd(count_fail13_ref, 67);
+      // At this point clocks 9 through 98 have settled. Nonblocking increments
+      // count the clocks with a failure, including concurrent failures only once.
+      `checkd(count_fail12, 76);
+      `checkd(count_fail12_ref, 76);
+      `checkd(count_fail13, 68);
+      `checkd(count_fail13_ref, 68);
       `checkd(count_fail14, 6);
       `checkd(count_fail14_ref, 6);
       `checkd(count_fail15, 7);
@@ -252,16 +262,18 @@ module t (
       `checkd(count_fail16_ref, 6);
       `checkd(count_fail17, 50);
       `checkd(count_fail17_ref, 50);
-      `checkd(count_fail18, 51);
-      `checkd(count_fail18_ref, 51);
-      `checkd(count_fail19, 45);
-      `checkd(count_fail19_ref, 45);
-      `checkd(count_fail20, 45);
-      `checkd(count_fail20_ref, 45);
+      // Preserve the later-window counts while checking the first enabled edge above.
+      `checkd(count_fail18, 51 + 1);
+      `checkd(count_fail18_ref, 51 + 1);
+      `checkd(count_fail19, 46);
+      `checkd(count_fail19_ref, 46);
+      `checkd(count_fail20, 45 + 1);
+      `checkd(count_fail20_ref, 45 + 1);
       `checkd(count_fail21, 1);
       `checkd(count_fail22, 2);
       `checkd(ranged_fails, conjunction_fails);
-      if (conjunction_fails == 0) `stop;
+      // Fourteen rising-a attempts exhaust their five clocks without a rising cond and b.
+      `checkd(conjunction_fails, 14);
       $write("*-* All Finished *-*\n");
       $finish;
     end

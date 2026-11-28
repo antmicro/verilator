@@ -2639,6 +2639,12 @@ class WidthVisitor final : public VNVisitor {
         // with a context so a bit/part-select (AstSel) is sized here; otherwise it would
         // reach assertAtExpr() with m_vup==null and fail as an internal error.
         userIterateAndNext(nodep->exprp(), WidthVP{SELF, BOTH}.p());
+        if (nodep->implicitCrossItem()
+            && !nodep->exprp()->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            nodep->v3error("Variable " << nodep->prettyNameQ()
+                                       << " used directly in a cross must have integral type"
+                                          " (IEEE 1800-2023 19.6)");
+        }
         // Bin values compare against the coverpoint expression
         userIterateAndNext(nodep->binsp(), WidthVP{nodep->exprp()->dtypep(), BOTH}.p());
         if (nodep->iffp()) iterateCheckBool(nodep, "iff condition", nodep->iffp(), BOTH);

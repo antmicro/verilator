@@ -633,7 +633,9 @@ VarResetCode EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructin
         return varNameProtected + suffix + ".clear();\n";
     } else if (basicp && basicp->isForkSync()) {
         return "";
-    } else if (basicp && basicp->isProcessRef()) {
+    } else if (basicp
+               && (basicp->isProcessRef()
+                   || basicp->keyword() == VBasicDTypeKwd::MAILBOX_MESSAGE)) {
         return "";
     } else if (basicp && basicp->isDelayScheduler()) {
         return "";

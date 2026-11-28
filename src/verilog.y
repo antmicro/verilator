@@ -385,6 +385,7 @@ BISONPRE_VERSION(3.7,%define api.header.include {"V3ParseBison.h"})
 %token<fl>              yCASEX          "casex"
 %token<fl>              yCASEZ          "casez"
 %token<fl>              yCELL           "cell"
+%token<fl>              yVL_MAILBOX_TYPE "/*verilator mailbox_type*/"
 %token<fl>              yCHANDLE        "chandle"
 %token<fl>              yCHECKER        "checker"
 %token<fl>              yCLASS          "class"
@@ -2156,6 +2157,8 @@ data_typeNoRef<nodeDTypep>:             // ==IEEE: data_type, excluding class_ty
                                                            VFlagChildDType{}, $1}, $2, true); }
         |       ySTRING
                         { $$ = new AstBasicDType{$1, VBasicDTypeKwd::STRING}; }
+        |       yVL_MAILBOX_TYPE
+                        { $$ = new AstBasicDType{$1, VBasicDTypeKwd::MAILBOX_MESSAGE}; }
         |       yCHANDLE
                         { $$ = new AstBasicDType{$1, VBasicDTypeKwd::CHANDLE}; }
         |       yEVENT

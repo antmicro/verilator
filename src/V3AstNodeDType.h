@@ -619,7 +619,9 @@ public:
     bool untyped() const { return keyword() == VBasicDTypeKwd::UNTYPED; }
     VNumRange declRange() const { return isRanged() ? VNumRange{left(), right()} : VNumRange{}; }
     void cvtRangeConst();  // Convert to smaller representation
-    bool isCompound() const override { return isString(); }
+    bool isCompound() const override {
+        return isString() || keyword() == VBasicDTypeKwd::MAILBOX_MESSAGE;
+    }
     bool isDynamicallySized() const override { return isString(); }
     bool isIntegralOrPacked() const override { return keyword().isIntNumeric(); }
 };

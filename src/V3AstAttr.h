@@ -530,6 +530,7 @@ public:
         DYNAMIC_TRIGGER_SCHEDULER,
         NBA_GENERIC_QUEUE,
         FORK_SYNC,
+        MAILBOX_MESSAGE,
         PROCESS_REFERENCE,
         RANDOM_GENERATOR,
         RANDOM_STDGENERATOR,
@@ -570,6 +571,7 @@ public:
                                                       "VlDynamicTriggerScheduler",
                                                       "VlNbaGenericQueue",
                                                       "VlFork",
+                                                      "VlMailboxMessage",
                                                       "VlProcessRef",
                                                       "VlRandomizer",
                                                       "VlStdRandomizer",
@@ -615,6 +617,7 @@ public:
                                                       "%E-dyn-sched",
                                                       "%E-nba-queue",
                                                       "%E-fork",
+                                                      "%E-mailbox-message",
                                                       "%E-proc-ref",
                                                       "%E-rand-gen",
                                                       "%E-stdrand-gen",
@@ -643,6 +646,7 @@ public:
         case BYTE: return 8;
         case CHANDLE: return 64;
         case NULLTYPE: return 1;  // Historical - bit was used instead of NULLTYPE
+        case MAILBOX_MESSAGE: return 64;  // Opaque payload
         case EVENT: return 1;
         case INT: return 32;
         case INTEGER: return 32;
@@ -709,7 +713,7 @@ public:
         return (m_e == EVENT || m_e == STRING || m_e == SCOPEPTR || m_e == CHARPTR
                 || m_e == DELAY_SCHEDULER || m_e == TRIGGER_SCHEDULER
                 || m_e == DYNAMIC_TRIGGER_SCHEDULER || m_e == NBA_GENERIC_QUEUE || m_e == FORK_SYNC
-                || m_e == PROCESS_REFERENCE || m_e == RANDOM_GENERATOR
+                || m_e == MAILBOX_MESSAGE || m_e == PROCESS_REFERENCE || m_e == RANDOM_GENERATOR
                 || m_e == RANDOM_STDGENERATOR || m_e == COVERGROUP_INSTHANDLE || m_e == DOUBLE
                 || m_e == UNTYPED);
     }
@@ -801,6 +805,7 @@ public:
             /* DYNAMIC_TRIGGER_SCHEDULER: */ "",  // Not described
             /* NBA_GENERIC_QUEUE:         */ "",  // Not described
             /* FORK_SYNC:                 */ "",  // Not described
+            /* MAILBOX_MESSAGE:           */ "",
             /* PROCESS_REFERENCE:         */ "",  // Not described
             /* RANDOM_GENERATOR:          */ "",  // Not described
             /* RANDOM_STD_GENERATOR:      */ "",  // Not described

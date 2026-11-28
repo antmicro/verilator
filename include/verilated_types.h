@@ -42,6 +42,39 @@
 #include <type_traits>
 #include <utility>
 
+// Type-erased storage for the dynamic type parameter of std::mailbox.
+// The compiler supplies the SystemVerilog equivalence class; C++ representation alone
+// cannot distinguish, for example, an enum from its integral base type.
+class VlMailboxMessage final {
+    unsigned m_tag = 0;  // Type tag used to match mailbox messages to receivers
+    std::shared_ptr<const void> m_value;
+
+public:
+    VlMailboxMessage() = default;
+    explicit VlMailboxMessage(unsigned tag)
+        : m_tag{tag} {}
+    template <typename T>
+    VlMailboxMessage(unsigned tag, const T& value)
+        : m_tag{tag}
+        , m_value{std::make_shared<T>(value)} {}
+    template <typename T>
+    void copyTo(T& dst) const {
+        if (m_value) dst = *static_cast<const T*>(m_value.get());
+    }
+    bool matches(const VlMailboxMessage& other) const { return m_tag == other.m_tag; }
+    bool operator==(const VlMailboxMessage& other) const { return m_value == other.m_value; }
+    bool operator!=(const VlMailboxMessage& other) const { return !(*this == other); }
+};
+
+template <typename T>
+bool VL_MAILBOX_MATCHES(const T&, const T&) {
+    return true;
+}
+inline bool VL_MAILBOX_MATCHES(const VlMailboxMessage& lhs, const VlMailboxMessage& rhs) {
+    return lhs.matches(rhs);
+}
+inline std::string VL_TO_STRING(const VlMailboxMessage&) { return "mailbox message"; }
+
 class VlClass;
 template <typename T_Class>
 class VlClassRef;

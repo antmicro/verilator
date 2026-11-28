@@ -2879,6 +2879,8 @@ class LinkDotScopeVisitor final : public VNVisitor {
     std::vector<AstRtmdIfaceRef*> m_rtmdIfaceRefs;  // RtmdIfaceRefs to resolve at the end
     std::vector<AstScope*> m_scopesWithRtmdp;  // Scopes with a rtmdp() set
 
+    std::vector<std::pair<AstVarScope*, VSymEnt*>> m_forceAliasPorts;
+
     // METHODS
 public:
     // getAlias with setVarAlias and setIfaceAlias implement disjoint-set data structure.
@@ -2973,6 +2975,7 @@ private:
         iterateChildren(nodep);
     }
     void visit(AstVarScope* nodep) override {  // ScopeVisitor::
+        if (nodep->varp()->forceTargetp()) m_forceAliasPorts.emplace_back(nodep, m_modSymp);
         if (!nodep->varp()->isFuncLocal() && !nodep->varp()->isClassMember()) {
             VSymEnt* const varSymp
                 = m_statep->insertSym(m_modSymp, nodep->varp()->name(), nodep, nullptr);
@@ -3179,6 +3182,16 @@ public:
         : m_statep{statep} {
         UINFO(4, __FUNCTION__ << ": ");
         iterate(rootp);
+        // The target of each public inout is now known for this instance of the module.
+        for (const auto& entry : m_forceAliasPorts) {
+            AstVarScope* const vscp = entry.first;
+            const VSymEnt* const symp = entry.second->findIdFlat(vscp->varp()->forceTargetp()->name());
+            AstVarScope* targetp = symp ? VN_CAST(symp->nodep(), VarScope) : nullptr;
+            UASSERT_OBJ(targetp, vscp, "Missing collapsed inout force target");
+            targetp = getAlias(targetp);
+            if (targetp != vscp) vscp->forceTargetp(targetp);
+        }
+        for (const auto& entry : m_forceAliasPorts) entry.first->varp()->forceTargetp(nullptr);
         // Process deferred AliasScopes in outer-to-inner order
         processDeferredAliasScopes();
         // Then the descriptor interface references that depend on them

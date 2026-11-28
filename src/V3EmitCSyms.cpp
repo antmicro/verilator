@@ -94,6 +94,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         const AstVar* const m_varp;  // Public variable
         const AstNodeModule* const m_modp;  // Module containing the variable
         const AstScope* const m_scopep;  // Scope containing the variable
+        const AstForceAliasInfo* m_forceAliasp = nullptr;  // Force controls for an alias of this variable
         bool m_isForceControl = false;  // Registered as part of a forceable variable
         ScopeVarData(const std::string& scopeName, const std::string& varBasePretty,
                      const AstVar* varp, const AstNodeModule* modp, const AstScope* scopep)
@@ -633,20 +634,27 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         stmt += ", ";
         stmt += varp->vlEnumDir();  // VLVD_IN etc
         stmt += ", &(";
-        // The read helper is a separate member with its own path and protected name.
-        stmt += "vlSymsp->" + instName(scopep) + "." + varName(varp->forceRdVarp());
+        // The child's input already carries the resolved value of a collapsed public net.
+        stmt += svd.m_forceAliasp ? varExpr
+                                  : "vlSymsp->" + instName(scopep) + "." + varName(varp->forceRdVarp());
         stmt += "), \"" + V3OutFormatter::quoteNameControls(protect(svd.m_varBasePretty))
                 + "__VforceRd" + '"';
         stmt += ", {";
 
         const ScopeVarData& enable = forceControlScopeVar(scopep, varp, varp->forceEnVarp());
         const VarDims enableDims = dimsFor(enable);
-        stmt += insertVarStatement(enable, enable.m_scopep, enable.m_varp, enableDims.udim,
+        const AstScope* const ctrlScopep
+            = svd.m_forceAliasp ? svd.m_forceAliasp->targetScopep() : scopep;
+        const AstVar* const ctrlEnp
+            = svd.m_forceAliasp ? svd.m_forceAliasp->enablep() : varp->forceEnVarp();
+        stmt += insertVarStatement(enable, ctrlScopep, ctrlEnp, enableDims.udim,
                                    enableDims.pdim, boundsString(enableDims));
         stmt += ",";
         const ScopeVarData& value = forceControlScopeVar(scopep, varp, varp->forceValVarp());
         const VarDims valueDims = dimsFor(value);
-        stmt += insertVarStatement(value, value.m_scopep, value.m_varp, valueDims.udim,
+        const AstVar* const ctrlValp
+            = svd.m_forceAliasp ? svd.m_forceAliasp->valuep() : varp->forceValVarp();
+        stmt += insertVarStatement(value, ctrlScopep, ctrlValp, valueDims.udim,
                                    valueDims.pdim, boundsString(valueDims));
 
         stmt += "}";
@@ -675,6 +683,12 @@ class EmitCSyms final : EmitCBaseVisitorConst {
                 = m_scopeVarsByVar.emplace(ScopedVar{svd.m_scopep, svd.m_varp}, &svd).second;
             UASSERT_OBJ(inserted, svd.m_varp,
                         "Registered variable has multiple entries in the same scope.");
+        }
+        for (const auto& scope : m_scopes) {
+            for (const AstForceAliasInfo* const aliasp : scope.first->forceAliaspList()) {
+                const auto it = m_scopeVarsByVar.find(ScopedVar{scope.first, aliasp->portp()});
+                if (it != m_scopeVarsByVar.end()) it->second->m_forceAliasp = aliasp;
+            }
         }
         for (const auto& entry : m_scopeVars) {
             const ScopeVarData& svd = entry.second;

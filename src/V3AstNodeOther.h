@@ -1479,6 +1479,26 @@ public:
     ASTGEN_MEMBERS_AstEmpty;
     bool sameNode(const AstNode* /*samep*/) const override { return true; }
 };
+class AstForceAliasInfo final : public AstNode {
+    // C++ variable addresses used for VPI force/release on a collapsed public net.
+    // @astgen ptr := m_portp : AstVar
+    // @astgen ptr := m_enablep : AstVar
+    // @astgen ptr := m_valuep : AstVar
+    // @astgen ptr := m_targetScopep : AstScope
+public:
+    AstForceAliasInfo(FileLine* fl, AstVar* portp, AstVar* enablep, AstVar* valuep,
+                      AstScope* targetScopep)
+        : ASTGEN_SUPER_ForceAliasInfo(fl)
+        , m_portp{portp}
+        , m_enablep{enablep}
+        , m_valuep{valuep}
+        , m_targetScopep{targetScopep} {}
+    ASTGEN_MEMBERS_AstForceAliasInfo;
+    AstVar* portp() const { return m_portp; }
+    AstVar* enablep() const { return m_enablep; }
+    AstVar* valuep() const { return m_valuep; }
+    AstScope* targetScopep() const { return m_targetScopep; }
+};
 class AstGenCaseItem final : public AstNode {
     // Single item of an AstGenCase
     // @astgen op1 := condsp : List[AstNodeExpr]
@@ -2027,6 +2047,7 @@ class AstScope final : public AstNode {
     // @astgen op1 := varsp : List[AstVarScope]
     // @astgen op2 := blocksp : List[AstNode] // Logic blocks/AstActive/AstCFunc/AstScopeName
     // @astgen op3 := inlinesp : List[AstCellInlineScope] // VPI records of flattened scopes
+    // @astgen op4 := forceAliasp : List[AstForceAliasInfo] // Scoped VPI force targets
     //
     // Below scope and cell are nullptr if top scope
     // @astgen ptr := m_aboveScopep : Optional[AstScope]  // Scope above this one in the hierarchy
@@ -2465,6 +2486,7 @@ class AstVar final : public AstNode {
     // @astgen ptr := m_sensIfacep : Optional[AstNodeModule]  // Interface or module type to which
     //                                                      reads from this var are sensitive
     // @astgen ptr := m_forceRdVarp : Optional[AstVar]  // [AfterForce] Generated force read signal
+    // @astgen ptr := m_forceTargetp : Optional[AstVar] // [Tristate->linkDotScope] Collapsed force target
     // @astgen ptr := m_forceEnVarp : Optional[AstVar]  // [AfterForce] Generated force enable
     // @astgen ptr := m_forceValVarp : Optional[AstVar]  // [AfterForce] Generated force value
 
@@ -2807,6 +2829,8 @@ public:
     bool hasCollapsedOutputForce() const { return m_hasCollapsedOutputForce; }
     void setCollapsedOutputForce() { m_hasCollapsedOutputForce = true; }
     bool isForceable() const { return m_isForceable; }
+    AstVar* forceTargetp() const { return m_forceTargetp; }
+    void forceTargetp(AstVar* varp) { m_forceTargetp = varp; }
     AstVar* forceRdVarp() const { return m_forceRdVarp; }
     void forceRdVarp(AstVar* const nodep) { m_forceRdVarp = nodep; }
     AstVar* forceEnVarp() const { return m_forceEnVarp; }
@@ -2976,6 +3000,7 @@ public:
     static AstVar* scVarRecurse(AstNode* nodep);
 };
 class AstVarScope final : public AstNode {
+    // @astgen ptr := m_forceTargetp : Optional[AstVarScope] // Scoped VPI force target
     // A particular scoped usage of a variable
     // That is, as a module is used under multiple cells, we get a different
     // varscope for each var in the module
@@ -3000,6 +3025,8 @@ public:
         dtypeFrom(varp);
     }
     ASTGEN_MEMBERS_AstVarScope;
+    AstVarScope* forceTargetp() const { return m_forceTargetp; }
+    void forceTargetp(AstVarScope* vscp) { m_forceTargetp = vscp; }
     void cloneRelink() override {
         if (m_varp && m_varp->clonep()) {
             UASSERT(m_scopep->clonep(), "No clone cross link: " << this);

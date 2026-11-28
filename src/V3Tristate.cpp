@@ -563,6 +563,8 @@ class TristateVisitor final : public TristateBaseVisitor {
 
     std::map<AstVar*, AstVar*> m_forceEnVars;  // Resolved enables of collapsed, forced nets
 
+    std::map<AstVar*, AstVar*> m_forceDataVars;  // Shared targets behind public ports
+
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
 
@@ -2795,6 +2797,13 @@ class TristateVisitor final : public TristateBaseVisitor {
         enableRefp->name(enp->name());
         return enableRefp;
     }
+    void retargetForceData(AstNodeExpr* lhsp) {
+        AstNodeVarRef* const refp = VN_AS(lhsp, NodeVarRef);
+        const auto it = m_forceDataVars.find(refp->varp());
+        if (it == m_forceDataVars.end()) return;
+        refp->varp(it->second);
+        refp->name(it->second->name());
+    }
     void visit(AstAssignForce* nodep) override {
         AstVar* const enp = forceEnablep(nodep->lhsp());
         if (!enp) {
@@ -2813,6 +2822,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             nodep->rhsp()->user1p(nullptr);
             nodep->addNextHere(new AstAssignForce{
                 nodep->fileline(), newEnableLhsp(nodep->lhsp(), enp), maskp});
+            retargetForceData(nodep->lhsp());
         }
     }
     void visit(AstRelease* nodep) override {
@@ -2820,6 +2830,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (!m_graphing) {
                 nodep->addNextHere(new AstRelease{
                     nodep->fileline(), newEnableLhsp(nodep->lhsp(), enp)});
+                retargetForceData(nodep->lhsp());
             }
         } else {
             visit(static_cast<AstNode*>(nodep));
@@ -2948,6 +2959,41 @@ class TristateVisitor final : public TristateBaseVisitor {
         checkUnhandled(nodep);
     }
 
+    void prepareForceNet(AstVar* varp, bool publicPort) {
+        varp->setForcedByCode();
+        const bool publicVpi
+            = v3Global.opt.vpi() && (varp->isSigPublic() || varp->isSigModPublic());
+        if (publicVpi) varp->setForceable();
+        AstNodeModule* const ownerp = findParentModule(varp);
+        const bool child
+            = (varp->isInout() || varp->hasCollapsedOutputForce()) && !ownerp->isTop();
+        AstVar* enp;
+        if (child) {
+            enp = new AstVar{varp->fileline(), VVarType::MODULETEMP,
+                             varp->name() + "__VforceSenseEn", varp->dtypep()};
+            ownerp->addStmtsp(enp);
+        } else {
+            enp = getCreateEnVarp(varp, varp->isInout() && ownerp->isTop());
+        }
+        enp->isContinuously(true);
+        enp->setForcedByCode();
+        m_forceEnVars.emplace(varp, enp);
+
+        if (!publicPort) return;
+        // Public ports keep local deposit storage. Only the target of a force is collapsed.
+        AstVar* targetp = varp;
+        if (child) {
+            targetp = new AstVar{varp->fileline(), VVarType::MODULETEMP,
+                                 varp->name() + "__VforceTarget", varp->dtypep()};
+            ownerp->addStmtsp(targetp);
+            if (publicVpi) varp->forceTargetp(targetp);
+        }
+        targetp->isContinuously(true);
+        targetp->setForcedByCode();
+        if (v3Global.opt.vpi()) targetp->setForceable();
+        m_forceDataVars.emplace(varp, targetp);
+    }
+
     // A force on either side of a collapsed inout acts on both the resolved value and
     // its high-impedance mask. Split ports already carry the child's drive enable upward.
     // Link a separate resolved enable downward, since other instances can drive the bus.
@@ -2988,29 +3034,28 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstNodeVarRef* const refp = VN_CAST(forcep->lhsp(), NodeVarRef);
             if (refp && neighbors.count(refp->varp())) work.push_back(refp->varp());
         });
-        for (size_t i = 0; i < work.size(); ++i) {
-            AstVar* const varp = work[i];
-            if (m_forceEnVars.count(varp)) continue;
-            if (outputPorts.count(varp)) varp->setCollapsedOutputForce();
-            varp->setForcedByCode();
-            // The resolved signal can be the force target even when the HDL named a port.
-            // Expose the effective, forced value to VPI just as V3LinkLValue does.
-            if (v3Global.opt.vpi() && (varp->isSigPublic() || varp->isSigModPublic())) {
-                varp->setForceable();
+        if (v3Global.opt.vpi()) {
+            for (const auto& entry : neighbors) {
+                if (entry.first->isForceable()) work.push_back(entry.first);
             }
-            AstNodeModule* const ownerp = findParentModule(varp);
-            AstVar* enp;
-            if ((varp->isInout() || varp->hasCollapsedOutputForce()) && !ownerp->isTop()) {
-                enp = new AstVar{varp->fileline(), VVarType::MODULETEMP,
-                                 varp->name() + "__VforceSenseEn", varp->dtypep()};
-                ownerp->addStmtsp(enp);
-            } else {
-                enp = getCreateEnVarp(varp, varp->isInout() && ownerp->isTop());
+        }
+        std::set<AstVar*> visited;
+        for (AstVar* const seedp : work) {
+            if (!visited.insert(seedp).second) continue;
+            std::vector<AstVar*> component{seedp};
+            bool publicPort = false;
+            for (size_t i = 0; i < component.size(); ++i) {
+                AstVar* const varp = component[i];
+                if (outputPorts.count(varp)) varp->setCollapsedOutputForce();
+                if ((varp->isInout() || varp->hasCollapsedOutputForce())
+                    && varp->isSigUserRWPublic() && !findParentModule(varp)->isTop()) {
+                    publicPort = true;
+                }
+                for (AstVar* const nextp : neighbors.at(varp)) {
+                    if (visited.insert(nextp).second) component.push_back(nextp);
+                }
             }
-            enp->isContinuously(true);
-            enp->setForcedByCode();
-            m_forceEnVars.emplace(varp, enp);
-            for (AstVar* const neighborp : neighbors[varp]) work.push_back(neighborp);
+            for (AstVar* const varp : component) prepareForceNet(varp, publicPort);
         }
         for (AstPin* const pinp : pins) {
             const auto it = m_forceEnVars.find(pinp->modVarp());
@@ -3022,6 +3067,13 @@ class TristateVisitor final : public TristateBaseVisitor {
                 fl, new AstVarRef{fl, m_forceEnVars.at(actualp), VAccess::WRITE}};
             aliasp->addItemsp(newVarXRef(fl, it->second, cellp->name(), VAccess::READ, ""));
             aliases.emplace_back(findParentModule(cellp), aliasp);
+            const auto dataIt = m_forceDataVars.find(pinp->modVarp());
+            if (dataIt != m_forceDataVars.end()) {
+                AstAlias* const dataAliasp = new AstAlias{
+                    fl, newVarXRef(fl, dataIt->second, cellp->name(), VAccess::READ, "")};
+                dataAliasp->addItemsp(new AstVarRef{fl, m_forceDataVars.at(actualp), VAccess::WRITE});
+                aliases.emplace_back(findParentModule(cellp), dataAliasp);
+            }
         }
     }
 

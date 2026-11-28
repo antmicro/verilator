@@ -1,0 +1,14 @@
+%Error: t/t_covergroup_set_bad.v:14:26: Bin set expression must evaluate to a non-associative array, not 'int$[int]' (IEEE 1800-2023 19.5.1.2).
+                                      : ... note: In instance 't'
+   14 |       bins not_a_set[] = map;
+      |                          ^~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_covergroup_set_bad.v:15:27: Bin set expression element type 'class entry' is not assignment compatible with coverpoint type 'int' (IEEE 1800-2023 19.5.1.2).
+                                      : ... note: In instance 't'
+   15 |       bins not_values[] = handles;
+      |                           ^~~~~~~
+%Error: t/t_covergroup_set_bad.v:16:27: Bin set expression must evaluate to a non-associative array, not 'bit' (IEEE 1800-2023 19.5.1.2).
+                                      : ... note: In instance 't'
+   16 |       bins scalar_set[] = scalar;
+      |                           ^~~~~~
+%Error: Exiting due to

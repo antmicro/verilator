@@ -38,6 +38,21 @@ endclass
 
 constraint Left::link_value {if (enabled) links[0].value == 3;}
 
+class RuleBase;
+  rand bit marker;
+  constraint marked { marker == 1; }
+endclass
+
+class RuleWithChild extends RuleBase;
+  rand Counted child;
+endclass
+
+class RuleOwner;
+  rand RuleBase rules[$];
+  rand Counted frozen[$];
+endclass
+
+
 // Four objects share one solve. The closing edge is satisfied only when the
 // concrete type of each receiver selects the correct constraint implementation.
 class CycleNode;
@@ -84,6 +99,29 @@ module t;
       `checkd(left_obj.posts, count);
       `checkd(right_obj.pres, count);
       `checkd(right_obj.posts, count);
+    end
+    begin
+      automatic RuleOwner owner = new;
+      automatic Counted shared = new;
+      automatic Counted excluded = new;
+      automatic RuleWithChild first = new;
+      automatic RuleWithChild second = new;
+      automatic RuleBase base = first;
+      first.child = shared;
+      second.child = shared;
+      owner.rules = {first, second, first};
+      owner.frozen = {shared, excluded};
+      owner.frozen.rand_mode(0);
+      ok = owner.randomize();
+      `checkd(ok, 1);
+      `checkd(shared.pres, 1);
+      `checkd(shared.posts, 1);
+      `checkd(excluded.pres, 0);
+      `checkd(excluded.posts, 0);
+      ok = base.randomize() with { marker == 1; };
+      `checkd(ok, 1);
+      `checkd(shared.pres, 2);
+      `checkd(shared.posts, 2);
     end
     begin
       CycleNode nodes[4];

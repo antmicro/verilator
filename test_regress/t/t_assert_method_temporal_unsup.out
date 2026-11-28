@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_assert_method_temporal_unsup.v:12:7: Unsupported: Variable-length or compound temporal property in a class method
+                                                           : ... note: In instance 't'
+   12 |       assert property (1 |-> ##[1:3] 1);
+      |       ^~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

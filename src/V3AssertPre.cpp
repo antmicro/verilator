@@ -1598,14 +1598,15 @@ private:
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: Only one PSL clock allowed per assertion");
         const AstCover* const coverp = VN_CAST(nodep->backp(), Cover);
         const bool seqEvent = coverp && coverp->isSeqEvent();
-        if (!nodep->disablep() && m_defaultDisablep && !seqEvent) {
+        const bool methodAttempt = VN_IS(m_modp, Class) && VN_IS(nodep->propp(), PExpr);
+        if (!nodep->disablep() && m_defaultDisablep && !seqEvent && !methodAttempt) {
             nodep->disablep(m_defaultDisablep->condp()->cloneTreePure(true));
         }
         m_disablep = nodep->disablep();
         // Unlink and just keep a pointer to it, convert to sentree as needed
         m_senip = nodep->sensesp();
         iterateNull(nodep->disablep());
-        if (!VN_AS(nodep->backp(), NodeCoverOrAssert)->immediate()) {
+        if (!VN_AS(nodep->backp(), NodeCoverOrAssert)->immediate() && !methodAttempt) {
             const AstNodeDType* const propDtp = nodep->propp()->dtypep();
             nodep->propp(new AstSampled{nodep->fileline(), nodep->propp()->unlinkFrBack(),
                                         propDtp->dtypep(), true});

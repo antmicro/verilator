@@ -1180,11 +1180,14 @@ class SvaNfaBuilder final {
         return result;
     }
 
+public:
+    using FixedChecks = std::map<int, std::vector<AstNodeExpr*>>;  // Leaf checks by clock offset
+
+private:
     // Collect the boolean leaf checks of a fixed-length sequence keyed by their
     // clock offset from the start. Returns false for anything other than nested
     // AstSExpr with fixed cycle delays over boolean leaves (e.g. throughout).
-    static bool flattenFixedSeq(AstNodeExpr* nodep, int baseOffset,
-                                std::map<int, std::vector<AstNodeExpr*>>& out) {
+    static bool flattenFixedSeq(AstNodeExpr* nodep, int baseOffset, FixedChecks& out) {
         if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
             AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
             if (!delayp || !delayp->isCycleDelay() || delayp->isUnbounded()) return false;
@@ -1204,12 +1207,24 @@ class SvaNfaBuilder final {
         return true;
     }
 
+public:
+    static bool methodChecks(AstNodeExpr* nodep, FixedChecks& checks) {
+        if (!flattenFixedSeq(nodep, 0, checks)) return false;
+        for (const auto& stage : checks) {
+            for (const AstNodeExpr* const condp : stage.second) {
+                if (!isPlainBoolean(condp)) return false;
+            }
+        }
+        return true;
+    }
+
+private:
     // Conjoin two equal-length fixed sequences into one: at each clock offset
     // AND the boolean checks of both operands (IEEE 1800-2023 16.9.6 -- both
     // operands match the same window). Returns null if either operand is not a
     // plain fixed sequence of boolean leaves.
     static AstNodeExpr* conjoinFixedSeqs(AstNodeExpr* lhsp, AstNodeExpr* rhsp, FileLine* flp) {
-        std::map<int, std::vector<AstNodeExpr*>> checks;
+        FixedChecks checks;
         if (!flattenFixedSeq(lhsp, 0, checks) || !flattenFixedSeq(rhsp, 0, checks)) return nullptr;
         if (checks.empty()) return nullptr;
         AstNodeExpr* resultp = nullptr;
@@ -3207,6 +3222,8 @@ public:
 class AssertNfaVisitor final : public VNVisitor {
     // STATE
     AstNodeModule* m_modp = nullptr;  // Current module being processed
+    AstNodeModule* m_staticModp = nullptr;  // Lexical static scope owning class method clocks
+    V3UniqueNames m_attemptNames{"__VassertAttempt"};  // Class attempt clocks and sampled signals
     AstClocking* m_defaultClockingp = nullptr;  // Default clocking
     AstDefaultDisable* m_defaultDisablep = nullptr;  // Default disable iff
     SvaNfaLowering* m_loweringp = nullptr;  // NFA-to-hardware lowering engine
@@ -3626,10 +3643,156 @@ class AssertNfaVisitor final : public VNVisitor {
         return propp;
     }
 
+    AstNodeExpr* methodScopeRef(FileLine* flp, AstVar* varp) {
+        if (AstVar* const instp = VN_AS(m_modp, Class)->instancep()) {
+            varp->sensIfacep(m_staticModp);
+            return new AstMemberRef{flp, new AstVarRef{flp, instp, VAccess::READ}, varp};
+        }
+        return new AstVarRef{flp, varp, VAccess::READ};
+    }
+
+    AstNodeExpr* methodSample(FileLine* flp, AstNodeExpr* leafp, AstSenTree* clockp) {
+        AstNodeExpr* exprp = leafp->cloneTreePure(false);
+        // Static signals are sampled at the clock. Automatic arguments are
+        // already captured by the detached method call.
+        std::vector<std::pair<AstNodeExpr*, AstNodeExpr*>> statics;
+        AstVar* const instp = VN_AS(m_modp, Class)->instancep();
+        exprp->foreach([&](AstMemberRef* memberp) {
+            const AstVarRef* const fromp = VN_CAST(memberp->fromp(), VarRef);
+            if (fromp && fromp->varp() == instp) {
+                statics.emplace_back(memberp, new AstVarRef{flp, memberp->varp(), VAccess::READ});
+            }
+        });
+        exprp->foreach([&](AstNodeVarRef* refp) {
+            if (refp->varp()->lifetime().isStatic() && refp->varp() != instp) {
+                statics.emplace_back(refp, refp->cloneTreePure(false));
+            }
+        });
+        for (const auto& pair : statics) {
+            AstNodeExpr* const refp = pair.first;
+            AstVar* const sampledVarp = new AstVar{flp, VVarType::MODULETEMP,
+                                                   m_attemptNames.get("Sample"), refp->dtypep()};
+            sampledVarp->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_staticModp->addStmtsp(sampledVarp);
+            AstNodeExpr* const replacementp = methodScopeRef(flp, sampledVarp);
+            if (exprp == refp) {
+                exprp = replacementp;
+            } else {
+                refp->replaceWith(replacementp);
+            }
+            pushDeletep(refp);
+            m_staticModp->addStmtsp(new AstAlways{
+                flp, VAlwaysKwd::ALWAYS, clockp->cloneTree(false),
+                new AstAssignDly{flp, new AstVarRef{flp, sampledVarp, VAccess::WRITE},
+                                 new AstSampled{flp, pair.second, pair.second->dtypep(), true}}});
+        }
+        return exprp;
+    }
+
+    // A procedural assertion starts only when execution reaches its statement. Each fork
+    // captures the method receiver and inputs for this attempt (IEEE 1800-2023 16.14.6).
+    // Only the clock source is shared; no class is scheduled as a static process.
+    void classAttempt(AstNodeCoverOrAssert* assertp, AstPropSpec* specp) {
+        FileLine* const flp = assertp->fileline();
+        AstNodeExpr* const propBodyp = specp->propp();
+        AstImplication* const implp = VN_CAST(propBodyp, Implication);
+        SvaNfaBuilder::FixedChecks antecedent, consequent;
+        AstSenItem* const sensesp = specp->sensesp() ? specp->sensesp()
+                                    : m_defaultClockingp
+                                        ? m_defaultClockingp->sentreep()->sensesp()
+                                        : nullptr;
+        if (!sensesp) return;  // V3AssertPre diagnoses the missing clock.
+        if ((implp && !SvaNfaBuilder::methodChecks(implp->lhsp(), antecedent))
+            || !SvaNfaBuilder::methodChecks(implp ? implp->rhsp() : propBodyp, consequent)) {
+            assertp->v3warn(E_UNSUPPORTED,
+                            "Unsupported: Variable-length or compound temporal property"
+                            " in a class method");
+            VL_DO_DANGLING(pushDeletep(assertp->unlinkFrBack()), assertp);
+            return;
+        }
+        AstSenTree* const clockp = new AstSenTree{flp, sensesp->cloneTree(true)};
+        // Explicit references to the declaring instance become ordinary module signals
+        // in the static clock process.
+        AstVar* const instp = VN_AS(m_modp, Class)->instancep();
+        clockp->sensesp()->foreachAndNext([&](AstMemberRef* memberp) {
+            const AstVarRef* const fromp = VN_CAST(memberp->fromp(), VarRef);
+            if (fromp && fromp->varp() == instp) {
+                memberp->replaceWith(new AstVarRef{flp, memberp->varp(), VAccess::READ});
+                pushDeletep(memberp);
+            }
+        });
+        AstVar* const eventp = new AstVar{flp, VVarType::MODULETEMP, m_attemptNames.get("Clock"),
+                                          assertp->findBasicDType(VBasicDTypeKwd::EVENT)};
+        v3Global.setHasEvents();
+        eventp->lifetime(VLifetime::STATIC_EXPLICIT);
+        m_staticModp->addStmtsp(eventp);
+        m_staticModp->addStmtsp(new AstAlwaysReactive{
+            flp, clockp,
+            new AstFireEvent{flp, new AstVarRef{flp, eventp, VAccess::WRITE}, false}});
+        const auto wait = [&](unsigned ticks) -> AstNodeStmt* {
+            AstEventControl* const waitp = new AstEventControl{
+                flp,
+                new AstSenTree{
+                    flp, new AstSenItem{flp, VEdgeType::ET_EVENT, methodScopeRef(flp, eventp)}},
+                nullptr};
+            if (ticks > 1) waitp->countp(new AstConst{flp, ticks});
+            return waitp;
+        };
+        const auto stages = [&](const SvaNfaBuilder::FixedChecks& checks, AstNodeStmt* successp,
+                                bool vacuous) {
+            AstNodeStmt* nextp = successp;
+            for (auto it = checks.rbegin(); it != checks.rend(); ++it) {
+                AstNodeExpr* condp = nullptr;
+                for (AstNodeExpr* const leafp : it->second) {
+                    AstNodeExpr* const exprp = methodSample(flp, leafp, clockp);
+                    condp = condp ? new AstLogAnd{flp, condp, exprp} : exprp;
+                }
+                nextp = new AstIf{flp, condp, nextp, new AstPExprClause{flp, vacuous, vacuous}};
+                const auto earlier = std::next(it);
+                const int delay = it->first - (earlier == checks.rend() ? 0 : earlier->first);
+                if (delay) nextp = AstNode::addNext(wait(delay), nextp);
+            }
+            return nextp;
+        };
+        AstNodeStmt* stmtp = stages(consequent, new AstPExprClause{flp}, false);
+        if (implp) {
+            if (!implp->isOverlapped()) stmtp = AstNode::addNext(wait(1), stmtp);
+            stmtp = stages(antecedent, stmtp, !implp->isFollowedBy());
+        }
+        AstCMethodHard* const triggeredp
+            = new AstCMethodHard{flp, methodScopeRef(flp, eventp), VCMethod::EVENT_IS_TRIGGERED};
+        triggeredp->dtypeSetBit();
+        AstBegin* const bodyp = new AstBegin{flp, m_attemptNames.get(""), nullptr, true};
+        bodyp->addStmtsp(new AstIf{flp, new AstNot{flp, triggeredp}, wait(1)});
+        AstNodeExpr* const disablep = specp->disablep() ? specp->disablep()->unlinkFrBack()
+                                      : m_defaultDisablep
+                                          ? m_defaultDisablep->condp()->cloneTreePure(false)
+                                          : nullptr;
+        if (disablep) {
+            if (stmtp->exists([](const AstEventControl*) { return true; })) {
+                // Cancel throughout the evaluation interval, even between property clocks.
+                AstFork* const racep = new AstFork{flp, VJoinType::JOIN_ANY};
+                racep->addForksp(new AstForkItem{flp, stmtp});
+                racep->addForksp(new AstForkItem{
+                    flp, new AstWait{flp, disablep->cloneTreePure(false), nullptr}});
+                stmtp = racep;
+                stmtp->addNext(new AstDisableFork{flp});
+            }
+            stmtp = new AstIf{flp, new AstNot{flp, disablep}, stmtp};
+        }
+        bodyp->addStmtsp(stmtp);
+        propBodyp->replaceWith(new AstPExpr{flp, bodyp, propBodyp->dtypep()});
+        VL_DO_DANGLING(pushDeletep(propBodyp), propBodyp);
+    }
+
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         if (assertp->immediate()) return;
 
         AstPropSpec* const propp = prepareAssertionProp(assertp);
+        if (VN_IS(m_modp, Class) && m_staticModp && VN_IS(assertp->propp(), PropSpec)) {
+            classAttempt(assertp, VN_AS(assertp->propp(), PropSpec));
+            return;
+        }
         if (!propp) return;
 
         PropertyParts parts = decomposeProperty(propp);
@@ -3793,12 +3956,16 @@ class AssertNfaVisitor final : public VNVisitor {
     void visit(AstNodeModule* nodep) override {
         VL_RESTORER(m_modp);
         VL_RESTORER(m_loweringp);
+        VL_RESTORER(m_staticModp);
         VL_RESTORER(m_defaultClockingp);
         VL_RESTORER(m_defaultDisablep);
         m_modp = nodep;
+        if (!VN_IS(nodep, Class)) m_staticModp = nodep;
         // A class nested in a module is in the scope of the module's default clocking
         if (!VN_IS(nodep, Class)) m_defaultClockingp = nullptr;
-        m_defaultDisablep = nodep->defaultDisablep();
+        if (!VN_IS(nodep, Class) || nodep->defaultDisablep()) {
+            m_defaultDisablep = nodep->defaultDisablep();
+        }
         SvaNfaLowering lowering{nodep};
         m_loweringp = &lowering;
         iterateChildren(nodep);

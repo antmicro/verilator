@@ -929,7 +929,36 @@ class AssertVisitor final : public VNVisitor {
                 return new AstBegin{nodep->fileline(), "", nullptr, false};
             }
             AstFork* const forkp = new AstFork{nodep->fileline(), VJoinType::JOIN_NONE};
-            forkp->addForksp(new AstForkItem{nodep->fileline(), pexprp->bodyp()->unlinkFrBack()});
+            AstBegin* const bodyp = pexprp->bodyp()->unlinkFrBack();
+            if (m_ftaskp && VN_IS(m_modp, Class)) {
+                // A procedural assertion captures its automatic arguments when the caller
+                // enqueues it, even if the caller changes them before the clock (16.14.6.1).
+                std::unordered_set<AstVar*> locals;
+                bodyp->foreach([&](AstVar* varp) { locals.insert(varp); });
+                std::unordered_map<AstVar*, AstVar*> captures;
+                bodyp->foreach([&](AstVarRef* refp) {
+                    AstVar* const varp = refp->varp();
+                    if (!varp->isFuncLocal() || !varp->lifetime().isAutomatic()
+                        || locals.count(varp) || !refp->access().isReadOnly()) {
+                        return;
+                    }
+                    AstVar*& tmpp = captures[varp];
+                    if (!tmpp) {
+                        FileLine* const flp = refp->fileline();
+                        tmpp = new AstVar{flp, VVarType::BLOCKTEMP, m_obsNames.get("Argument"),
+                                          varp->dtypep()};
+                        tmpp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+                        tmpp->funcLocal(true);
+                        forkp->addDeclsp(tmpp);
+                        forkp->addStmtsp(new AstInitialAutomaticStmt{
+                            flp, new AstAssign{flp, new AstVarRef{flp, tmpp, VAccess::WRITE},
+                                               refp->cloneTreePure(false)}});
+                    }
+                    refp->varp(tmpp);
+                    refp->classOrPackagep(nullptr);
+                });
+            }
+            forkp->addForksp(new AstForkItem{nodep->fileline(), bodyp});
             if (AstNodeStmt* const finalp = pexprp->finalp()) {
                 if (!m_finalp) {
                     m_finalp = new AstFinal{m_modp->fileline(), finalp->unlinkFrBack()};
@@ -1334,13 +1363,16 @@ class AssertVisitor final : public VNVisitor {
                 return;  // Later iterate will pick up
             }
             // A task is not a process, so the assertion gets its own beside the task
-            if (m_ftaskp) {
+            AstPropSpec* const specp = VN_CAST(nodep->propp(), PropSpec);
+            const bool methodAttempt
+                = m_ftaskp && VN_IS(m_modp, Class) && specp && VN_IS(specp->propp(), PExpr);
+            if (m_ftaskp && !methodAttempt) {
                 m_ftaskp->addNextHere(
                     new AstAlways{flp, VAlwaysKwd::ASSERT_COVER, nullptr, nodep->unlinkFrBack()});
                 return;  // Later iterate will pick up
             }
             sentreep->unlinkFrBack();
-            if (m_procedurep && !pendingp) {
+            if ((m_procedurep && !pendingp) || methodAttempt) {
                 VL_DO_CLEAR(pushDeletep(sentreep), sentreep = nullptr);
             }
         }

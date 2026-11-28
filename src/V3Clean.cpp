@@ -86,6 +86,7 @@ class CleanVisitor final : public VNVisitor {
                 || VN_IS(nodep, NodeDType)  // Don't want to change variable widths!
                 || VN_IS(nodep, NodeSel)  // Array selects should reflect variable widths
                 || VN_IS(nodep, SFormatArg)  // Retain the logical argument type, not storage width
+                || nodep->isEvent()  // Event expressions carry synchronization objects
                 || VN_IS(dtypep, AssocArrayDType)  // Or arrays
                 || VN_IS(dtypep, WildcardArrayDType) || VN_IS(dtypep, DynArrayDType)
                 || VN_IS(dtypep, ClassRefDType) || VN_IS(dtypep, QueueDType)

@@ -3145,6 +3145,7 @@ class AstConstraintForeach final : public AstNodeConstraintItem {
     // Constraint foreach item
     // @astgen op1 := headerp : AstForeachHeader
     // @astgen op2 := bodyp : List[AstNodeConstraintItem]
+    // @astgen op3 := precondsp : List[AstNodeStmt]  // Per-element dist draws during SMT lowering
     bool m_soft;  // is soft foreach, non-standard extension
 public:
     AstConstraintForeach(FileLine* fl, AstForeachHeader* headerp, AstNodeConstraintItem* bodyp,

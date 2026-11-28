@@ -974,13 +974,12 @@ class ConstraintExprVisitor final : public VNVisitor {
         nodep->user1(anyChild);
     }
 
-    // Prepend the bucket preamble stmts stored on user3p by lowerDistConstraints to the
+    // Prepend the bucket preamble statements from lowerDistConstraints to the
     // statements that will become the body of the generated AstForeach, so the per-element
     // bucket draw is evaluated in the same scope as its references.
     static AstNodeStmt* prependDistPreamble(AstConstraintForeach* nodep, AstNodeStmt* bodyp) {
-        AstNodeStmt* const preamblep = VN_AS(nodep->user3p(), NodeStmt);
-        if (!preamblep) return bodyp;
-        nodep->user3p(nullptr);
+        if (!nodep->precondsp()) return bodyp;
+        AstNodeStmt* const preamblep = nodep->precondsp()->unlinkFrBackWithNext();
         preamblep->addNext(bodyp);
         return preamblep;
     }
@@ -2781,7 +2780,9 @@ class ConstraintExprVisitor final : public VNVisitor {
                 if (clonep->bodyp()) clonep->bodyp()->unlinkFrBackWithNext()->deleteTree();
                 clonep->addBodyp(VN_AS(softp, NodeConstraintItem));
                 // The soft bucket selection reads the variables set by the preamble
-                foreachp->user3p(nullptr);
+                if (foreachp->precondsp()) {
+                    foreachp->precondsp()->unlinkFrBackWithNext()->deleteTree();
+                }
                 hoistedp = AstNode::addNextNull(hoistedp, clonep);
                 continue;
             }
@@ -2944,7 +2945,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             SmtUtil::replaceWithLowered(holderp);
         }
         if (setupp) VL_DO_DANGLING(setupp->deleteTree(), setupp);
-        UASSERT_OBJ(!nodep->user3p(), nodep, "Dist bucket preamble not injected into foreach");
+        UASSERT_OBJ(!nodep->precondsp(), nodep, "Dist bucket preamble not injected into foreach");
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
     }
     static bool isStateSize(const AstNodeExpr* exprp) {
@@ -4406,22 +4407,12 @@ class SolverSmtLowering final : public V3SolverLowering {
     // Supports both constant and variable weight expressions.
     void lowerDistConstraints(AstNodeFTask* taskp, AstNodeConstraintItem* constrItemsp,
                               AstVar* randModeVarp, AstConstraintForeach* foreachp = nullptr) {
-        // When inside a foreach, bucket preamble stmts are stored in foreachp->user3p()
-        // (as a linked list) so visit(AstConstraintForeach*) can inject them into the
-        // real AstForeach body. Outside a foreach, they go directly into taskp. The
-        // variables are always declared in taskp, assigned before use in each iteration.
-        AstNodeStmt* foreachTailp = nullptr;
-        auto addStmt = [&](AstNodeStmt* nodep) {
+        // Keep each draw with its loop, including when the size and element phases clone it.
+        const auto addStmt = [&](AstNodeStmt* stmtp) {
             if (foreachp) {
-                if (!foreachTailp) {
-                    foreachp->user3p(nodep);
-                    foreachTailp = nodep;
-                } else {
-                    foreachTailp->addNext(nodep);
-                    foreachTailp = nodep;
-                }
+                foreachp->addPrecondsp(stmtp);
             } else {
-                taskp->addStmtsp(nodep);
+                taskp->addStmtsp(stmtp);
             }
         };
 

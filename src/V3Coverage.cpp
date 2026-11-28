@@ -154,6 +154,9 @@ class CoverageVisitor final : public VNVisitor {
     CheckState m_state;  // State save-restored on each new coverage scope/block
     AstNodeModule* m_modp = nullptr;  // Current module to add statement to
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
+    AstNodeExpr* m_reduceSourcep = nullptr;  // Original expression while expanding a reduction
+    // First potential exit from each suffix of a statement list
+    std::unordered_map<AstNodeStmt*, AstNodeStmt*> m_firstExitps;
     AstNode* m_exprStmtsp = nullptr;  // Node to add expr coverage to
     bool m_then = false;  // Whether we're iterating the then or else branch
                           // when m_exprStmtps is an AstIf
@@ -358,7 +361,15 @@ class CoverageVisitor final : public VNVisitor {
             m_modp->addStmtsp(declp);
             AstCoverInc* const newp
                 = newCoverInc(nodep->fileline(), declp, traceNameForLine(nodep, "block"));
-            insertProcStatement(nodep, newp);
+            // Count a successful loop test, including a do/while back edge.
+            // An unconditional loop counts on entry to each iteration.
+            AstNodeStmt* testp = nodep->stmtsp();
+            while (testp && !VN_IS(testp, LoopTest)) testp = VN_CAST(testp->nextp(), NodeStmt);
+            if (testp) {
+                testp->addNextHere(newp);
+            } else {
+                nodep->prependStmtsp(newp);
+            }
         }
     }
     void visit(AstLoopTest* nodep) override {
@@ -409,6 +420,32 @@ class CoverageVisitor final : public VNVisitor {
             nodep->v3fatalSrc("Bad node type");
         }
     }
+    AstNodeStmt* firstProcedureExit(AstNodeStmt* bodyp) {
+        if (!bodyp) return nullptr;
+        AstNodeStmt* exitp = nullptr;
+        std::vector<AstNodeStmt*> seen;
+        // Multiple earlier expressions can share a suffix and its exit.
+        for (AstNodeStmt* nextp = bodyp; nextp; nextp = VN_CAST(nextp->nextp(), NodeStmt)) {
+            const auto it = m_firstExitps.find(nextp);
+            if (it != m_firstExitps.end()) {
+                exitp = it->second;
+                break;
+            }
+            seen.push_back(nextp);
+            if (AstBegin* const beginp = VN_CAST(nextp, Begin)) {
+                exitp = firstProcedureExit(beginp->stmtsp());
+            } else if (!nextp->user2() && nextp->exists([](const AstNode* p) {
+                           return VN_IS(p, Finish) || VN_IS(p, FinishFork)
+                                  || VN_IS(p, NodeFTaskRef) || VN_IS(p, JumpGo);
+                       })) {
+                exitp = nextp;
+            }
+            if (exitp) break;
+        }
+        for (AstNodeStmt* const stmtp : seen) m_firstExitps.emplace(stmtp, exitp);
+        return exitp;
+    }
+
     void iterateProcedure(AstNode* nodep) {
         VL_RESTORER(m_state);
         VL_RESTORER(m_exprStmtsp);
@@ -426,7 +463,16 @@ class CoverageVisitor final : public VNVisitor {
             m_modp->addStmtsp(declp);
             AstCoverInc* const newp
                 = newCoverInc(nodep->fileline(), declp, traceNameForLine(nodep, "block"));
-            insertProcStatement(nodep, newp);
+            // Preserve the normal completion time of traced coverage points. A potentially
+            // terminating call must be counted before entering it.
+            AstNodeStmt* const bodyp = VN_IS(nodep, NodeProcedure)
+                                           ? VN_AS(nodep, NodeProcedure)->stmtsp()
+                                           : VN_AS(nodep, NodeFTask)->stmtsp();
+            if (AstNodeStmt* const exitp = firstProcedureExit(bodyp)) {
+                exitp->addHereThisAsNext(newp);
+            } else {
+                insertProcStatement(nodep, newp);
+            }
         }
     }
 
@@ -682,7 +728,7 @@ class CoverageVisitor final : public VNVisitor {
                                             ifName, linesCov(ifState, nodep), 0};
                 setCoverageHier(ifDeclp);
                 m_modp->addStmtsp(ifDeclp);
-                nodep->addThensp(
+                nodep->prependThensp(
                     newCoverInc(nodep->fileline(), ifDeclp, traceNameForLine(nodep, ifName)));
                 if (!elsif) {
                     // The else has a column offset of 1 to uniquify it relative to the if; as "if"
@@ -692,8 +738,8 @@ class CoverageVisitor final : public VNVisitor {
                         linesCov(elseState, nodep), 1};
                     setCoverageHier(elseDeclp);
                     m_modp->addStmtsp(elseDeclp);
-                    nodep->addElsesp(newCoverInc(nodep->fileline(), elseDeclp,
-                                                 traceNameForLine(nodep, "else")));
+                    nodep->prependElsesp(newCoverInc(nodep->fileline(), elseDeclp,
+                                                     traceNameForLine(nodep, "else")));
                 }
             }
             // Line coverage of each block, whether or not branch coverage also covers it
@@ -706,8 +752,8 @@ class CoverageVisitor final : public VNVisitor {
                     setCoverageHier(elsifDeclp);
                     m_modp->addStmtsp(elsifDeclp);
 
-                    nodep->addThensp(newCoverInc(nodep->fileline(), elsifDeclp,
-                                                 traceNameForLine(nodep, "elsif")));
+                    nodep->prependThensp(newCoverInc(nodep->fileline(), elsifDeclp,
+                                                     traceNameForLine(nodep, "elsif")));
                 }
                 // and we don't insert the else as the child if-else will do so
             } else {
@@ -719,7 +765,7 @@ class CoverageVisitor final : public VNVisitor {
                         linesCov(ifState, nodep), 0};
                     setCoverageHier(ifDeclp);
                     m_modp->addStmtsp(ifDeclp);
-                    nodep->addThensp(
+                    nodep->prependThensp(
                         newCoverInc(nodep->fileline(), ifDeclp, traceNameForLine(nodep, "if")));
                 }
                 if (elseState.lineCoverageOn(nodep)) {
@@ -730,8 +776,8 @@ class CoverageVisitor final : public VNVisitor {
                     setCoverageHier(elseDeclp);
                     m_modp->addStmtsp(elseDeclp);
 
-                    nodep->addElsesp(newCoverInc(nodep->fileline(), elseDeclp,
-                                                 traceNameForLine(nodep, "else")));
+                    nodep->prependElsesp(newCoverInc(nodep->fileline(), elseDeclp,
+                                                     traceNameForLine(nodep, "else")));
                 }
             }
             m_state = lastState;
@@ -765,7 +811,8 @@ class CoverageVisitor final : public VNVisitor {
             nodep->fileline(), page + m_modp->prettyName(), "case", linesCov(m_state, nodep), 0};
         setCoverageHier(declp);
         m_modp->addStmtsp(declp);
-        nodep->addStmtsp(newCoverInc(nodep->fileline(), declp, traceNameForLine(nodep, "case")));
+        nodep->prependStmtsp(
+            newCoverInc(nodep->fileline(), declp, traceNameForLine(nodep, "case")));
     }
     void visit(AstCaseItem* nodep) override {
         UINFO(4, " CASEI: " << nodep);
@@ -878,7 +925,33 @@ class CoverageVisitor final : public VNVisitor {
         return true;
     }
 
-    void addExprCoverInc(AstNodeExpr* nodep, int start = 0) {
+    void insertExprProbes(AstNodeExpr* exprp, AstNodeStmt* probesp) {
+        // Preserve the usual order of expression probes, but count completed evaluations
+        // before control can leave the block.
+        AstNode* parentp = exprp;
+        while (parentp && parentp != m_exprStmtsp && !VN_IS(parentp, NodeStmt)) {
+            parentp = parentp->aboveLoopp();
+        }
+        if (parentp && parentp != m_exprStmtsp) {
+            AstNodeStmt* const stmtp = VN_AS(parentp, NodeStmt);
+            if (AstIf* const ifp = VN_CAST(stmtp, If)) {
+                if (firstProcedureExit(ifp->thensp()) || firstProcedureExit(ifp->elsesp())) {
+                    // The condition has completed as the arm is entered; the arm may exit.
+                    ifp->prependThensp(probesp->cloneTree(true));
+                    ifp->prependElsesp(probesp);
+                    return;
+                }
+            }
+            if (AstNodeStmt* const exitp = firstProcedureExit(VN_CAST(stmtp->nextp(), NodeStmt))) {
+                exitp->addHereThisAsNext(probesp);
+                return;
+            }
+        }
+        insertProcStatement(m_exprStmtsp, probesp);
+    }
+
+    AstNodeStmt* exprCoverIncsp(AstNodeExpr* nodep, int start = 0) {
+        AstNodeStmt* probesp = nullptr;
         FileLine* const fl = nodep->fileline();
         int count = start;
         for (CoverExpr& expr : m_exprs) {
@@ -936,9 +1009,10 @@ class CoverageVisitor final : public VNVisitor {
             UASSERT_OBJ(condp, nodep, "No terms in expression coverage branch");
             AstIf* const ifp = new AstIf{fl, condp, newp, nullptr};
             ifp->user2(true);
-            insertProcStatement(m_exprStmtsp, ifp);
+            probesp = AstNode::addNextNull(probesp, ifp);
             ++count;
         }
+        return probesp;
     }
 
     void coverExprs(AstNodeExpr* nodep) {
@@ -963,11 +1037,12 @@ class CoverageVisitor final : public VNVisitor {
         if (checkMaxExprs(falseExprs.size())) return;
         if (m_seeking == ABORTED) return;
 
-        addExprCoverInc(nodep);
+        AstNodeStmt* probesp = exprCoverIncsp(nodep);
         const int start = m_exprs.size();
         m_objective = false;
         m_exprs.swap(falseExprs);
-        addExprCoverInc(nodep, start);
+        probesp = AstNode::addNextNull(probesp, exprCoverIncsp(nodep, start));
+        if (probesp) insertExprProbes(m_reduceSourcep ? m_reduceSourcep : nodep, probesp);
     }
 
     void exprEither(AstNodeBiop* nodep, bool overrideObjective = false, bool lObjective = false,
@@ -1124,6 +1199,8 @@ class CoverageVisitor final : public VNVisitor {
                                                 new AstConst{fl, static_cast<uint32_t>(bit)}, 1};
                 unrolledp = new T_Oper{fl, selp, unrolledp};
             }
+            VL_RESTORER(m_reduceSourcep);
+            if (!m_reduceSourcep) m_reduceSourcep = nodep;
             iterate(unrolledp);
             VL_DO_DANGLING(pushDeletep(unrolledp), unrolledp);
         } else {

@@ -557,6 +557,8 @@ class TristateVisitor final : public TristateBaseVisitor {
     // Map: interface AstVar* -> list of per-module (enVarp, outVarp) contribution pairs
     std::map<AstVar*, std::vector<std::pair<AstVar*, AstVar*>>> m_ifaceContribs;
 
+    std::map<AstVar*, AstVar*> m_forceEnVars;  // Resolved enables of collapsed, forced nets
+
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
 
@@ -610,7 +612,8 @@ class TristateVisitor final : public TristateBaseVisitor {
     AstNodeExpr* getEnp(AstNode* nodep) {
         if (nodep->user1p()) {
             if (AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
-                if (refp->varp()->isIO() && !m_senseOperands.count(refp)) {
+                if (refp->varp()->isIO() && !m_forceEnVars.count(refp->varp())
+                    && !m_senseOperands.count(refp)) {
                     // When reading a tri-state port, we can always use the value
                     // because such port will have resolution logic in upper module.
                     AstNode* const unusedp = nodep->user1p();
@@ -669,6 +672,10 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         return VN_AS(invarp->user1p(), Var);
     }
+    AstVar* readEnablep(AstVar* varp) {
+        const auto it = m_forceEnVars.find(varp);
+        return it == m_forceEnVars.end() ? getCreateEnVarp(varp, false) : it->second;
+    }
     AstVarRef* newEnVarRefp(const AstVarRef* origp) {
         // Read of the __en variable of origp, which lives beside the original, e.g. in a package
         AstVar* const varp = origp->varp();
@@ -676,7 +683,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         const bool netPort = varp->declDirection().isInout() || varp->isPlainOutputNet();
         AstNodeModule* const ownerp
             = netPort && origp->access().isReadOnly() ? findParentModule(varp) : nullptr;
-        if (ownerp && !ownerp->isTop()) {
+        if (ownerp && !ownerp->isTop() && !m_forceEnVars.count(varp)) {
             AstVar*& sensep = m_varAux(varp).senseEnp;
             if (!sensep) {
                 sensep
@@ -687,7 +694,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
             enp = sensep;
         } else {
-            enp = getCreateEnVarp(varp, false);
+            enp = readEnablep(varp);
         }
         AstVarRef* const refp = new AstVarRef{origp->fileline(), enp, VAccess::READ};
         refp->classOrPackagep(origp->classOrPackagep());
@@ -708,7 +715,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 return new AstVarRef{varrefp->fileline(), it->second, VAccess::READ};
             return newEnVarRefp(varrefp);
         } else if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
-            AstVar* const enVarp = getCreateEnVarp(xrefp->varp(), false);
+            AstVar* const enVarp = readEnablep(xrefp->varp());
             return newVarXRef(xrefp->fileline(), enVarp, xrefp->dotted(), VAccess::READ,
                               xrefp->inlinedDots());
         } else if (AstConst* const constp = VN_CAST(nodep, Const)) {
@@ -2204,6 +2211,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             const AstNodeDType* const dtp = varp->dtypep()->skipRefp();
             if (!dtp->isFourstate() && !dtp->mimicsFourstate()) return nullptr;
             AstVarRef* const enp = newEnVarRefp(refp);
+            if (m_forceEnVars.count(varp)) return enp;
             if (!m_varAux(varp).pullp && !hasPerBitPulls(varp)) return enp;
             return new AstOr{fl, enp, newPullMask(varp)};
         } else if (AstSel* const selp = VN_CAST(exprp, Sel)) {
@@ -2579,12 +2587,14 @@ class TristateVisitor final : public TristateBaseVisitor {
         for (AstAssignW* const assignp : m_senseAssignments) {
             AstVarRef* const refp = VN_AS(assignp->rhsp(), VarRef);
             AstVar* const varp = refp->varp();
-            const bool canFloat
-                = canHoldZ(varp) && (varp->isIO() || varp->isNet() || m_tgraph.isTristate(varp));
+            const bool canFloat = canHoldZ(varp)
+                                  && (varp->isIO() || varp->isNet() || m_tgraph.isTristate(varp)
+                                      || m_forceEnVars.count(varp));
             AstNodeExpr* const maskp
                 = canFloat ? getEnExprBasedOnOriginalp(refp) : newAllZerosOrOnes(refp, true);
             AstNodeExpr* resolvedp = maskp;
-            if (canFloat && (m_varAux(varp).pullp || hasPerBitPulls(varp))) {
+            if (canFloat && !m_forceEnVars.count(varp)
+                && (m_varAux(varp).pullp || hasPerBitPulls(varp))) {
                 V3Number pulls{varp, varp->width(), 0};
                 if (m_varAux(varp).pullp) pulls.setAllBits1();
                 for (const auto& bit : m_varAux(varp).bitPulls) pulls.setBit(bit.first, 1);
@@ -2989,7 +2999,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 }
                 UINFO(9, "     Ref-to-tri " << nodep);
                 FileLine* const fl = nodep->fileline();
-                AstVar* const enVarp = getCreateEnVarp(nodep->varp(), false);
+                AstVar* const enVarp = readEnablep(nodep->varp());
                 if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
                     nodep->user1p(newVarXRef(fl, enVarp, xrefp->dotted(), VAccess::READ,
                                              xrefp->inlinedDots()));
@@ -3012,7 +3022,8 @@ class TristateVisitor final : public TristateBaseVisitor {
             alias->second->setForcedByCode();
             return alias->second;
         }
-        return nullptr;
+        const auto it = m_forceEnVars.find(refp->varp());
+        return it == m_forceEnVars.end() ? nullptr : it->second;
     }
     static AstNodeVarRef* forceEnableLhsp(AstNodeExpr* lhsp, AstVar* enp) {
         AstNodeVarRef* const enableRefp = VN_AS(lhsp, NodeVarRef)->cloneTree(false);
@@ -3162,6 +3173,9 @@ class TristateVisitor final : public TristateBaseVisitor {
         checkUnhandled(nodep);
     }
 
+    // A force on either side of a collapsed inout acts on both the resolved value and
+    // its high-impedance mask. Split ports already carry the child's drive enable upward.
+    // Link a separate resolved enable downward, since other instances can drive the bus.
     void prepareAliasMasks(AstNetlist* netlistp) {
         std::vector<AstAlias*> aliases;
         netlistp->foreach([&](AstAlias* aliasp) { aliases.push_back(aliasp); });
@@ -3253,6 +3267,60 @@ class TristateVisitor final : public TristateBaseVisitor {
                 findParentModule(refp)->addStmtsp(new AstAlways{new AstAssignW{
                     refp->fileline(), maskLhsp, newAllZerosOrOnes(maskLhsp, true)}});
             }
+        }
+    }
+
+    void linkForceEnables(AstNetlist* netlistp,
+                          std::vector<std::pair<AstNodeModule*, AstAlias*>>& aliases) {
+        if (!v3Global.hasForceableSignals()) return;
+        std::map<AstVar*, std::vector<AstVar*>> neighbors;
+        std::vector<AstPin*> pins;
+        netlistp->foreach([&](AstPin* pinp) {
+            AstVar* const portp = pinp->modVarp();
+            AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
+            if (!portp || !portp->isInout() || !refp || !refp->varp()->isNet()) return;
+            neighbors[portp].push_back(refp->varp());
+            neighbors[refp->varp()].push_back(portp);
+            pins.push_back(pinp);
+        });
+        std::vector<AstVar*> work;
+        netlistp->foreach([&](AstAssignForce* forcep) {
+            AstNodeVarRef* const refp = VN_CAST(forcep->lhsp(), NodeVarRef);
+            if (refp && neighbors.count(refp->varp())) work.push_back(refp->varp());
+        });
+        for (size_t i = 0; i < work.size(); ++i) {
+            AstVar* const varp = work[i];
+            if (m_forceEnVars.count(varp)) continue;
+            varp->setForcedByCode();
+            // The resolved signal can be the force target even when the HDL named a port.
+            // Expose the effective, forced value to VPI just as V3LinkLValue does.
+            if (v3Global.opt.vpi() && (varp->isSigPublic() || varp->isSigModPublic())) {
+                varp->setForceable();
+            }
+            AstNodeModule* const ownerp = findParentModule(varp);
+            AstVar* enp;
+            if (varp->isInout() && !ownerp->isTop()) {
+                enp = new AstVar{varp->fileline(), VVarType::MODULETEMP,
+                                 varp->name() + "__VforceSenseEn", varp->dtypep()};
+                ownerp->addStmtsp(enp);
+            } else {
+                enp = getCreateEnVarp(varp, varp->isInout() && ownerp->isTop());
+            }
+            enp->isContinuously(true);
+            enp->setForcedByCode();
+            m_forceEnVars.emplace(varp, enp);
+            for (AstVar* const neighborp : neighbors[varp]) work.push_back(neighborp);
+        }
+        for (AstPin* const pinp : pins) {
+            const auto it = m_forceEnVars.find(pinp->modVarp());
+            if (it == m_forceEnVars.end()) continue;
+            AstVar* const actualp = VN_AS(pinp->exprp(), VarRef)->varp();
+            AstCell* const cellp = VN_AS(pinp->aboveLoopp(), Cell);
+            FileLine* const fl = pinp->fileline();
+            AstAlias* const aliasp
+                = new AstAlias{fl, new AstVarRef{fl, m_forceEnVars.at(actualp), VAccess::WRITE}};
+            aliasp->addItemsp(newVarXRef(fl, it->second, cellp->name(), VAccess::READ, ""));
+            aliases.emplace_back(findParentModule(cellp), aliasp);
         }
     }
 
@@ -3477,6 +3545,8 @@ public:
         prepareAliasMasks(netlistp);
         lowerHierPulls(netlistp);
         lowerHierDrivers(netlistp, transfers);
+        std::vector<std::pair<AstNodeModule*, AstAlias*>> aliases;
+        linkForceEnables(netlistp, aliases);
         // A hierarchical reader may be processed after the cell that connects this input.
         // Declare the imported enable before visiting cells so every instance supplies its mask.
         netlistp->foreach([&](AstVarXRef* refp) {
@@ -3514,6 +3584,7 @@ public:
         combineIfaceContribs();
         // These assignments transport already-resolved bits. Keep them outside the tri graph.
         for (const auto& transfer : transfers) transfer.first->addStmtsp(transfer.second);
+        for (const auto& alias : aliases) alias.first->addStmtsp(alias.second);
 
 #ifdef VL_LEAK_CHECKS
         // It's a bit chaotic up there

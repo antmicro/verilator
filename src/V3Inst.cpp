@@ -95,6 +95,11 @@ class InstVisitor final : public VNVisitor {
         AstVar* const modVarp = nodep->modVarp();
         // An interface reference is aliased via AstAliasScope below, not as a variable
         if (modVarp->isIfaceRef()) return false;
+        // A whole-net inout connection shares its force state on the resolved bus.
+        const AstVarRef* const actualp = VN_CAST(exprp, VarRef);
+        const bool collapsedForce = modVarp->declDirection() == VDirection::INOUT
+                                    && modVarp->isForced() && actualp && actualp->varp()->isNet()
+                                    && actualp->varp()->isForced();
         // An input port stays a variable of its own if its module is not inlined, so the
         // instances can share their code; V3Inline and V3Coalesce remove the rest. A
         // --lib-create wrapper calls into the library and an interface has no code of its
@@ -102,8 +107,9 @@ class InstVisitor final : public VNVisitor {
         // zero are not kept, as initial blocks run before continuous assignments settle; a
         // read in any function or task counts, conservatively, as one might be called from
         // an initial block.
-        if (modVarp->direction() == VDirection::INPUT && !m_cellp->modp()->verilatorLib()
-            && !VN_IS(m_cellp->modp(), Iface) && !modVarp->user3() && !modVarp->user4()) {
+        if (!collapsedForce && modVarp->direction() == VDirection::INPUT
+            && !m_cellp->modp()->verilatorLib() && !VN_IS(m_cellp->modp(), Iface)
+            && !modVarp->user3() && !modVarp->user4()) {
             modVarp->keepPort(true);
             // A port connected to anything but a whole variable needs an assignment, and
             // stays kept; the port of a module instantiated once is otherwise aliased as
@@ -130,13 +136,15 @@ class InstVisitor final : public VNVisitor {
             // on, not those of whichever instance this connection happens to be made to
             if (m_cellp->modp()->hasVirtualRef()) return false;
             // Forced signals must keep their own storage, the two sides can be forced separately
-            if (modVarp->isForced() || exprVarp->isForced()) return false;
-            // Same for public
-            if (modVarp->isSigUserRWPublic() || exprVarp->isSigUserRWPublic()) return false;
+            if (!collapsedForce && (modVarp->isForced() || exprVarp->isForced())) return false;
+            // A writable child port needs its own storage. A private port on a forced,
+            // collapsed net can use the writable parent as its backing variable.
+            if (modVarp->isSigUserRWPublic() || (!collapsedForce && exprVarp->isSigUserRWPublic()))
+                return false;
             // V3Tristate resolved the connected net already, and drives it from the
             // resolution it built for it, so a port merged into it would be driven by
             // the resolution of the instance as well
-            if (exprVarp->isTristate()) return false;
+            if (!collapsedForce && exprVarp->isTristate()) return false;
         }
         // They will become the same variable, so propagate file-line and attributes
         exprVarp->fileline()->modifyStateInherit(modVarp->fileline());

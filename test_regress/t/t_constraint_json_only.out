@@ -323,7 +323,7 @@
         ]}
       ]},
       {"type":"VAR","name":"constraint","addr":"(LC)","loc":"d,7:1,7:6","dtypep":"(KC)","origName":"constraint","verilogName":"constraint","direction":"NONE","declDirection":"NONE","lifetime":"NONE","varType":"MEMBER","dtypeName":"VlRandomizer"},
-      {"type":"TASK","name":"__VrandSnapshot","addr":"(CF)","loc":"d,7:1,7:6","method":true,"lifetime":"NONE","cname":"__VrandSnapshot",
+      {"type":"TASK","name":"__VrandSnapshot","addr":"(CF)","loc":"d,7:1,7:6","method":true,"recursive":true,"lifetime":"NONE","cname":"__VrandSnapshot",
        "declsp": [
         {"type":"VAR","name":"__Vrestore","addr":"(LG)","loc":"d,7:1,7:6","dtypep":"(R)","origName":"__Vrestore","verilogName":"__Vrestore","direction":"INPUT","declDirection":"NONE","isFuncLocal":true,"lifetime":"VAUTOM","varType":"MEMBER","dtypeName":"bit"},
         {"type":"VAR","name":"__Vvisited","addr":"(MG)","loc":"d,7:1,7:6","dtypep":"(YE)","origName":"__Vvisited","verilogName":"__Vvisited","direction":"REF","declDirection":"NONE","isFuncLocal":true,"lifetime":"VAUTOM","varType":"MEMBER","dtypeName":"std::set<const void*>"}

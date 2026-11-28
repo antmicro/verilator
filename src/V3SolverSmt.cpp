@@ -609,6 +609,8 @@ class ConstraintExprVisitor final : public VNVisitor {
     }
     bool editFormat(AstNodeExpr* nodep) {
         if (nodep->user1()) return false;
+        // A state expression in a selected constraint still uses the concrete receiver.
+        castDerivedMembers(nodep);
         // Replace computable expression with SMT constant
         VNRelinker handle;
         nodep->unlinkFrBack(&handle);
@@ -1544,6 +1546,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                 }
                 AstNodeExpr* const argsp = AstNode::addNext(nodep->fromp()->unlinkFrBack(), bitp);
                 sizep->dtypeSetInt();
+                castDerivedMembers(sizep);
                 AstLogAnd* const condp = new AstLogAnd{
                     fl,
                     new AstLteS{
@@ -2579,6 +2582,9 @@ class ConstraintExprVisitor final : public VNVisitor {
         while (const AstNodeSel* const selp = VN_CAST(fromp, NodeSel)) fromp = selp->fromp();
         return VN_IS(fromp, VarRef);
     }
+    void castDerivedMembers(AstNode* exprp) {
+        exprp->foreach([&](AstMemberRef* fieldp) { castDerivedReceiver(fieldp); });
+    }
     void editArrayHandleMember(AstMemberRef* nodep) {
         AstMemberRef* const origp = nodep->cloneTree(false);
         {
@@ -2590,6 +2596,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         AstSFormatF* const newp = new AstSFormatF{
             nodep->fileline(), "%s." + nodep->name(), false, nodep->fromp()->unlinkFrBack()};
         const bool derived = castDerivedReceiver(origp);
+        castDerivedMembers(origp->fromp());
         unsigned selections = 0;
         if (m_objectElementBodyp && !selectsRootHandleArray(origp->fromp())) {
             origp->fromp()->foreach([&](AstNodeSel* selp) {

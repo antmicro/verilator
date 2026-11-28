@@ -1479,7 +1479,6 @@ class RandomizeVisitor final : public VNVisitor {
 
     // STATE
     V3UniqueNames m_inlineUniqueNames;  // For generating unique function names
-    V3UniqueNames m_randArrayUniqueNames{"__Vrandarr"};  // Random array loop indices
     V3UniqueNames m_modeUniqueNames{"__Vmode"};  // For generating unique rand/constraint
                                                  // mode state var names
     V3UniqueNames m_inlineUniqueStdName{"__VStdrand"};
@@ -1957,14 +1956,14 @@ class RandomizeVisitor final : public VNVisitor {
         AstVar* randLoopIndxp = nullptr;
         auto createLoopIndex = [&](AstNodeDType* tempDTypep) {
             if (VN_IS(tempDTypep, AssocArrayDType)) {
-                return new AstVar{fl, VVarType::VAR, m_randArrayUniqueNames.get(""),
+                return new AstVar{fl, VVarType::VAR, m_uniqueNames.get("__Vrandarr"),
                                   VN_AS(tempDTypep, AssocArrayDType)->keyDTypep()};
             }
             if (VN_IS(tempDTypep, WildcardArrayDType)) {
-                return new AstVar{fl, VVarType::VAR, m_randArrayUniqueNames.get(""),
+                return new AstVar{fl, VVarType::VAR, m_uniqueNames.get("__Vrandarr"),
                                   dtypep->findStringDType()};
             }
-            return new AstVar{fl, VVarType::VAR, m_randArrayUniqueNames.get(""),
+            return new AstVar{fl, VVarType::VAR, m_uniqueNames.get("__Vrandarr"),
                               dtypep->findBasicDType(VBasicDTypeKwd::UINT32)};
         };
         while (tempDTypep->isNonPackedArray()) {
@@ -2260,6 +2259,7 @@ class RandomizeVisitor final : public VNVisitor {
         FileLine* const fl = classp->fileline();
         AstTask* const taskp = new AstTask{fl, name};
         taskp->classMethod(true);
+        taskp->recursive(true);  // Rand handles can form cycles through a dynamic subtype.
         taskp->isVirtual(classp->isExtended());
         newVisitedArg(taskp);
         classp->addMembersp(taskp);
@@ -2324,7 +2324,6 @@ class RandomizeVisitor final : public VNVisitor {
                 bodyp = callp->makeStmt();
             }
             if (nestedp) {
-                if (m_activeClasses.count(memberClassp)) nestedp->recursive(true);
                 AstArg* const argp
                     = new AstArg{fl, "", new AstVarRef{fl, visitedp, VAccess::READWRITE}};
                 AstMethodCall* const callp
@@ -2349,6 +2348,7 @@ class RandomizeVisitor final : public VNVisitor {
         FileLine* const fl = classp->fileline();
         AstTask* const taskp = new AstTask{fl, name};
         taskp->classMethod(true);
+        taskp->recursive(true);  // Rand handles can form cycles through a dynamic subtype.
         taskp->isVirtual(classp->isExtended());
         classp->addMembersp(taskp);
         m_memberMap.insert(classp, taskp);
@@ -2376,7 +2376,6 @@ class RandomizeVisitor final : public VNVisitor {
             }
             if (AstClass* const childp = handleClassp(memberVarp)) {
                 AstTask* const nestedp = getCreateSnapshotTask(childp);
-                if (m_activeClasses.count(childp) || nestedp == taskp) nestedp->recursive(true);
                 AstNodeExpr* receiverp = new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ};
                 AstForeachHeader* headerp = nullptr;
                 if (!VN_IS(receiverp->dtypep()->skipRefp(), ClassRefDType)) {
@@ -2866,10 +2865,8 @@ class RandomizeVisitor final : public VNVisitor {
     void visit(AstNodeModule* nodep) override {
         VL_RESTORER(m_modp);
         VL_RESTORER(m_randCaseNum);
-        VL_RESTORER_COPY(m_randArrayUniqueNames);
         m_modp = nodep;
         m_randCaseNum = 0;
-        m_randArrayUniqueNames.reset();
         iterateChildren(nodep);
     }
     void visit(AstNodeFTask* nodep) override {

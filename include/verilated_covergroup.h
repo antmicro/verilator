@@ -657,9 +657,9 @@ public:
         m_fileline = fileline;
         loadWeight();
     }
-    // Cache each item weight before its generated covergroup owner is destroyed.
-    void unlendItemWeights() {
-        for (const auto& itemp : m_items) itemp->unlendWeight();
+    // Snapshot each item's weight and comments before its generated owner is destroyed.
+    void unlendItemOptions() {
+        for (const auto& itemp : m_items) itemp->unlendOptions();
     }
     // The lending object is being destroyed.  Its members may already be gone, so
     // the weight is not read again; the last loaded value stays in effect.
@@ -897,7 +897,7 @@ class VlCovInstHandle final {
     static void release(VlCovergroupInst* instp, const IData* weightp) {
         if (VL_UNCOVERABLE(!instp)) return;  // Never attach()ed; codegen always does
         instp->unlendWeight(weightp);
-        if (weightp) instp->unlendItemWeights();
+        if (weightp) instp->unlendItemOptions();
         if (instp->attachDec()) instp->typep()->retire(instp);
     }
 

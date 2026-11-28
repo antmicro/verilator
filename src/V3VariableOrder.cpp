@@ -222,6 +222,16 @@ class VariableOrder final {
             }
         }
 
+        // The coverage instance handle snapshots lent option strings at destruction.
+        // Place it after the options so it is destroyed while their storage is still live.
+        if (const AstClass* const classp = VN_CAST(modp, Class)) {
+            if (classp->isCovergroup()) {
+                std::stable_partition(nontps.begin(), nontps.end(), [](const AstVar* varp) {
+                    return !varp->basicp() || !varp->basicp()->isCovergroupInstHandle();
+                });
+            }
+        }
+
         // Insert them back under the module, in the new order, but at
         // the front of the list so they come out first in dumps/JSON.
         AstNode* nodesp = nullptr;

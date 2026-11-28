@@ -55,6 +55,10 @@ enum class VlCovBinKind : uint8_t {
 
 class VlCoverpointIf VL_NOT_FINAL {
     // MEMBERS
+    const std::string* m_commentp = nullptr;  // Borrowed item and enclosing instance comments
+    const std::string* m_groupCommentp = nullptr;  // Borrowed enclosing instance comment
+    std::string m_retiredComment;  // Item comment retained after its owner is destroyed
+    std::string m_retiredGroupComment;  // Enclosing instance comment retained after its owner is destroyed
     const IData* m_weightp = nullptr;  // Borrowed option.weight member
     mutable IData m_loadedWeight = 1;  // Last option.weight loaded through m_weightp
     mutable int32_t m_weight = 1;  // option.weight; never negative
@@ -103,10 +107,15 @@ public:
     /// Load option.weight, as evaluated by the covergroup constructor.  A negative
     /// weight is reported as an error, and counts as zero.
     void weight(uint32_t value, VlFileLineDebug fileline);
-    /// Lend the coverpoint or cross option.weight member so procedural writes are observed.
-    void lendWeight(const IData* weightp, VlFileLineDebug fileline);
+    /// Lend the item weight and instance comments so subsequent procedural writes are observed.
+    void lendOptions(const IData* weightp, VlFileLineDebug fileline, const std::string* commentp,
+                     const std::string* groupCommentp);
+    const std::string& comment() const { return m_commentp ? *m_commentp : m_retiredComment; }
+    const std::string& groupComment() const {
+        return m_groupCommentp ? *m_groupCommentp : m_retiredGroupComment;
+    }
     /// Stop reading the option member when its owning covergroup object is destroyed.
-    void unlendWeight();
+    void unlendOptions();
     /// Weight of this item in its covergroup type's coverage when the instances are merged
     /// (type_option.weight, IEEE 1800-2023 19.11.3)
     int32_t typeWeight() const { return m_typeWeight; }

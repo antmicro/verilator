@@ -49,7 +49,9 @@ VLCOVGEN_ITEM("'name':'fsm_from',    'short':'Ff', 'group':0, 'default':'',   'd
 VLCOVGEN_ITEM("'name':'fsm_tag',     'short':'Fg', 'group':0, 'default':'',   'descr':'FSM point tag such as reset, reset_include, or default'")
 VLCOVGEN_ITEM("'name':'fsm_to',      'short':'Ft', 'group':0, 'default':'',   'descr':'FSM destination state name for structured FSM coverage points'")
 VLCOVGEN_ITEM("'name':'fsm_var',     'short':'Fv', 'group':0, 'default':'',   'descr':'FSM state variable name for structured FSM coverage points'")
+VLCOVGEN_ITEM("'name':'group_comment','short':'Gc', 'group':0, 'default':'', 'descr':'Comment of the enclosing covergroup instance'")
 VLCOVGEN_ITEM("'name':'group_weight','short':'Gw', 'group':0, 'default':None, 'descr':'For totaling covergroups, type_option.weight of the covergroup of this item'")
+VLCOVGEN_ITEM("'name':'item_comment','short':'Ic',  'group':0, 'default':'', 'descr':'Marks the comment field as instance option.comment of the coverpoint or cross'")
 VLCOVGEN_ITEM("'name':'hier',        'short':'h',  'group':0, 'default':'',   'descr':'Hierarchy path name for the item'")
 VLCOVGEN_ITEM("'name':'lineno',      'short':'l',  'group':0, 'default':0,    'descr':'Line number for the item'")
 VLCOVGEN_ITEM("'name':'weight',      'short':'w',  'group':0, 'default':None, 'descr':'For totaling items, weight of this item'")
@@ -67,8 +69,10 @@ VLCOVGEN_ITEM("'name':'weight',      'short':'w',  'group':0, 'default':None, 'd
 #define VL_CIK_FSM_TAG "Fg"
 #define VL_CIK_FSM_TO "Ft"
 #define VL_CIK_FSM_VAR "Fv"
+#define VL_CIK_GROUP_COMMENT "Gc"
 #define VL_CIK_GROUP_WEIGHT "Gw"
 #define VL_CIK_HIER "h"
+#define VL_CIK_ITEM_COMMENT "Ic"
 #define VL_CIK_LINENO "l"
 #define VL_CIK_LINESCOV "S"
 #define VL_CIK_PER_INSTANCE "P"
@@ -135,8 +139,10 @@ public:
         if (key == "fsm_tag") return VL_CIK_FSM_TAG;
         if (key == "fsm_to") return VL_CIK_FSM_TO;
         if (key == "fsm_var") return VL_CIK_FSM_VAR;
+        if (key == "group_comment") return VL_CIK_GROUP_COMMENT;
         if (key == "group_weight") return VL_CIK_GROUP_WEIGHT;
         if (key == "hier") return VL_CIK_HIER;
+        if (key == "item_comment") return VL_CIK_ITEM_COMMENT;
         if (key == "lineno") return VL_CIK_LINENO;
         if (key == "linescov") return VL_CIK_LINESCOV;
         if (key == "per_instance") return VL_CIK_PER_INSTANCE;

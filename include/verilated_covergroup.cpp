@@ -2201,15 +2201,22 @@ void VlCoverpointIf::weight(uint32_t value, VlFileLineDebug fileline) {
     m_weight = _vl_cov_load_weight("option.weight", value, fileline);
 }
 
-void VlCoverpointIf::lendWeight(const IData* weightp, VlFileLineDebug fileline) {
+void VlCoverpointIf::lendOptions(const IData* weightp, VlFileLineDebug fileline,
+                                 const std::string* commentp, const std::string* groupCommentp) {
+    m_commentp = commentp;
+    m_groupCommentp = groupCommentp;
     m_weightp = weightp;
     m_fileline = fileline;
     loadWeight();
 }
 
-void VlCoverpointIf::unlendWeight() {
+void VlCoverpointIf::unlendOptions() {
     if (!m_weightp) return;
     loadWeight();
+    m_retiredComment = *m_commentp;
+    m_retiredGroupComment = *m_groupCommentp;
+    m_commentp = nullptr;
+    m_groupCommentp = nullptr;
     m_weightp = nullptr;
 }
 

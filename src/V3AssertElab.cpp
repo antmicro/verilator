@@ -229,6 +229,14 @@ class AssertElabVisitor final : public VNVisitor {
         for (const auto& tconnect : tconnects) {
             portMap[tconnect.first] = tconnect.second->exprp();
         }
+        // Width checked literal depths in the declaration. Check formal-dependent depths
+        // separately for each instance, including an actual that is itself a literal.
+        std::vector<AstPast*> deferredPastps;
+        bodyp->foreach([&](AstPast* pastp) {
+            if (pastp->ticksp() && V3AssertCommon::refsSvaFormal(pastp->ticksp())) {
+                deferredPastps.push_back(pastp);
+            }
+        });
         bodyp->foreach([&](AstVarRef* refp) {
             const auto portIt = portMap.find(refp->varp());
             if (portIt != portMap.end()) {
@@ -244,7 +252,9 @@ class AssertElabVisitor final : public VNVisitor {
             const auto localIt = localVarMap.find(refp->varp());
             if (localIt != localVarMap.end()) refp->varp(localIt->second);
         });  // LCOV_EXCL_LINE -- gcov attributes lambda's implicit return to `})`
-        // Cycle delays with a formal argument are checked once it is substituted
+        for (const auto& pastp : vlstd::reverse_view(deferredPastps)) {
+            V3AssertCommon::checkPastTicks(pastp, schemaRefp);
+        }
         checkInstanceDelays(bodyp, schemaRefp);
     }
     // Clone the body of a property instance, with the actual arguments substituted

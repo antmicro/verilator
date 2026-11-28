@@ -637,6 +637,20 @@ class MergeCondVisitor final : public VNVisitor {
         return new AstAnd{nodep->fileline(), maskp, nodep};
     }
 
+    // Folding a conditional can expose a plain self-assignment in either branch.
+    static bool keepFoldedAssign(AstNodeAssign* assignp, AstNodeExpr* valuep) {
+        assignp->rhsp(valuep);
+        const AstVarRef* const lhsp = VN_CAST(assignp->lhsp(), VarRef);
+        const AstVarRef* const rhsp = VN_CAST(valuep, VarRef);
+        if (VN_IS(assignp, Assign) && lhsp && rhsp && lhsp->varp() == rhsp->varp()
+            && lhsp->varScopep() == rhsp->varScopep() && lhsp->selfPointer() == rhsp->selfPointer()
+            && lhsp->classOrPackagep() == rhsp->classOrPackagep() && !lhsp->varp()->isSc()) {
+            assignp->deleteTree();
+            return false;
+        }
+        return true;
+    }
+
     // Fold the RHS expression of an assignment assuming the condition is true, and false.
     // Returns the folded expressions for the 'then' and 'else' branches respectively.
     // Unlink bits from the RHS which is only used once, and can be reused (is an unmodified
@@ -736,10 +750,8 @@ class MergeCondVisitor final : public VNVisitor {
                     AstNodeAssign* const elsep = assignp->cloneTree(false);
                     // Construct the new RHSs and add to branches
                     const std::pair<AstNodeExpr*, AstNodeExpr*> folded = foldAndUnlink(rhsp);
-                    thenp->rhsp(folded.first);
-                    elsep->rhsp(folded.second);
-                    resultp->addThensp(thenp);
-                    resultp->addElsesp(elsep);
+                    if (keepFoldedAssign(thenp, folded.first)) resultp->addThensp(thenp);
+                    if (keepFoldedAssign(elsep, folded.second)) resultp->addElsesp(elsep);
                     // Cleanup
                     VL_DO_DANGLING(rhsp->deleteTree(), rhsp);
                 } else {

@@ -828,8 +828,17 @@ class WidthVisitor final : public VNVisitor {
             iterateCheckBool(nodep, "Conditional Test", nodep->condp(), BOTH);
             // Determine sub expression widths only relying on what's in the subops
             //  CONTEXT_DET determined, but need data type for pattern assignments
-            userIterateAndNext(nodep->thenp(), WidthVP{m_vup->dtypeNullp(), PRELIM}.p());
-            userIterateAndNext(nodep->elsep(), WidthVP{m_vup->dtypeNullp(), PRELIM}.p());
+            // When one arm is an empty queue, type the other first to get its element type.
+            const bool elseFirst = VN_IS(nodep->thenp(), EmptyQueue);
+            const auto widthArm = [this](AstNodeExpr* armp, AstNodeDType* dtypep) {
+                if (!resolveEmptyArray(armp, dtypep)) {
+                    userIterateAndNext(armp, WidthVP{dtypep, PRELIM}.p());
+                }
+            };
+            widthArm(elseFirst ? nodep->elsep() : nodep->thenp(), m_vup->dtypeNullp());
+            AstNodeExpr* const firstp = elseFirst ? nodep->elsep() : nodep->thenp();
+            AstNodeExpr* const secondp = elseFirst ? nodep->thenp() : nodep->elsep();
+            widthArm(secondp, VN_IS(secondp, EmptyQueue) ? firstp->dtypep() : m_vup->dtypeNullp());
             // Calculate width of this expression.
             // First call (prelim()) m_vup->width() is probably zero, so we'll return
             //  the size of this subexpression only.
@@ -873,6 +882,10 @@ class WidthVisitor final : public VNVisitor {
                                                   << " is castable to the other one");
                     }
                 }
+            } else if ((VN_IS(thenDTypeSkippedp, QueueDType)
+                        || VN_IS(thenDTypeSkippedp, DynArrayDType))
+                       && thenDTypeSkippedp->similarDType(elseDTypeSkippedp)) {
+                nodep->dtypep(thenDTypep);
             } else if (thenDTypep->isDouble() || elseDTypep->isDouble()) {
                 nodep->dtypeSetDouble();
             } else if (thenDTypep->isString() || elseDTypep->isString()) {
@@ -1985,18 +1998,6 @@ class WidthVisitor final : public VNVisitor {
         // to remain unsized, and numbers to remain unsized to avoid backp() warnings
     }
     void visit(AstEmptyQueue* nodep) override {
-        // {} in a non-default assignment pattern item is an empty unpacked array concatenation
-        // (IEEE 1800-2023 10.8, 10.10.3)
-        const AstPatternItem* const patp = VN_CAST(nodep->backp(), PatternItem);
-        if (patp && !patp->isDefault() && !patp->isConcat()) {
-            AstNodeDType* const vdtypep = m_vup->dtypeNullSkipRefp();
-            if (AstNodeExpr* const newp = newConsDynArrayOrQueue(nodep->fileline(), vdtypep)) {
-                newp->dtypeFrom(vdtypep);
-                nodep->replaceWith(newp);
-                VL_DO_DANGLING(pushDeletep(nodep), nodep);
-                return;
-            }
-        }
         nodep->dtypeSetEmptyQueue();
         if (!VN_IS(nodep->backp(), Assign) && !VN_IS(nodep->backp(), Var)
             && !VN_IS(nodep->backp(), Arg)) {
@@ -3641,6 +3642,12 @@ class WidthVisitor final : public VNVisitor {
             {
                 VL_RESTORER(m_underCast);
                 m_underCast = nodep->dtypep()->skipRefp()->isIntegralOrPacked();
+                if (resolveEmptyArray(nodep->fromp(), nodep->dtypep())) {
+                    // The empty constructor already has the cast target type.
+                    nodep->replaceWith(nodep->fromp()->unlinkFrBack());
+                    VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                    return;
+                }
                 // Braces, parsed as a replication, cast to an unpacked array are an unpacked
                 // array concatenation, as if assigned (IEEE 1800-2023 10.8, 10.10.2)
                 if (VN_IS(nodep->fromp(), Replicate)
@@ -7485,6 +7492,17 @@ class WidthVisitor final : public VNVisitor {
         nodep->replaceWith(consp);
         // UINFOTREE(9, consp, "", "apat-out");
     }
+    // Resolve {} at an assignment-like use site with a known target type (IEEE 1800-2023 10.8).
+    bool resolveEmptyArray(AstNodeExpr* exprp, AstNodeDType* dtypep) {
+        if (!VN_IS(exprp, EmptyQueue) || !dtypep) return false;
+        AstNodeExpr* const newp = newConsDynArrayOrQueue(exprp->fileline(), dtypep->skipRefp());
+        if (!newp) return false;
+        newp->dtypeFrom(dtypep);
+        newp->didWidth(true);
+        exprp->replaceWith(newp);
+        VL_DO_DANGLING(pushDeletep(exprp), exprp);
+        return true;
+    }
     AstNodeExpr* newConsDynArrayOrQueue(FileLine* fileline, const AstNodeDType* dtypep) {
         if (VN_IS(dtypep, DynArrayDType)) return new AstConsDynArray{fileline};
         if (VN_IS(dtypep, QueueDType)) return new AstConsQueue{fileline};
@@ -7760,6 +7778,7 @@ class WidthVisitor final : public VNVisitor {
         UASSERT_OBJ(!nodep->lhssp()->nextp(), nodep,
                     "PatternItem value should be singular w/replicates removed");
         // Need to propagate assignment type downwards, even on prelim
+        if (!nodep->isDefault() && !nodep->isConcat()) resolveEmptyArray(nodep->lhssp(), vdtypep);
         userIterateChildren(nodep, WidthVP{vdtypep, PRELIM}.p());
         // An array of the elements in an unpacked array concatenation is spliced in, so is
         // checked against its own type

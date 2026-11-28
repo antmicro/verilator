@@ -9211,8 +9211,8 @@ class WidthVisitor final : public VNVisitor {
     void checkUnpackedArrayArgs(AstVar* portp, AstNode* pinp) {
         if (AstUnpackArrayDType* const portDtypep
             = VN_CAST(portp->dtypep()->skipRefp(), UnpackArrayDType)) {
-            if (AstUnpackArrayDType* const pinDtypep
-                = VN_CAST(pinp->dtypep()->skipRefp(), UnpackArrayDType)) {
+            AstNodeDType* const actualp = pinp->dtypep()->skipRefp();
+            if (AstUnpackArrayDType* const pinDtypep = VN_CAST(actualp, UnpackArrayDType)) {
                 if (!areSameSize(portDtypep, pinDtypep)) {
                     pinp->v3warn(E_UNSUPPORTED,
                                  "Shape of the argument does not match the shape of the parameter "
@@ -9232,6 +9232,14 @@ class WidthVisitor final : public VNVisitor {
                         E_UNSUPPORTED,
                         "Data type of the argument is incompatible with the parameter"
                             << warnDTypes(pinp, pinDtypep, portDtypep, "Argument", "Parameter"));
+                }
+            } else if (VN_IS(actualp, DynArrayDType) || VN_IS(actualp, QueueDType)) {
+                // The ordinary argument conversion checks the size at run time (IEEE 1800-2023
+                // 7.7, 35.6). The element type must still match the fixed-size formal.
+                if (!actualp->subDTypep()->skipRefp()->similarDType(
+                        portDtypep->subDTypep()->skipRefp())) {
+                    pinp->v3error("Incompatible element types in DPI array argument" << warnDTypes(
+                                      pinp, actualp, portDtypep, "Argument", "Parameter"));
                 }
             } else {
                 pinp->v3warn(E_UNSUPPORTED, "Argument is not an unpacked array while parameter "

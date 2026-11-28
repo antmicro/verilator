@@ -101,6 +101,82 @@ package std;
     endfunction
   endclass
 
+  // IEEE 1800-2023 15.4. The tags establish FIFO order across message types.
+  // Each distinct message type has its own payload queue and accessor methods.
+  class mailbox_generic;
+    protected int m_bound;
+    protected int m_tags[$];
+    // V3Width specializes these two placeholders and the message formal together.
+    protected int m_tag = 0;
+    protected chandle m_payloads[$];
+
+    function new(int bound = 0);
+      m_bound = bound;
+    endfunction
+
+    function int num();
+      return m_tags.size();
+    endfunction
+
+    task put(chandle message);
+`ifdef VERILATOR_TIMING
+      while (m_bound != 0 && m_tags.size() >= m_bound)  //
+        wait (m_tags.size() < m_bound);
+      m_payloads.push_back(message);
+      m_tags.push_back(m_tag);
+`endif
+    endtask
+
+    function int try_put(chandle message);
+      if (m_bound == 0 || num() < m_bound) begin
+        m_payloads.push_back(message);
+        m_tags.push_back(m_tag);
+        return 1;
+      end
+      return 0;
+    endfunction
+
+    task get(ref chandle message);
+`ifdef VERILATOR_TIMING
+      while (m_tags.size() == 0) begin
+        wait (m_tags.size() > 0);
+      end
+      if (m_tags[0] != m_tag) $fatal(1, "Mailbox get message type mismatch");
+      void'(m_tags.pop_front());
+      message = m_payloads.pop_front();
+`endif
+    endtask
+
+    function int try_get(ref chandle message);
+      if (num() > 0) begin
+        if (m_tags[0] != m_tag) return -1;
+        void'(m_tags.pop_front());
+        message = m_payloads.pop_front();
+        return 1;
+      end
+      return 0;
+    endfunction
+
+    task peek(ref chandle message);
+`ifdef VERILATOR_TIMING
+      while (m_tags.size() == 0) begin
+        wait (m_tags.size() > 0);
+      end
+      if (m_tags[0] != m_tag) $fatal(1, "Mailbox peek message type mismatch");
+      message = m_payloads[0];
+`endif
+    endtask
+
+    function int try_peek(ref chandle message);
+      if (num() > 0) begin
+        if (m_tags[0] != m_tag) return -1;
+        message = m_payloads[0];
+        return 1;
+      end
+      return 0;
+    endfunction
+  endclass
+
   // IEEE 1800-specified standard "process"
   class process;
     typedef enum {

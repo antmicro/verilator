@@ -2060,6 +2060,109 @@ module param_mod__Tzc7cce3e0_P3;
     assign pout = pt_var[2:0];
 endmodule
 package std;
+    class mailbox_generic;
+        protected int m_bound;
+        protected int m_tags[$];
+        protected int m_tag;
+        m_tag = 32'sh0;
+        protected chandle m_payloads[$];
+        function new(input int bound);
+            m_bound = bound;
+        endfunction
+        function int num();
+            begin : label11
+                num = /*CRESET*/;
+                num = m_tags.size();
+                disable label11;
+            end
+        endfunction
+        task put(input chandle message);
+            while (((m_bound != 32'sh0) && (m_tags.size() 
+                                            >= m_bound))) begin
+                wait((m_tags.size() < m_bound));
+            end
+            m_payloads.push_back(message);
+            m_tags.push_back(m_tag);
+        endtask
+        function int try_put(input chandle message);
+            begin : label12
+                try_put = /*CRESET*/;
+                if (((m_bound == 32'sh0) || (num() 
+                                             < m_bound))) begin
+                    begin
+                        m_payloads.push_back(message);
+                        m_tags.push_back(m_tag);
+                        try_put = 32'sh1;
+                        disable label12;
+                    end
+                end
+                try_put = 32'sh0;
+                disable label12;
+            end
+        endfunction
+        task get(ref chandle message);
+            while ((m_tags.size() == 32'sh0)) begin
+                begin
+                    wait((m_tags.size() > 32'sh0));
+                end
+            end
+            if (((m_tags[32'sh0]) != m_tag)) begin
+                $fatal("Mailbox get message type mismatch");
+                $fatal;
+            end
+            m_tags.pop_front();
+            message = m_payloads.pop_front();
+        endtask
+        function int try_get(ref chandle message);
+            begin : label13
+                try_get = /*CRESET*/;
+                if ((num() > 32'sh0)) begin
+                    begin
+                        if (((m_tags[32'sh0]) != m_tag)) begin
+                            try_get = (- 32'sh1);
+                            disable label13;
+                        end
+                        m_tags.pop_front();
+                        message = m_payloads.pop_front();
+                        try_get = 32'sh1;
+                        disable label13;
+                    end
+                end
+                try_get = 32'sh0;
+                disable label13;
+            end
+        endfunction
+        task peek(ref chandle message);
+            while ((m_tags.size() == 32'sh0)) begin
+                begin
+                    wait((m_tags.size() > 32'sh0));
+                end
+            end
+            if (((m_tags[32'sh0]) != m_tag)) begin
+                $fatal("Mailbox peek message type mismatch");
+                $fatal;
+            end
+            message = (m_payloads[32'sh0]);
+        endtask
+        function int try_peek(ref chandle message);
+            begin : label14
+                try_peek = /*CRESET*/;
+                if ((num() > 32'sh0)) begin
+                    begin
+                        if (((m_tags[32'sh0]) != m_tag)) begin
+                            try_peek = (- 32'sh1);
+                            disable label14;
+                        end
+                        message = (m_payloads[32'sh0]);
+                        try_peek = 32'sh1;
+                        disable label14;
+                    end
+                end
+                try_peek = 32'sh0;
+                disable label14;
+            end
+        endfunction
+    endclass
     class process;
         typedef enum int{
             FINISHED = 32'h0,
@@ -2071,7 +2174,7 @@ package std;
         protected chandle m_process;
         static function process self();
             process p;
-            begin : label11
+            begin : label15
                 self = /*CRESET*/;
                 p = /*CRESET*/;
                 $c(vlProcess->initFromSelf(p););
@@ -2083,17 +2186,17 @@ package std;
                     end
                 end
                 self = p;
-                disable label11;
+                disable label15;
             end
         endfunction
         protected task set_status(input int s);
             $c(m_process->state(s););
         endtask
         function int status();
-            begin : label12
+            begin : label16
                 status = /*CRESET*/;
                 status = $c(m_process->state());
-                disable label12;
+                disable label16;
             end
         endfunction
         protected task disable_process();
@@ -2136,12 +2239,12 @@ package std;
         endtask
         function string get_randstate();
             string s;
-            begin : label13
+            begin : label17
                 get_randstate = /*CRESET*/;
                 s = string'($c(0));
                 $c(s = m_process->randstate(););
                 get_randstate = s;
-                disable label13;
+                disable label17;
             end
         endfunction
         task set_randstate(input string s);
@@ -2178,7 +2281,7 @@ package std;
             m_keyCount = (m_keyCount + keyCount);
         endtask
         task get(input int keyCount);
-            begin : label14
+            begin : label18
                 dropKilled();
                 if (((m_keyCount >= keyCount) && ((
                                                    m_queue.size() 
@@ -2192,7 +2295,7 @@ package std;
                     begin
                         m_keyCount = (m_keyCount - 
                                       keyCount);
-                        disable label14;
+                        disable label18;
                     end
                 end
                 m_queue.push_back(
@@ -2217,15 +2320,15 @@ package std;
             end
         endtask
         function int try_get(input int keyCount);
-            begin : label15
+            begin : label19
                 try_get = /*CRESET*/;
                 if ((m_keyCount < keyCount)) begin
                     try_get = 32'sh0;
-                    disable label15;
+                    disable label19;
                 end
                 m_keyCount = (m_keyCount - keyCount);
                 try_get = 32'sh1;
-                disable label15;
+                disable label19;
             end
         endfunction
     endclass

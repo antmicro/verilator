@@ -2391,6 +2391,19 @@ class ParamProcessor final {
         return newModp;
     }
     AstNodeModule* classRefDeparam(AstClassRefDType* nodep, AstNodeModule* srcModp) {
+        AstPin* const pinp = nodep->paramsp();
+        if ((!pinp || (!pinp->exprp() && !pinp->nextp())) && srcModp->name() == "mailbox"
+            && srcModp->aboveLoopp() == v3Global.rootp()->stdPackagep()) {
+            for (AstNode* const itemp : v3Global.rootp()->stdPackagep()->stmtspList()) {
+                AstClass* const genericp = VN_CAST(itemp, Class);
+                if (genericp && genericp->name() == "mailbox_generic") {
+                    if (pinp) pinp->unlinkFrBack()->deleteTree();
+                    nodep->classp(genericp);
+                    nodep->classOrPackagep(genericp);
+                    return genericp;
+                }
+            }
+        }
         resolveDefaultParams(nodep);
         AstNodeModule* const newModp
             = nodeDeparamCommon(nodep, srcModp, nodep->paramsp(), nullptr, false);

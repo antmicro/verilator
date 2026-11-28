@@ -411,6 +411,9 @@ class WidthVisitor final : public VNVisitor {
     std::map<std::tuple<const AstNodeDType*, VAttrType, size_t>, AstVarRef*> m_tableMap;
     // Queues with given index type
     std::map<const AstNodeDType*, AstQueueDType*> m_queueDTypeIndexed;
+    // One payload queue per equivalent message type in the generic mailbox.
+    std::vector<std::pair<AstNodeDType*, AstVar*>> m_mailboxQueues;
+    std::map<AstNodeDType*, size_t> m_mailboxMethodTypes;
     // Unpacked conversion types, keyed by element type and outer range
     std::map<std::pair<const AstNodeDType*, VNumRange>, AstUnpackArrayDType*>
         m_unpackedConversionDTypes;
@@ -6245,6 +6248,63 @@ class WidthVisitor final : public VNVisitor {
         // check-only solve so constraints are validated against the current
         // values of every rand member (IEEE 1800-2023 18.11).
     }
+    AstNodeFTask* specializeMailboxMethod(AstClass* classp, AstNodeFTaskRef* callp,
+                                          AstNodeFTask* prototypep) {
+        AstArg* const argp = callp->argsp();
+        if (!argp || argp->nextp() || !argp->exprp()) return prototypep;
+        userIterate(argp->exprp(), WidthVP{SELF, BOTH}.p());
+        AstNodeDType* const dtypep = argp->exprp()->dtypep()->skipRefToEnump();
+        if (dtypep->isAggregateType()) {
+            argp->v3error("Generic mailbox message must have a singular type (IEEE 1800-2023 15.4)");
+            return prototypep;
+        }
+        size_t tag = 0;
+        for (; tag < m_mailboxQueues.size(); ++tag) {
+            AstNodeDType* const otherp = m_mailboxQueues[tag].first;
+            if (dtypep->matchingDType(otherp)) break;
+            if (!VN_IS(dtypep, EnumDType) && !VN_IS(otherp, EnumDType)
+                && dtypep->isIntegralOrPacked() && otherp->isIntegralOrPacked()
+                && isEquivalentDType(dtypep, otherp)) break;
+        }
+        AstVar* const payloadsp = VN_AS(m_memberMap.findMember(classp, "m_payloads"), Var);
+        if (tag == m_mailboxQueues.size()) {
+            AstVar* const queuep = payloadsp->cloneTree(false);
+            queuep->name(queuep->name() + "__Vmessage" + cvtToStr(tag));
+            queuep->dtypep(queueDTypeIndexedBy(dtypep));
+            classp->addMembersp(queuep);
+            m_memberMap.insert(classp, queuep);
+            m_mailboxQueues.emplace_back(dtypep, queuep);
+        }
+        // Keep ref formals exact even when the FIFO stores an equivalent packed type.
+        const auto id = m_mailboxMethodTypes.emplace(dtypep, m_mailboxMethodTypes.size());
+        const string name = prototypep->name() + "__Vmessage" + cvtToStr(id.first->second);
+        if (AstNodeFTask* const foundp = VN_CAST(m_memberMap.findMember(classp, name), NodeFTask)) {
+            return foundp;
+        }
+        AstNodeFTask* const newp = prototypep->cloneTree(false);
+        newp->name(name);
+        AstVar* const queuep = m_mailboxQueues[tag].second;
+        AstVar* const tagp = VN_AS(m_memberMap.findMember(classp, "m_tag"), Var);
+        newp->foreach([&](AstNode* nodep) {
+            if (AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
+                if (refp->varp() == payloadsp) {
+                    refp->varp(queuep);
+                    return;
+                }
+                if (refp->varp() == tagp) {
+                    refp->replaceWith(new AstConst{refp->fileline(), static_cast<uint32_t>(tag)});
+                    pushDeletep(refp);
+                    return;
+                }
+            }
+            const AstBasicDType* const basicp
+                = nodep->dtypep() ? VN_CAST(nodep->dtypep()->skipRefp(), BasicDType) : nullptr;
+            if (basicp && basicp->keyword() == VBasicDTypeKwd::CHANDLE) nodep->dtypep(dtypep);
+        });
+        classp->addMembersp(newp);
+        m_memberMap.insert(classp, newp);
+        return newp;
+    }
     void methodCallClass(AstMethodCall* nodep, AstClassRefDType* adtypep) {
         // No need to width-resolve the class, as it was done when we did the child
         AstClass* const first_classp = adtypep->classp();
@@ -9047,6 +9107,17 @@ class WidthVisitor final : public VNVisitor {
         if (nodep->didWidth()) return;
         userIterate(nodep->taskp(), nullptr);
         //
+        const string& method = nodep->taskp()->name();
+        if (method == "put" || method == "try_put" || method == "get" || method == "try_get"
+            || method == "peek" || method == "try_peek") {
+            AstClass* const classp = m_containingClassFinder.find(nodep->taskp());
+            if (classp && classp->name() == "mailbox_generic"
+                && getItemPackage(classp) == v3Global.rootp()->stdPackagep()) {
+                AstNodeFTask* const ftaskp = specializeMailboxMethod(classp, nodep, nodep->taskp());
+                nodep->taskp(ftaskp);
+                nodep->name(ftaskp->name());
+            }
+        }
         // And do the arguments to the task/function too
         do {
         reloop:

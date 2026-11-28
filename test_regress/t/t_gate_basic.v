@@ -71,14 +71,14 @@ module t (
    $fullskew();
    $hold();
    $nochange();
-   $period();
+   $period(posedge clk, 0);
    $recovery();
    $recrem();
    $removal();
    $setup();
    $skew();
    $timeskew();
-   $width();
+   $width(negedge clk, 0);
 
   endspecify
 `endif

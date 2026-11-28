@@ -345,6 +345,7 @@ private:
     bool m_threadsDpiPure = true;   // main switch: --threads-dpi all/pure
     bool m_threadsDpiUnpure = false;  // main switch: --threads-dpi all
     VOptionBool m_timing;           // main switch: --timing
+    bool m_timingChecks = true;     // main switch: +notimingchecks
     bool m_trace = false;           // main switch: --trace
     bool m_traceCoverage = false;   // main switch: --trace-coverage
     bool m_traceEnabledFst = false;  // main switch: --trace-fst
@@ -636,6 +637,7 @@ public:
     bool threadsDpiUnpure() const { return m_threadsDpiUnpure; }
     bool threadsCoarsen() const { return m_threadsCoarsen; }
     VOptionBool timing() const { return m_timing; }
+    bool timingChecks() const { return m_timingChecks; }
     bool trace() const { return m_trace; }
     bool traceCoverage() const { return m_traceCoverage; }
     bool traceEnabledFst() const { return m_traceEnabledFst; }

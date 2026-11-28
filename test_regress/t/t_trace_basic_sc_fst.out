@@ -35,7 +35,7 @@ $end
    $var trior 1 ; fst_wor $end
    $var wire 1 < fst_wire $end
    $var wire 1 = fst_uwire $end
-   $var real_parameter 64 > SPECPARAM_INT $end
+   $var parameter 32 > SPECPARAM_INT [31:0] $end
    $var real_parameter 64 ? SPECPARAM_REAL $end
    $scope module test $end
     $var wire 1 ! clk $end
@@ -59,7 +59,7 @@ b00000 B
 b00000 A
 b00000 @
 r300000000 ?
-r-2 >
+b11111111111111111111111111111110 >
 0=
 0<
 0;

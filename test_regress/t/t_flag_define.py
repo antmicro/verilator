@@ -11,7 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-# We also test +librescan and +notimingchecks here, which are NOPs
+# Also check that +librescan and +notimingchecks are accepted alongside defines.
 test.compile(v_flags2=[
     "-f t/t_flag_define.vc -DCMD_DEF -DCMD_UNDEF -UCMD_UNDEF +define+CMD_DEF2", "+librescan",
     "+notimingchecks"

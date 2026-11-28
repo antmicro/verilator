@@ -31,7 +31,7 @@ $timescale 1ps $end
    $var wire 1 A fst_wor $end
    $var wire 1 B fst_wire $end
    $var wire 1 C fst_uwire $end
-   $var real 64 D SPECPARAM_INT $end
+   $var wire 32 D SPECPARAM_INT [31:0] $end
    $var real 64 F SPECPARAM_REAL $end
    $scope module test $end
     $var wire 1 " clk $end
@@ -69,7 +69,7 @@ b0 0
 b0 2
 r1.23 '
 r4.56 )
-r-2 D
+b11111111111111111111111111111110 D
 r300000000 F
 0"
 b0 H

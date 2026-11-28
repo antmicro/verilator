@@ -1557,7 +1557,8 @@ Summary:
 
 .. option:: +notimingchecks
 
-   Ignored for compatibility with other simulators.
+   Disable timing checks in :ref:`specify blocks`, including violation reports
+   and notifier updates. Procedural delays and assertions retain their usual behavior.
 
 .. option:: -o <executable>
 

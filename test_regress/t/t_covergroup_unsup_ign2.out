@@ -163,15 +163,3 @@
                                                  : ... note: In instance 't'
    94 |     signed id: coverpoint a iff (b);
       |                ^~~~~~~~~~
-%Warning-COVERIGN: t/t_covergroup_unsup.v:98:11: Unsupported: cross of 'a' which is not a coverpoint (implicit coverpoint)
-                                               : ... note: In instance 't'
-   98 |     cross a, b { option.comment = "cross"; option.weight = 12; option.per_instance = 1; }
-      |           ^
-%Warning-COVERIGN: t/t_covergroup_unsup.v:101:11: Unsupported: cross of 'a' which is not a coverpoint (implicit coverpoint)
-                                                : ... note: In instance 't'
-  101 |     cross a, b {
-      |           ^
-%Warning-COVERIGN: t/t_covergroup_unsup.v:170:11: Unsupported: cross of 'a' which is not a coverpoint (implicit coverpoint)
-                                                : ... note: In instance 't'
-  170 |     cross a, b {
-      |           ^

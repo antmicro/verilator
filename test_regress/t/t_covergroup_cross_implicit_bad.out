@@ -1,0 +1,6 @@
+%Error: t/t_covergroup_cross_implicit_bad.v:11:25: Variable 'voltage' used directly in a cross must have integral type (IEEE 1800-2023 19.6)
+                                                 : ... note: In instance 't'
+   11 |     sample_cross: cross voltage, enabled;
+      |                         ^~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

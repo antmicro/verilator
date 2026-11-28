@@ -1803,8 +1803,14 @@ void AstCoverageControl::dumpJson(std::ostream& str) const {
 }
 //######################################################################
 // Functional coverage dump methods
-void AstCoverpoint::dump(std::ostream& str) const { Super::dump(str); }
-void AstCoverpoint::dumpJson(std::ostream& str) const { Super::dumpJson(str); }
+void AstCoverpoint::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (implicitCrossItem()) str << " [IMPLICITCROSSITEM]";
+}
+void AstCoverpoint::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, implicitCrossItem);
+    dumpJsonGen(str);
+}
 void AstCoverpointDType::dumpSmall(std::ostream& str) const {
     Super::dumpSmall(str);
     str << "coverpoint[" << m_hitBound << "]";

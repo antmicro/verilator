@@ -83,6 +83,21 @@ class RandModeVars final {
         AstFunc* scalarTagp;
         uint32_t scalarTag;
     };
+
+public:
+    struct ReceiverType final {
+        AstClass* classp;
+        AstQueueDType* queuep;
+        AstVar* listp;
+        std::vector<std::pair<AstVar*, size_t>> edges;
+        std::vector<size_t> derived;
+    };
+
+private:
+    std::unordered_map<AstClass*, std::vector<ReceiverType>> m_receiverGraphs;
+    std::unordered_map<const AstVar*, size_t> m_receiverTargets;
+    std::unordered_map<AstClass*, AstVar*> m_receiverSlots;
+    std::unordered_set<AstClass*> m_walkedClasses;
     std::unordered_map<const AstConstraint*, ConstraintOrigin> m_constraintOrigins;
     // Static constraint_mode array per root class
     std::unordered_map<AstClass*, AstVar*> m_staticConstraintModeVars;
@@ -104,6 +119,30 @@ public:
     void addConstraintOrigin(AstConstraint* copyp, AstConstraint* declp, AstVar* rootp,
                              const std::vector<AstVar*>& path, AstConstraintIf* guardp,
                              AstConstraintIf* typeGuardp, AstFunc* tagp, unsigned tag);
+    AstVar* receiverSlot(AstClass* classp) const {
+        const auto it = m_receiverSlots.find(classp);
+        return it == m_receiverSlots.end() ? nullptr : it->second;
+    }
+    bool isWalkedClass(AstClass* classp) const { return m_walkedClasses.count(classp); }
+    void setReceiverGraph(AstClass* classp, std::vector<ReceiverType> types, AstVar* slotp) {
+        for (const auto& type : types) m_walkedClasses.insert(type.classp);
+        m_receiverSlots.emplace(classp, slotp);
+        m_receiverGraphs.emplace(classp, std::move(types));
+    }
+    void addReceiverTarget(AstVar* listp, size_t index) {
+        m_receiverTargets.emplace(listp, index);
+    }
+    bool isReceiverList(const AstVar* varp) const { return m_receiverTargets.count(varp); }
+    AstVar* receiverList(const AstConstraint* constrp) const {
+        const auto origin = m_constraintOrigins.find(constrp);
+        if (origin == m_constraintOrigins.end()) return nullptr;
+        AstVar* const rootp = origin->second.path.front();
+        return isReceiverList(rootp) ? rootp : nullptr;
+    }
+    const std::vector<ReceiverType>& receiverGraph(AstClass* rootp) const {
+        return m_receiverGraphs.at(rootp);
+    }
+    size_t receiverIndex(AstVar* listp) const { return m_receiverTargets.at(listp); }
     bool isNestedConstraint(const AstConstraint* constrp) const {
         return m_constraintOrigins.count(constrp);
     }

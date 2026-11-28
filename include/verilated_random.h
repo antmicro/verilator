@@ -319,6 +319,51 @@ public:
 
 class VlSolverSession;
 
+// Keep each live receiver in its typed queue and visit its outgoing rand handles once.
+class VlRandReceiverWalk final {
+    struct Entry final {
+        size_t type;
+        size_t slot;
+        const void* objectp;
+    };
+    std::set<const void*> m_seen;
+    std::vector<Entry> m_pending;
+    std::vector<Entry> m_order;
+
+public:
+    template <typename T>
+    void add(size_t type, VlQueue<VlClassRef<T>>& queue, const VlClassRef<T>& receiver) {
+        if (!receiver || m_seen.count(receiver.operator->())) return;
+        m_pending.push_back({type, static_cast<size_t>(queue.size()), receiver.operator->()});
+        queue.push_back(receiver);
+    }
+    template <typename T, typename Base>
+    bool addDerived(size_t type, VlQueue<VlClassRef<T>>& queue, const VlClassRef<Base>& receiver) {
+        VlClassRef<T> derived;
+        if (!VL_CAST_DYNAMIC(receiver, derived)) return false;
+        add(type, queue, derived);
+        return true;
+    }
+    // Visit later-declared handles first. An aliased object takes the priority of
+    // the highest-priority path reaching it (IEEE 1800-2017 18.5.14.1).
+    bool next() {
+        while (!m_pending.empty()) {
+            const Entry entry = m_pending.back();
+            m_pending.pop_back();
+            if (m_seen.insert(entry.objectp).second) {
+                m_order.push_back(entry);
+                return true;
+            }
+        }
+        return false;
+    }
+    size_t type() const { return m_order.back().type; }
+    size_t slot() const { return m_order.back().slot; }
+    bool hasObject() const { return !m_order.empty(); }
+    bool hasChild() const { return m_order.size() > 1; }
+    void pop() { m_order.pop_back(); }
+};
+
 //=============================================================================
 // Object holding constraints and variable references.
 class VlRandomizer VL_NOT_FINAL {

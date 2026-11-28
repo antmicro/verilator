@@ -284,6 +284,9 @@ class ConstraintExprVisitor final : public VNVisitor {
     // VNuser3InUse m_inuser3; (Allocated for use in RandomizeVisitor)
 
     const RandomizeVarNames& m_varNames;  // Maps declarations to names used in solver expressions
+    AstVar* const m_receiverListp;  // Array of objects registered for this randomization
+    AstVar* const m_receiverSlotp;  // Index of the current object in the receiver array
+    std::unordered_set<const AstVar*> m_receiverFields;
 
     const std::set<const AstFunc*>& m_hiddenFunctions;  // Base bodies with another implementation
     AstClass* const m_classp;  // Class being processed
@@ -758,6 +761,15 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
 
         if (rowCondp) VL_DO_DANGLING(rowCondp->deleteTree(), rowCondp);
+
+        // A fixed subscript in a class handle path extends the solver name. Apply
+        // the receiver's bounds check to the complete field, after its rand_mode
+        // selects either that name or the stored value.
+        if (lhsCondp && m_structSel && m_deferRandModeHoist && VN_IS(nodep, ArraySel)) {
+            m_conditionp = m_conditionp ? new AstLogAnd{nodep->fileline(), m_conditionp, lhsCondp}
+                                        : lhsCondp;
+            lhsCondp = nullptr;
+        }
 
         AstNodeExpr* argsp = nullptr;
         for (string::iterator pos = smtExpr.begin(); pos != smtExpr.end(); ++pos) {
@@ -1470,8 +1482,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         // and by 'randomize() with' through a base class handle
         if (memberref && m_constrSetupTaskp) return newInitBlockp(m_constrSetupTaskp);
         if (memberref || structSel) {
-            if (AstNodeFTask* const taskp
-                = VN_AS(m_memberMap.findMember(classp, "randomize"), NodeFTask)) {
+            if (AstNodeFTask* const taskp = V3Randomize::findClassSolve(m_memberMap, classp)) {
                 return newInitBlockp(taskp);
             }
             // Inherited rand members may belong to a base class
@@ -1507,6 +1518,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             for (AstNode* const mnodep : cp->memberspList()) {
                 AstVar* const memberVarp = VN_CAST(mnodep, Var);
                 if (!memberVarp || !memberVarp->rand().isRandomizable()) continue;
+                // Other fields belong to the owning object's basic randomization.
+                if (varp == m_receiverListp && !m_receiverFields.count(memberVarp)) continue;
                 AstNodeDType* const memberDtp = memberVarp->dtypep()->skipRefp();
                 AstNodeDType* const elementp = SmtUtil::arrayElementDTypep(memberDtp);
                 if (VN_IS(memberDtp, ClassRefDType)
@@ -1633,8 +1646,13 @@ class ConstraintExprVisitor final : public VNVisitor {
                                                  m_uniqueNames.get("__Vk"), assocDtp->keyDTypep()}
                                     : iterVarp;
 
+        // The graph dispatch has already selected the object for this registration.
+        const bool selected = varp == m_receiverListp;
+        AstNodeExpr* const firstp = selected ? static_cast<AstNodeExpr*>(new AstVarRef{
+                                                   fl, m_classp, m_receiverSlotp, VAccess::READ})
+                                             : static_cast<AstNodeExpr*>(new AstConst{fl, 0});
         AstNodeStmt* const stmtsp
-            = new AstAssign{fl, new AstVarRef{fl, iterVarp, VAccess::WRITE}, new AstConst{fl, 0}};
+            = new AstAssign{fl, new AstVarRef{fl, iterVarp, VAccess::WRITE}, firstp};
 
         AstNodeExpr* arrayReadRefp = memberRefp;
         if (!arrayReadRefp) {
@@ -1643,7 +1661,10 @@ class ConstraintExprVisitor final : public VNVisitor {
             arrayReadRefp = refp;
         }
         AstNodeExpr* sizep;
-        if (isUnpackedClassRefArray) {
+        if (selected) {
+            sizep = new AstAdd{fl, new AstVarRef{fl, m_classp, m_receiverSlotp, VAccess::READ},
+                               new AstConst{fl, 1}};
+        } else if (isUnpackedClassRefArray) {
             const int arraySize
                 = VN_AS(varp->dtypep()->skipRefp(), UnpackArrayDType)->elementsConst();
             sizep = new AstConst{fl, static_cast<uint32_t>(arraySize)};
@@ -4407,18 +4428,19 @@ class ConstraintExprVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit ConstraintExprVisitor(const RandomizeVarNames& varNames,
-                                   const std::set<const AstFunc*>& hiddenFunctions,
-                                   AstClass* classp, VMemberMap& memberMap, AstNode* nodep,
-                                   AstBegin* inlineInitp, AstVar* genp, AstVar* randModeVarp,
-                                   std::set<std::string>& writtenVars,
-                                   uint32_t* uniqueConstraintIdp, V3UniqueNames& uniqueNames,
-                                   AstNodeFTask* memberrefInitTaskp = nullptr,
-                                   VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
-                                   AstNodeFTask* prepareConstrainedArraysp = nullptr,
-                                   AstNodeFTask* constrSetupTaskp = nullptr,
-                                   std::vector<AstNode*>* nativeBlocksp = nullptr)
+    explicit ConstraintExprVisitor(
+        const RandomizeVarNames& varNames, const std::set<const AstFunc*>& hiddenFunctions,
+        AstClass* classp, VMemberMap& memberMap, AstNode* nodep, AstBegin* inlineInitp,
+        AstVar* genp, AstVar* randModeVarp, std::set<std::string>& writtenVars,
+        uint32_t* uniqueConstraintIdp, V3UniqueNames& uniqueNames,
+        AstNodeFTask* memberrefInitTaskp = nullptr,
+        VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
+        AstNodeFTask* prepareConstrainedArraysp = nullptr,
+        AstNodeFTask* constrSetupTaskp = nullptr, std::vector<AstNode*>* nativeBlocksp = nullptr,
+        AstVar* receiverListp = nullptr, AstVar* receiverSlotp = nullptr)
         : m_varNames{varNames}
+        , m_receiverListp{receiverListp}
+        , m_receiverSlotp{receiverSlotp}
         , m_hiddenFunctions{hiddenFunctions}
         , m_classp{classp}
         , m_inlineInitBlockp{inlineInitp}
@@ -4433,6 +4455,12 @@ public:
         , m_prepareConstrainedArraysp{prepareConstrainedArraysp}
         , m_uniqueConstraintIdp{uniqueConstraintIdp}
         , m_uniqueNames{uniqueNames} {
+        if (m_receiverListp) {
+            for (AstNode* itemp = nodep; itemp; itemp = itemp->nextp()) {
+                itemp->foreach(
+                    [&](AstMemberRef* fieldp) { m_receiverFields.insert(fieldp->varp()); });
+            }
+        }
         // Pre-pass before SMT lowering: extract conditional disable-soft
         // directives as runtime AstIf statements and append them to the
         // constraint-items chain so they reach the setup task body.  The SMT
@@ -6047,7 +6075,9 @@ public:
                                           &sizeArrays,
                                           prepareArraysTaskp,
                                           taskp,
-                                          copied ? &nativeBlocks : nullptr};
+                                          copied ? &nativeBlocks : nullptr,
+                                          m_modeVars.receiverList(constrp),
+                                          m_modeVars.receiverSlot(classp)};
                     SmtUtil::replaceWithLowered(holderp);
                     if (copied) {
                         SmtUtil::narrowConstraintReceivers(m_memberMap, taskp);
@@ -6078,10 +6108,13 @@ public:
                 });
                 AstTask* const setupAllTaskp
                     = SmtUtil::getCreateConstraintSetupFunc(nodep, m_memberMap);
+                if (m_modeVars.receiverSlot(nodep))
+                    V3Randomize::addReceiverWalk(m_modeVars, m_memberMap, setupAllTaskp, nodep);
                 for (int d = maxDepth; d >= 0; --d) {
                     nodep->foreachMember(
                         [&](AstClass* const classp, AstConstraint* const constrp) {
-                            if (constraintDepth(constrp) != d) return;
+                            if (m_modeVars.receiverList(constrp) || constraintDepth(constrp) != d)
+                                return;
                             AstTask* const taskp = VN_AS(constrp->user2p(), Task);
                             AstTaskRef* const setupTaskRefp
                                 = new AstTaskRef{constrp->fileline(), taskp};
@@ -6100,7 +6133,7 @@ public:
                 collectSizeConstrainedArrays(parentClassp, sizeArrayVars);
                 while (parentClassp) {
                     AstFunc* const parentRandomizep
-                        = VN_CAST(m_memberMap.findMember(parentClassp, "randomize"), Func);
+                        = V3Randomize::findClassSolve(m_memberMap, parentClassp);
                     if (parentRandomizep)
                         copyVariableRegistrations(parentRandomizep, randomizep, true);
                     parentClassp
@@ -6216,8 +6249,7 @@ public:
         // Add constraints clearing code
         if (classGenp) {
             // Clone write_var calls from main randomize() for path-connected variables
-            AstFunc* const mainRandomizep
-                = VN_CAST(m_memberMap.findMember(classp, "randomize"), Func);
+            AstFunc* const mainRandomizep = V3Randomize::findClassSolve(m_memberMap, classp);
             if (mainRandomizep) copyVariableRegistrations(mainRandomizep, randomizeFuncp, false);
             randomizeFuncp->addStmtsp(
                 implementConstraintsClear(randomizeFuncp->fileline(), classGenp));

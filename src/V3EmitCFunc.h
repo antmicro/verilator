@@ -1118,6 +1118,11 @@ public:
         if (nodep->addNewline()) text += "\n";
         displayNode(nodep, nodep->fmtp(), text, nodep->fmtp()->exprsp(), false);
     }
+    void visit(AstSetCoverageDbName* nodep) override {
+        putns(nodep, "vlSymsp->_vm_contextp__->coverageFilename(");
+        iterateConst(nodep->filenamep());
+        puts(");\n");
+    }
     void visit(AstDumpCtl* nodep) override {
         switch (nodep->ctlType()) {
         case VDumpCtlType::FILE:

@@ -8360,6 +8360,10 @@ class WidthVisitor final : public VNVisitor {
             VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
         }
     }
+    void visit(AstSetCoverageDbName* nodep) override {
+        assertAtStatement(nodep);
+        iterateCheckString(nodep, "filename", nodep->filenamep(), BOTH);
+    }
     void visit(AstDumpCtl* nodep) override {
         assertAtStatement(nodep);
         if (nodep->exprp()) iterateCheckString(nodep, "LHS", nodep->exprp(), BOTH);

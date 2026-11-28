@@ -1277,6 +1277,21 @@ public:
     int instrCount() const override { return INSTR_COUNT_PLI; }
     bool sameNode(const AstNode* /*samep*/) const override { return true; }
 };
+class AstSetCoverageDbName final : public AstNodeStmt {
+    // @astgen op1 := filenamep : AstNodeExpr
+public:
+    AstSetCoverageDbName(FileLine* fl, AstNodeExpr* filenamep)
+        : ASTGEN_SUPER_SetCoverageDbName(fl) {
+        this->filenamep(filenamep);
+    }
+    ASTGEN_MEMBERS_AstSetCoverageDbName;
+    string verilogKwd() const override { return "$set_coverage_db_name"; }
+    bool isGateOptimizable() const override { return false; }
+    bool isPredictOptimizable() const override { return false; }
+    bool isPure() override { return false; }
+    bool isOutputter() override { return true; }
+    bool sameNode(const AstNode*) const override { return true; }
+};
 class AstStackTraceT final : public AstNodeStmt {
     // $stacktrace used as task
 public:

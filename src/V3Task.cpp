@@ -70,6 +70,7 @@ class TaskFTaskVertex final : public TaskBaseVertex {
     // Every task gets a vertex, and we link tasks together based on funcrefs.
     AstNodeFTask* const m_nodep;
     AstCFunc* m_cFuncp = nullptr;  // Function created for this task
+    bool m_refActual = false;  // Selected ref actual requires a C++ reference
     bool m_needsNonInlineCFunc = false;  // Needs CFunc for selected non-inlined call sites
 
 public:
@@ -82,6 +83,8 @@ public:
     string dotColor() const override { return pure() ? "black" : "red"; }
     AstCFunc* cFuncp() const { return m_cFuncp; }
     void cFuncp(AstCFunc* nodep) { m_cFuncp = nodep; }
+    bool refActual() const { return m_refActual; }
+    void refActual(bool flag) { m_refActual = flag; }
     bool needsNonInlineCFunc() const { return m_needsNonInlineCFunc; }
     void needsNonInlineCFunc(bool flag) { m_needsNonInlineCFunc = flag; }
 };
@@ -179,6 +182,7 @@ public:
     void remapFuncClassp(AstNodeFTask* nodep, AstNodeFTask* newp) {
         m_funcToClassMap[newp] = getClassp(nodep);
     }
+    bool ftaskRefActual(AstNodeFTask* nodep) { return getFTaskVertex(nodep)->refActual(); }
     bool ftaskNoInline(AstNodeFTask* nodep) { return getFTaskVertex(nodep)->noInline(); }
     bool ftaskNeedsNonInlineCFunc(AstNodeFTask* nodep) {
         return getFTaskVertex(nodep)->needsNonInlineCFunc();
@@ -295,6 +299,7 @@ private:
                     if ((portp->isRef() || portp->isConstRef()) && !VN_IS(pinp, VarRef)
                         && !classField) {
                         UINFO(9, "No function inline due to ref " << pinp);
+                        taskVtxp->refActual(true);
                         taskVtxp->noInline(true);
                     }
                 }
@@ -507,6 +512,8 @@ class TaskVisitor final : public VNVisitor {
     AstNode* m_insStmtp = nullptr;  // Where to insert statement
     bool m_inSensesp = false;  // Are we under a senitem?
     // Variables created by createVarScope, shared by instances
+    // Extra reference arguments expose nonlocal reads and writes to the caller's scheduler.
+    std::unordered_map<AstCFunc*, std::vector<std::pair<AstVarScope*, AstVar*>>> m_captures;
     V3SharedTmps m_funcTmps{"__Vfunc", VVarType::BLOCKTEMP};  // For function calls
     V3SharedTmps m_taskTmps{"__Vtask", VVarType::BLOCKTEMP};  // For task calls
     V3SharedTmps m_consArrayTmps{"__VconsArrayTemp", VVarType::BLOCKTEMP};  // For ConsArray args
@@ -937,6 +944,13 @@ class TaskVisitor final : public VNVisitor {
         }
 
         if (outvscp) ccallp->addArgsp(new AstVarRef{refp->fileline(), outvscp, VAccess::WRITE});
+        const auto captures = m_captures.find(cfuncp);
+        if (captures != m_captures.end()) {
+            for (const auto& capture : captures->second) {
+                const VAccess access = capture.second->isRef() ? VAccess::READWRITE : VAccess::READ;
+                ccallp->addArgsp(new AstVarRef{refp->fileline(), capture.first, access});
+            }
+        }
 
         if (debug() >= 9) beginp->dumpTreeAndNext(cout, "-  nitask: ");
         return beginp;
@@ -1675,6 +1689,30 @@ class TaskVisitor final : public VNVisitor {
         return dpiExportTriggerp;
     }
 
+    void captureNonlocals(AstCFunc* funcp) {
+        std::unordered_map<AstVarScope*, AstVarScope*> formals;
+        auto& captures = m_captures[funcp];
+        funcp->foreach([&](AstVarRef* refp) {
+            AstVarScope* const actualp = refp->varScopep();
+            if (!actualp || actualp->varp()->isFuncLocal() || actualp->varp()->isParam()
+                || actualp->varp()->constPoolEntry()) return;
+            AstVarScope*& formalp = formals[actualp];
+            if (!formalp) {
+                AstVar* const varp = new AstVar{refp->fileline(), VVarType::BLOCKTEMP,
+                    "__Vcapture" + std::to_string(captures.size()), actualp->dtypep()};
+                varp->funcLocal(true);
+                varp->direction(VDirection::CONSTREF);
+                funcp->addArgsp(varp);
+                formalp = new AstVarScope{refp->fileline(), m_scopep, varp};
+                m_scopep->addVarsp(formalp);
+                captures.emplace_back(actualp, varp);
+            }
+            if (refp->access().isWriteOrRW()) formalp->varp()->direction(VDirection::REF);
+            refp->varScopep(formalp);
+            refp->varp(formalp->varp());
+        });
+    }
+
     AstCFunc* makeUserFunc(AstNodeFTask* nodep, bool ftaskNoInline) {
         // Given a already cloned node, make a public C function, or a non-inline C function
         // Probably some of this work should be done later, but...
@@ -2287,7 +2325,12 @@ class TaskVisitor final : public VNVisitor {
             // or interface-local member access, which is not truly external).
             // Will likely not schedule correctly.
             // TODO: Why not if recursive? It will not work ...
-            if (noInline && !nodep->classMethod() && !nodep->recursive()) {
+            const bool captureRefs = m_statep->ftaskRefActual(nodep) && m_statep->checkImpure(nodep)
+                                     && nodep->verilogFunction()
+                                     && !nodep->classMethod() && !nodep->recursive()
+                                     && !nodep->taskPublic() && !nodep->dpiExport()
+                                     && !nodep->dpiImport() && !needsNonInlineCFunc;
+            if (noInline && !captureRefs && !nodep->classMethod() && !nodep->recursive()) {
                 if (AstNode* const impurep = m_statep->checkImpure(nodep)) {
                     if (!isIfaceLocalImpure(nodep, impurep)) {
                         nodep->v3warn(IMPURE, "Unsupported: External variable referenced by "
@@ -2310,6 +2353,7 @@ class TaskVisitor final : public VNVisitor {
                 if (nodep->isConstructor()) m_statep->remapFuncClassp(nodep, clonedFuncp);
                 const bool makeNonInlineFunc = noInline || needsNonInlineCFunc;
                 if (AstCFunc* const cfuncp = makeUserFunc(clonedFuncp, makeNonInlineFunc)) {
+                    if (captureRefs) captureNonlocals(cfuncp);
                     nodep->addNextHere(cfuncp);
                     if (nodep->dpiImport() || makeNonInlineFunc) {
                         m_statep->ftaskCFuncp(nodep, cfuncp);

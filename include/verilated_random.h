@@ -357,20 +357,22 @@ private:
     std::vector<std::string>
         m_constraints_line;  // fileline content of the constraint for unsat constraints
     enum class SoftKind : uint8_t { SOURCE, DIST, SOFT_DIST };
-    struct ScopeSize final {
-        IData prior = 0;
-        std::vector<std::pair<size_t, std::string>> uses;
-    };
-    std::map<std::string, ScopeSize> m_scopeSizes;
-    size_t m_nextSizeRule = 0;
-    void appendSizeFallbacks(std::vector<std::string>& terms) const;
     struct SoftConstraint final {
         std::string term;
         SoftKind kind;
         size_t distIndex = std::string::npos;
-        size_t sizeRule = std::string::npos;
+        size_t rowRule = std::string::npos;
+        std::string activeTerm{};
+        std::string declaredTerm{};  // Source references exclude guards added by later disables
     };
     std::vector<SoftConstraint> m_softConstraints;
+    struct RowOperand final {
+        std::string root;
+        std::vector<std::string> coordinates;
+    };
+    std::map<std::string, RowOperand> m_rowOperands;
+    static std::string rowOverlap(const RowOperand& disabled, const RowOperand& referenced);
+
     std::vector<DistItem> m_distItems;
     struct DistChoice final {
         size_t end;
@@ -408,12 +410,35 @@ private:
     struct RowSize final {
         IData size;
         std::function<void(IData)> resize;
+        bool required = false;
     };
     std::map<std::string, std::shared_ptr<RowSize>> m_rowSizes;
     std::map<const void*, std::string> m_rowNames;  // Multiple paths can refer to the same row
-    bool m_rowPhase = false;
+    // A row can be named by several active constraints and by several aliases.
+    struct SizeActivation final {
+        std::string term;  // Symbol in its size solve; materialized constant in later solves
+        bool required = false;
+        // A rule ID remains stable when disable soft removes an earlier constraint.
+        std::vector<std::pair<size_t, std::string>> uses;
+    };
+    std::map<const void*, SizeActivation> m_rowActivation;
+    // Keep source operands for disable soft even when the size is a synthesized SMT symbol.
+    size_t m_nextRowRule = 0;
+    std::map<size_t, std::set<std::string>> m_rowRuleOperands;
+    // Keep the pre-solve size across dimension passes and copies of an inline generator.
+    std::shared_ptr<std::map<const void*, IData>> m_priorRowSizes;
+    void appendSizeFallbacks(std::vector<std::string>& terms) const;
+    struct ScopeSize final {
+        SizeActivation activation;
+        IData prior = 0;
+    };
+    std::map<std::string, ScopeSize> m_scopeSizes;
+    size_t m_rowDepth = 0;
     std::vector<std::string> m_membershipPredicates;  // Symbolic element tests during sizing
     bool m_quantifiedSize = false;  // A constraint ranges over a future array dimension
+    // Future subarray sizes, indexed by the enclosing dimensions before allocation.
+    std::map<std::pair<std::string, size_t>, size_t> m_shapeSymbols;
+    std::map<std::pair<std::string, size_t>, std::map<std::string, std::string>> m_shapeBindings;
     bool m_sizePhase = false;  // Solving for the array sizes, the arrays have their old sizes
     std::set<std::string> m_sizePhaseVars;  // Arrays being resized in this solve
     bool isFrozenVar(const std::string& name,
@@ -1141,12 +1166,6 @@ public:
         m_distChoices.push_back(
             {m_distItems.size(), std::move(ticket), symbolic, std::move(target)});
     }
-    void priorScopeSize(const std::string& name, IData prior) { m_scopeSizes[name].prior = prior; }
-    std::string scopeSizeUse(const std::string& name, std::string guard, bool soft) {
-        m_scopeSizes[name].uses.emplace_back(soft ? m_nextSizeRule : std::string::npos,
-                                             std::move(guard));
-        return name;
-    }
     void soft(std::string constraint, const char* filename = "", uint32_t linenum = 0,
               const char* source = "");
     // name is kept without copying until clearConstraints(), like hard()'s varNames, so it
@@ -1156,6 +1175,8 @@ public:
                                  + std::to_string(width) + ")))";
         hard(std::move(constraint), {name});
     }
+    std::string rowOperand(const std::string& root,
+                           std::initializer_list<std::string> coordinates);
     void disable_soft(const std::string& varName);
     // Constrain a variable to the values of its type in every solve
     void var_domain(const std::string& name, const std::string& predicate) {
@@ -1173,42 +1194,235 @@ public:
         m_membershipPredicates.emplace_back(std::move(predicate));
         return "(__Vbv (__Vmembership" + suffix + " __Vwitness" + suffix + "))";
     }
-    std::string foreachSizeTerm(const std::string& predicate) {
+    std::string foreachSizeTerm(const std::string& predicate, size_t rank = 0) {
         if (!m_sizePhase) return "#b1";
         m_quantifiedSize = true;
-        return "(__Vbv (forall ((__VforeachIdx (_ BitVec 32))) (__Vbool " + predicate + ")))";
+        std::string vars;
+        if (!rank) vars = "(__VforeachIdx (_ BitVec 32))";
+        for (size_t i = 0; i < rank; ++i)
+            vars += "(__VforeachIdx" + std::to_string(i) + " (_ BitVec 32))";
+        return "(__Vbv (forall (" + vars + ") (__Vbool " + predicate + ")))";
     }
     bool sizePhase() const { return m_sizePhase; }
+    std::string shapeAt(const std::string& array, std::string extent,
+                        std::initializer_list<std::pair<std::string, IData>> indices) {
+        return shapeExtent(array, std::move(extent), indices);
+    }
+
+private:
+    template <typename Coordinates>
+    std::string shapeExtent(const std::string& array, std::string extent,
+                            const Coordinates& indices) {
+        std::string address;
+        size_t depth = 0;
+        for (const auto& coordinate : indices) {
+            const std::string& index = coordinate.first;
+            const auto key = std::make_pair(array, ++depth);
+            const auto symbol = m_shapeSymbols.emplace(key, m_shapeSymbols.size()).first->second;
+            address = address.empty() ? index : "(concat " + address + " " + index + ")";
+            std::string row = "(select __Vshape" + std::to_string(symbol) + " " + address + ")";
+            if (coordinate.second) {
+                row = "(ite (bvule " + row + " (_ bv" + std::to_string(coordinate.second)
+                      + " 32)) " + row + " #x00000000)";
+            } else {
+                row = "(bvand " + row + " #x7fffffff)";
+            }
+            // Indexing a missing subarray yields an empty array, whose size is zero.
+            extent = "(ite (bvult " + index + " " + extent + ") " + row + " #x00000000)";
+        }
+        return extent;
+    }
+
+public:
     void sizePhase(bool flag, std::initializer_list<const char*> sizes = {}) {
+        if (flag) m_priorRowSizes.reset();
         m_sizePhase = flag;
         m_sizePhaseVars.clear();
         m_sizePhaseVars.insert(sizes.begin(), sizes.end());
-        m_rowPhase = false;
+        m_rowDepth = 0;
     }
-    bool outerSizePhase() const { return m_sizePhase && !m_rowPhase; }
-    void beginRowSizes() { m_rowPhase = true; }
+    bool beforeRowDepth(size_t depth) const { return m_sizePhase && m_rowDepth < depth; }
+    void priorScopeSize(const std::string& name, IData prior) {
+        auto& scope = m_scopeSizes[name];
+        scope.activation.term = name;
+        scope.prior = prior;
+    }
+    std::string scopeSizeUse(const std::string& name, std::string guard, bool soft) {
+        m_scopeSizes[name].activation.uses.emplace_back(soft ? m_nextRowRule : std::string::npos,
+                                                        std::move(guard));
+        return name;
+    }
+    void beginRowSizes() {
+        if (!m_rowDepth) m_priorRowSizes = std::make_shared<std::map<const void*, IData>>();
+        ++m_rowDepth;
+    }
     bool solveRowSizes(VlRNGReseeds& rngr) {
         if (!next(rngr)) return false;
         for (const auto& entry : m_rowSizes) entry.second->resize(entry.second->size);
         return true;
     }
-    template <typename T, size_t N>
-    std::string objectFieldSize(VlQueue<T, N>& row, bool enabled = true) {
-        if (!m_rowPhase || !enabled) return "(_ bv" + std::to_string(row.size()) + " 32)";
-        // The first visit names the physical field, so aliased handles share its size.
-        const std::string& key
-            = m_rowNames.emplace(&row, "__Vobject_size_" + std::to_string(m_rowNames.size()))
-                  .first->second;
-        auto& state = m_rowSizes[key];
-        if (!state) {
-            state = std::make_shared<RowSize>(
-                RowSize{static_cast<IData>(row.size()), [&row](IData size) { row.resize(size); }});
-            write_var(state->size, 32, key, 0);
-            hard("(__Vbv (bvsge " + key + " #x00000000))");
-            if (N) hard("(__Vbv (bvule " + key + " (_ bv" + std::to_string(N) + " 32)))");
-        }
-        return key;
+    template <typename T, typename... Indices>
+    std::string rowSizeAt(const std::string& array, size_t depth, bool enabled, T& rows,
+                          Indices... indices) {
+        std::string term = rowSizeAtImpl(nullptr, false, depth, enabled, rows, indices...);
+        return bindRowSize(array, depth, std::move(term), {static_cast<IData>(indices)...});
     }
+    template <typename T, typename... Indices>
+    std::string softRowSizeAt(const char* rootSize, std::initializer_list<IData> capacities,
+                              const std::string& guard, const std::string& operand,
+                              const std::string& array, size_t depth, bool enabled, T& rows,
+                              Indices... indices) {
+        if (!enabled || !beforeRowDepth(depth)) {
+            return optionalRowSizeAt(guard, operand, array, depth, enabled, rows, indices...);
+        }
+        // Emit the preference in its original position, with the original operand for
+        // disable soft. The same row is bound to concrete storage after allocation.
+        recordConcreteRow(operand, array, indices...);
+        m_rowRuleOperands[m_nextRowRule].insert(operand);
+        std::array<std::pair<std::string, IData>, sizeof...(Indices)> coordinates;
+        size_t dimension = 0;
+        for (const IData index : {static_cast<IData>(indices)...}) {
+            coordinates[dimension]
+                = {"(_ bv" + std::to_string(index) + " 32)", capacities.begin()[dimension]};
+            ++dimension;
+        }
+        const std::string outer
+            = *rootSize ? std::string{rootSize} : "(_ bv" + std::to_string(rows.size()) + " 32)";
+        return shapeExtent(array, outer, coordinates);
+    }
+    template <typename T, typename... Indices>
+    std::string selectedRowSizeAt(const char* rootSize, std::initializer_list<IData> capacities,
+                                  const std::string& guard, bool soft, const std::string& array,
+                                  size_t depth, bool enabled, T& rows, const Indices&... indices) {
+        if (soft) m_rowRuleOperands[m_nextRowRule].insert(rowOperand(array, {indices...}));
+        std::array<std::pair<std::string, IData>, sizeof...(Indices)> coordinates;
+        size_t dimension = 0;
+        for (const std::string& index : {indices...}) {
+            coordinates[dimension] = {index, capacities.begin()[dimension]};
+            ++dimension;
+        }
+        const std::string outer = enabled && *rootSize && beforeRowDepth(1)
+                                      ? std::string{rootSize}
+                                      : "(_ bv" + std::to_string(rows.size()) + " 32)";
+        bindSelectedRows(array, depth, enabled, soft, guard, "", rows, indices...);
+        return shapeExtent(array, outer, coordinates);
+    }
+    template <typename T, typename... Indices>
+    std::string optionalRowSizeAt(const std::string& guard, const std::string& softOperand,
+                                  const std::string& array, size_t depth, bool enabled, T& rows,
+                                  Indices... indices) {
+        if (!softOperand.empty()) {
+            recordConcreteRow(softOperand, array, indices...);
+            m_rowRuleOperands[m_nextRowRule].insert(softOperand);
+        }
+        std::string term
+            = rowSizeAtImpl(&guard, !softOperand.empty(), depth, enabled, rows, indices...);
+        return bindRowSize(array, depth, std::move(term), {static_cast<IData>(indices)...});
+    }
+
+private:
+    template <typename... Indices>
+    void recordConcreteRow(const std::string& name, const std::string& root, Indices... indices) {
+        if (!root.empty() && sizeof...(indices)) {
+            m_rowOperands.emplace(
+                name,
+                RowOperand{root,
+                           {("(_ bv" + std::to_string(static_cast<IData>(indices)) + " 32)")...}});
+        }
+    }
+    template <typename Row>
+    void bindSelectedRows(const std::string& array, size_t depth, bool enabled, bool soft,
+                          const std::string& guard, const std::string& address, Row& row) {
+        m_shapeBindings[{array, depth}][address]
+            = rowSizeAtImpl(&guard, soft, depth, enabled, row);
+    }
+    template <typename Rows, typename... Indices>
+    void bindSelectedRows(const std::string& array, size_t depth, bool enabled, bool soft,
+                          const std::string& guard, const std::string& prefix, Rows& rows,
+                          const std::string& index, const Indices&... rest) {
+        const size_t dimension = depth - sizeof...(rest);
+        if (enabled && beforeRowDepth(dimension)) return;
+        for (int32_t i = 0; i < rows.size(); ++i) {
+            const std::string word = "(_ bv" + std::to_string(i) + " 32)";
+            const std::string address
+                = prefix.empty() ? word : "(concat " + prefix + " " + word + ")";
+            const std::string selected
+                = "(bvand " + guard + " (__Vbv (= " + index + " " + word + ")))";
+            auto& row = rows.atWrite(i);
+            if (sizeof...(rest))
+                m_shapeBindings[{array, dimension}].emplace(
+                    address, "(_ bv" + std::to_string(row.size()) + " 32)");
+            bindSelectedRows(array, depth, enabled, soft, selected, address, row, rest...);
+        }
+    }
+    std::string bindRowSize(const std::string& array, size_t depth, std::string term,
+                            std::initializer_list<IData> indices) {
+        if (m_sizePhase && depth <= m_rowDepth && !array.empty() && indices.size()) {
+            std::string address;
+            for (const IData index : indices) {
+                const std::string word = "(_ bv" + std::to_string(index) + " 32)";
+                address = address.empty() ? word : "(concat " + address + " " + word + ")";
+            }
+            m_shapeBindings[{array, depth}][address] = term;
+        }
+        return term;
+    }
+    template <typename T, size_t N>
+    std::string rowSizeAtImpl(const std::string* guardp, bool soft, size_t depth, bool enabled,
+                              VlQueue<T, N>& row) {
+        const auto size = static_cast<IData>(row.size());
+        const auto constant = [size]() { return "(_ bv" + std::to_string(size) + " 32)"; };
+        if (!enabled || !m_priorRowSizes) return constant();
+        if (depth != m_rowDepth) {
+            const auto prior = m_priorRowSizes->find(&row);
+            if (prior == m_priorRowSizes->end() || prior->second == size) return constant();
+            // The final value solve must still select a branch supporting the changed size.
+        } else if (guardp) {
+            m_priorRowSizes->emplace(&row, size);
+        }
+        // Bind aliases to the same size, and distinct rows to distinct solver variables.
+        std::string term;
+        if (depth == m_rowDepth) {
+            const auto inserted
+                = m_rowNames.emplace(&row, "__Vobject_size_" + std::to_string(m_rowNames.size()));
+            const std::string& key = inserted.first->second;
+            auto& state = m_rowSizes[key];
+            if (!state) {
+                state = std::make_shared<RowSize>(
+                    RowSize{size, [&row](IData length) { row.resize(length); }});
+                write_var(state->size, 32, key, 0);
+                hard("(__Vbv (bvsge " + key + " #x00000000))");
+                if (N) hard("(__Vbv (bvule " + key + " (_ bv" + std::to_string(N) + " 32)))");
+            }
+            state->required |= !guardp;
+            if (state->required) return key;
+            term = key;
+        } else {
+            term = constant();
+        }
+        auto& activation = m_rowActivation[&row];
+        activation.term = term;
+        if (guardp) {
+            activation.uses.emplace_back(soft ? m_nextRowRule : std::string::npos, *guardp);
+        } else {
+            activation.required = true;
+        }
+        return term;
+    }
+    template <typename T, size_t N, typename... Indices>
+    std::string rowSizeAtImpl(const std::string* guardp, bool soft, size_t depth, bool enabled,
+                              VlQueue<T, N>& rows, int32_t index, Indices... rest) {
+        if (index < 0 || index >= rows.size()) return "#x00000000";
+        return rowSizeAtImpl(guardp, soft, depth, enabled, rows.atWrite(index), rest...);
+    }
+    template <typename T, size_t N, typename... Indices>
+    std::string rowSizeAtImpl(const std::string* guardp, bool soft, size_t depth, bool enabled,
+                              VlUnpacked<T, N>& rows, int32_t index, Indices... rest) {
+        if (static_cast<size_t>(index) >= N) return "#x00000000";
+        return rowSizeAtImpl(guardp, soft, depth, enabled, rows[index], rest...);
+    }
+
+public:
     bool sizingAny(std::initializer_list<const char*> sizes) const {
         return m_sizePhase && std::any_of(sizes.begin(), sizes.end(), [this](const char* sizep) {
                    return m_sizePhaseVars.count(sizep);
@@ -1325,6 +1539,7 @@ public:
         }
         return true;
     }
+    bool solveRowSizes() { return VlRandomizer::solveRowSizes(m_rng); }
     bool next() { return VlRandomizer::next(m_rng); }
 };
 

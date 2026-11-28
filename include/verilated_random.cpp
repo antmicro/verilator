@@ -1162,6 +1162,17 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
             }
         }
     }
+    for (const auto& shape : m_shapeSymbols) {
+        os << "(declare-fun __Vshape" << shape.second << " () (Array (_ BitVec "
+           << (32 * shape.first.second) << ") (_ BitVec 32)))\n";
+        const auto bindings = m_shapeBindings.find(shape.first);
+        if (bindings != m_shapeBindings.end()) {
+            for (const auto& entry : bindings->second) {
+                os << "(assert (= (select __Vshape" << shape.second << ' ' << entry.first << ") "
+                   << entry.second << "))\n";
+            }
+        }
+    }
     // A witness selects a matching element if one exists. Expose the value at this
     // concrete index to the model, including when a random scalar depends on membership.
     for (size_t i = 0; i < m_membershipPredicates.size(); ++i) {
@@ -2304,19 +2315,80 @@ void VlRandomizer::hard(std::string constraint, std::initializer_list<const char
 
 void VlRandomizer::soft(std::string constraint, const char* /*filename*/, uint32_t /*linenum*/,
                         const char* /*source*/) {
-    m_softConstraints.push_back(
-        {std::move(constraint), SoftKind::SOURCE, std::string::npos, m_nextSizeRule++});
+    m_softConstraints.push_back({std::move(constraint), SoftKind::SOURCE});
+    m_softConstraints.back().rowRule = m_nextRowRule++;
+}
+
+// A row operand can refer to a different variable on each solve. Preserve its SMT
+// coordinates so a disable directive can select the same row before it is allocated.
+std::string VlRandomizer::rowOperand(const std::string& root,
+                                     std::initializer_list<std::string> coordinates) {
+    std::string name = root;
+    for (const std::string& index : coordinates) {
+        name += '.';
+        if (index.compare(0, 2, "#x") == 0) {
+            name += index.substr(2);  // Same spelling as a native 32-bit subscript
+        } else {
+            name += "[" + std::to_string(index.size()) + ":" + index + "]";
+        }
+    }
+    m_rowOperands.emplace(name, RowOperand{root, coordinates});
+    return name;
+}
+
+std::string VlRandomizer::rowOverlap(const RowOperand& disabled, const RowOperand& referenced) {
+    if (disabled.root != referenced.root
+        || disabled.coordinates.size() > referenced.coordinates.size())
+        return {};
+    std::string condition = "#b1";
+    for (size_t i = 0; i < disabled.coordinates.size(); ++i) {
+        const std::string& lhs = disabled.coordinates[i];
+        const std::string& rhs = referenced.coordinates[i];
+        if (lhs == rhs) continue;
+        const std::string equal = "(__Vbv (= " + lhs + " " + rhs + "))";
+        condition = condition == "#b1" ? equal : "(bvand " + condition + " " + equal + ")";
+    }
+    return condition;
 }
 
 void VlRandomizer::disable_soft(const std::string& varName) {
     // IEEE 1800-2023 18.5.13: Remove all soft constraints referencing the variable
-    m_softConstraints.erase(std::remove_if(m_softConstraints.begin(), m_softConstraints.end(),
-                                           [&](const SoftConstraint& soft) {
-                                               return soft.kind != SoftKind::DIST
-                                                      && soft.term.find(varName)
-                                                             != std::string::npos;
-                                           }),
-                            m_softConstraints.end());
+    m_softConstraints.erase(
+        std::remove_if(m_softConstraints.begin(), m_softConstraints.end(),
+                       [&](const SoftConstraint& soft) {
+                           const auto operand = m_rowRuleOperands.find(soft.rowRule);
+                           const auto matches = [&](const std::string& path) {
+                               return path == varName
+                                      || (path.size() > varName.size()
+                                          && path.compare(0, varName.size(), varName) == 0
+                                          && (path[varName.size()] == '['
+                                              || path[varName.size()] == '.'));
+                           };
+                           return soft.kind != SoftKind::DIST
+                                  && ((soft.declaredTerm.empty() ? soft.term : soft.declaredTerm)
+                                              .find(varName)
+                                          != std::string::npos
+                                      || (operand != m_rowRuleOperands.end()
+                                          && std::any_of(operand->second.begin(),
+                                                         operand->second.end(), matches)));
+                       }),
+        m_softConstraints.end());
+    const auto disabled = m_rowOperands.find(varName);
+    if (disabled == m_rowOperands.end()) return;
+    for (SoftConstraint& soft : m_softConstraints) {
+        const auto operands = m_rowRuleOperands.find(soft.rowRule);
+        if (soft.kind != SoftKind::SOURCE || operands == m_rowRuleOperands.end()) continue;
+        for (const std::string& name : operands->second) {
+            const auto ref = m_rowOperands.find(name);
+            if (ref == m_rowOperands.end()) continue;
+            const std::string overlap = rowOverlap(disabled->second, ref->second);
+            if (overlap.empty()) continue;
+            if (soft.declaredTerm.empty()) soft.declaredTerm = soft.term;
+            soft.activeTerm = "(bvand (bvnot " + overlap + ") "
+                              + (soft.activeTerm.empty() ? soft.term : soft.activeTerm) + ")";
+            soft.term = "(bvor " + overlap + " " + soft.term + ")";
+        }
+    }
 }
 
 void VlRandomizer::recordObjectFields(const std::string& name) {
@@ -2341,15 +2413,20 @@ void VlRandomizer::recordObjectFields(const std::string& name) {
     }
 }
 
+// A changed row requires at least one active sizing rule. A discarded soft contributes
+// no support, and a disabled soft has already disappeared from m_softConstraints.
 void VlRandomizer::appendSizeFallbacks(std::vector<std::string>& terms) const {
-    if (m_scopeSizes.empty()) return;
+    const bool haveRows = m_priorRowSizes && !m_priorRowSizes->empty();
+    if (!haveRows && m_scopeSizes.empty()) return;
     std::map<size_t, const std::string*> softTerms;
     for (const auto& soft : m_softConstraints) {
-        if (soft.sizeRule != std::string::npos) softTerms.emplace(soft.sizeRule, &soft.term);
+        if (soft.rowRule != std::string::npos)
+            softTerms.emplace(soft.rowRule,
+                              soft.activeTerm.empty() ? &soft.term : &soft.activeTerm);
     }
-    for (const auto& entry : m_scopeSizes) {
+    const auto append = [&](const SizeActivation& row, IData prior) {
         std::string alternatives;
-        for (const auto& use : entry.second.uses) {
+        for (const auto& use : row.uses) {
             std::string guard = "(= #b1 " + use.second + ")";
             if (use.first != std::string::npos) {
                 const auto it = softTerms.find(use.first);
@@ -2358,18 +2435,27 @@ void VlRandomizer::appendSizeFallbacks(std::vector<std::string>& terms) const {
             }
             alternatives += " " + guard;
         }
-        std::string allowed
-            = "(= " + entry.first + " (_ bv" + std::to_string(entry.second.prior) + " 32))";
+        std::string allowed = "(= " + row.term + " (_ bv" + std::to_string(prior) + " 32))";
         if (!alternatives.empty()) allowed = "(or " + allowed + alternatives + ")";
         terms.push_back("(__Vbv " + allowed + ")");
+    };
+    for (const auto& entry : m_scopeSizes) append(entry.second.activation, entry.second.prior);
+    if (!haveRows) return;
+    for (const auto& entry : m_rowActivation) {
+        const SizeActivation& row = entry.second;
+        const auto size = m_rowSizes.find(row.term);
+        if (row.required || (size != m_rowSizes.end() && size->second->required)) continue;
+        const auto prior = m_priorRowSizes->find(entry.first);
+        if (prior == m_priorRowSizes->end()) continue;
+        append(row, prior->second);
     }
 }
 
 void VlRandomizer::clearConstraints() {
     m_quantifiedSize = false;
     m_membershipPredicates.clear();
-    m_scopeSizes.clear();
-    m_nextSizeRule = 0;
+    m_shapeSymbols.clear();
+    m_shapeBindings.clear();
     for (const auto& name : m_objectFields) {
         const auto it = m_vars.find(name);
         if (it != m_vars.end()) {
@@ -2385,6 +2471,11 @@ void VlRandomizer::clearConstraints() {
     for (const auto& entry : m_rowSizes) m_vars.erase(entry.first);
     m_rowSizes.clear();
     m_rowNames.clear();
+    m_rowActivation.clear();
+    m_scopeSizes.clear();
+    m_rowRuleOperands.clear();
+    m_rowOperands.clear();
+    m_nextRowRule = 0;
     m_constraints.clear();
     m_constraintVarNames.clear();
     m_constraintVarEnds.clear();

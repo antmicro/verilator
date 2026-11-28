@@ -37,6 +37,7 @@
 //  AstConstraint::user2p() -> AstTask*. Pointer to constraint setup procedure
 //  AstConstraint::user3p() -> AstTask*. Pointer to resize procedure
 //  AstConstraintIf::user4() -> bool. Guard of a globally solved array element
+//  AstCMethodHard::user4() -> bool. Row size treated as state under an optional constraint
 //  AstVar::user4p()        -> AstVar*.  Size variable for constrained queues
 //
 //*************************************************************************
@@ -154,23 +155,74 @@ public:
     }
 
     // A queue field selected through a known index of an array of random class handles.
-    static AstNodeExpr* objectFieldArrayp(AstCMethodHard* sizep) {
-        if (sizep->method() != VCMethod::DYN_SIZE) return nullptr;
-        const AstMemberRef* const memberp = VN_CAST(sizep->fromp(), MemberRef);
+    static AstNodeExpr* indexedFieldRootp(AstNodeExpr* fieldp) {
+        const AstMemberRef* const memberp = VN_CAST(fieldp, MemberRef);
         if (!memberp || !memberp->varp()->rand().isRandomizable()) return nullptr;
         AstNodeExpr* arrayp = memberp->fromp();
         if (!VN_IS(arrayp->dtypep()->skipRefp(), ClassRefDType)) return nullptr;
-        while (VN_IS(arrayp, ArraySel) || SmtUtil::isFrontElementSel(arrayp)) {
+        while (VN_IS(arrayp, ArraySel) || VN_IS(arrayp, AssocSel) || isFrontElementSel(arrayp)) {
             const AstNodeSel* const selp = VN_AS(arrayp, NodeSel);
             if (selp->bitp()->user1()) return nullptr;
             arrayp = selp->fromp();
         }
         if (arrayp == memberp->fromp()) return nullptr;
+        if (hasStateContainer(arrayp)) return nullptr;
         if (const AstMemberRef* const refp = VN_CAST(arrayp, MemberRef)) {
             return refp->varp()->rand().isRandomizable() ? arrayp : nullptr;
         }
         const AstVarRef* const refp = VN_CAST(arrayp, VarRef);
         return refp && refp->varp()->rand().isRandomizable() ? arrayp : nullptr;
+    }
+
+    // Find the storage and the subscripts for a subarray size.
+    static AstNodeExpr* rowBasep(const RandomizeVarNames& varNames, AstCMethodHard* sizep,
+                                 std::vector<AstNodeExpr*>* indicesp = nullptr,
+                                 bool allowSolverIndex = false) {
+        if (sizep->method() != VCMethod::DYN_SIZE || sizep->user4()) return nullptr;
+        AstNodeExpr* basep = sizep->fromp();
+        bool symbolic = false;
+        bool allDynamic = true;
+        while (VN_IS(basep, ArraySel) || isFrontElementSel(basep)) {
+            AstNodeSel* const selp = VN_AS(basep, NodeSel);
+            symbolic |= selp->bitp()->user1() != 0;
+            if (symbolic && !allowSolverIndex) return nullptr;
+            AstNodeDType* const dtp = selp->fromp()->dtypep()->skipRefp();
+            allDynamic &= (VN_IS(dtp, QueueDType) || VN_IS(dtp, DynArrayDType))
+                          && selp->bitp()->width() == 32;
+            if (indicesp) indicesp->push_back(selp->bitp());
+            basep = selp->fromp();
+        }
+        if (symbolic && (!allDynamic || !VN_IS(basep, VarRef))) return nullptr;
+        if (basep == sizep->fromp()) return nullptr;
+        if (const AstVarRef* const refp = VN_CAST(basep, VarRef)) {
+            return refp->varp()->rand().isRandomizable() || refp->varp()->isStdRandomizeArg()
+                       ? basep
+                       : nullptr;
+        }
+        const AstMemberRef* const memberp = VN_CAST(basep, MemberRef);
+        return memberp && (!sizeVarName(varNames, memberp).empty() || indexedFieldRootp(basep))
+                   ? basep
+                   : nullptr;
+    }
+
+    // An indexed object's outer dimension is materialized in the first row-size
+    // phase. Its subarrays must wait for that dimension to exist.
+    static size_t rowSolveDepth(AstNodeExpr* basep, size_t subscripts) {
+        return subscripts + (indexedFieldRootp(basep) ? 1 : 0);
+    }
+
+    static AstNodeExpr* objectFieldArrayp(AstCMethodHard* sizep) {
+        if (sizep->method() != VCMethod::DYN_SIZE || sizep->user4()) return nullptr;
+        return indexedFieldRootp(sizep->fromp());
+    }
+
+    // These guards choose an existing receiver before the size solver runs.
+    static bool nativeReceiverGuard(const AstConstraintIf* nodep) {
+        const AstNeq* const neqp = VN_CAST(nodep->condp(), Neq);
+        const AstConst* const nullp = neqp ? VN_CAST(neqp->rhsp(), Const) : nullptr;
+        const bool handleGuard = nullp && nullp->num().isNull()
+                                 && VN_IS(neqp->lhsp()->dtypep()->skipRefp(), ClassRefDType);
+        return handleGuard || nodep->user4();
     }
 
     // A solve-before item orders variables; it does not constrain container size.
@@ -254,7 +306,16 @@ class ConstraintExprVisitor final : public VNVisitor {
                                                 // and registrations in m_constrSetupTaskp
     VInsertionSet<AstVar*>* m_sizeConstrainedArraysp = nullptr;  // Arrays with size constraints
     std::set<std::string> m_reducedSizes;  // Sizes that determine a reduction's element terms
-    bool m_rowSizeText = false;  // The constraint names a row whose enclosing array may resize
+    size_t m_rowDepth = 0;  // Deepest constrained subarray in the current expression
+    // Branch predicates leading to the row reference currently being lowered.
+    struct RowGuard final {
+        const RowGuard* outerp;
+        AstNodeExpr* exprp;
+        bool invert;
+    };
+    bool m_inSoft = false;
+    bool m_inSoftGuard = false;
+    const RowGuard* m_rowGuardp = nullptr;
     bool m_elemSetText = false;  // Constraint text is built from the elements of a rand array
     AstNodeExpr* m_conditionp = nullptr;  // Condition under which current expression is defined
                                           // (nullptr == always defined)
@@ -273,8 +334,6 @@ class ConstraintExprVisitor final : public VNVisitor {
     // Where the variable references being lowered record their solver names. Set by
     // visit(AstConstraintExpr*), the only visit reaching a variable reference: the other
     // constraint items either move their expressions into one or never iterate them.
-    bool m_inSoft = false;
-    // Solver variables referenced by the current constraint
     std::set<std::string>* m_constraintVarsp = nullptr;
 
     // Compare complete index expressions, including selected bits and referenced declarations.
@@ -505,14 +564,15 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
 
         // Empty if not rooted in a variable, as under an unsupported MemberRef reported below
-        const AstNodeExpr* const fromp = getFromp(nodep);
+        const AstArraySel* const fixedp = VN_CAST(nodep, ArraySel);
+        const AstNodeExpr* const fromp = fixedp ? fixedp->fromp() : getFromp(nodep);
         AstNodeExpr* const namep
             = fromp ? buildNamePrefix(fl, fromp) : new AstConst{fl, AstConst::String{}, ""};
 
         if (VN_IS(nodep, StructSel) || VN_IS(nodep, MemberRef)) {
             return new AstConcatN{
                 fl, namep, new AstConst{fl, AstConst::String{}, "." + m_varNames.name(nodep)}};
-        } else if (SmtUtil::isFrontElementSel(nodep)) {
+        } else if (fixedp || SmtUtil::isFrontElementSel(nodep)) {
             return newElementNamep(fl, namep, VN_AS(nodep, NodeSel)->bitp());
         } else if (VN_IS(nodep, QueueSel)) {
             nodep->v3fatalSrc("Unexpected queue select from back");
@@ -618,6 +678,37 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         return exprp;
     }
+    bool hasRowSize(AstNode* nodep) const {
+        return nodep && nodep->exists([this](AstCMethodHard* methodp) {
+            return SmtUtil::rowBasep(m_varNames, methodp, nullptr, true)
+                   || SmtUtil::objectFieldArrayp(methodp);
+        });
+    }
+    AstNodeExpr* rowGuardTerm(FileLine* fl) {
+        VL_RESTORER(m_rowGuardp);
+        const RowGuard* const guardp = m_rowGuardp;
+        m_rowGuardp = nullptr;
+        // These are extra uses of the same predicates; their dependencies already belong
+        // to the source rule. In particular a guard outside a soft is not its operand.
+        VL_RESTORER(m_inSoftGuard);
+        m_inSoftGuard = true;
+        VL_RESTORER(m_constraintVarsp);
+        std::set<std::string> ignored;
+        m_constraintVarsp = &ignored;
+        VL_RESTORER(m_conditionp);
+        m_conditionp = nullptr;
+        AstNodeExpr* termp = nullptr;
+        for (const RowGuard* p = guardp; p; p = p->outerp) {
+            AstNodeExpr* const formattedp
+                = VN_AS(iterateSubtreeReturnEdits(newGuardp(p->exprp, p->invert)), NodeExpr);
+            AstNodeExpr* const nextp = wrapWithCond(formattedp, m_conditionp, 1);
+            m_conditionp = nullptr;
+            termp = termp ? new AstSFormatF{fl, "(bvand %s %s)", false,
+                                            AstNode::addNext(termp, nextp)}
+                          : nextp;
+        }
+        return termp;
+    }
     AstSFormatF* editSMT(AstNodeExpr* nodep, AstNodeExpr* lhsp = nullptr,
                          AstNodeExpr* rhsp = nullptr, AstNodeExpr* thsp = nullptr) {
         // Replace incomputable (result-dependent) expression with SMT expression
@@ -634,6 +725,10 @@ class ConstraintExprVisitor final : public VNVisitor {
         AstNodeExpr* rhsCondp = nullptr;
         AstNodeExpr* thsCondp = nullptr;
 
+        // Logical implication and conditional expressions can contain a size only in one arm.
+        const bool guardedRows = (VN_IS(nodep, LogIf) || VN_IS(nodep, Cond))
+                                 && (hasRowSize(rhsp) || hasRowSize(thsp));
+        AstNodeExpr* const rowCondp = guardedRows ? lhsp->cloneTreePure(false) : nullptr;
         if (lhsp) {
             VL_RESTORER(m_conditionp);
             m_conditionp = nullptr;
@@ -642,6 +737,9 @@ class ConstraintExprVisitor final : public VNVisitor {
             lhsCondp = m_conditionp;
         }
         if (rhsp) {
+            VL_RESTORER(m_rowGuardp);
+            const RowGuard guard{m_rowGuardp, rowCondp, false};
+            if (rowCondp) m_rowGuardp = &guard;
             VL_RESTORER(m_conditionp);
             m_conditionp = nullptr;
             rhsp = VN_AS(iterateSubtreeReturnEdits(rhsp->backp() ? rhsp->unlinkFrBack() : rhsp),
@@ -649,12 +747,17 @@ class ConstraintExprVisitor final : public VNVisitor {
             rhsCondp = m_conditionp;
         }
         if (thsp) {
+            VL_RESTORER(m_rowGuardp);
+            const RowGuard guard{m_rowGuardp, rowCondp, true};
+            if (rowCondp) m_rowGuardp = &guard;
             VL_RESTORER(m_conditionp);
             m_conditionp = nullptr;
             thsp = VN_AS(iterateSubtreeReturnEdits(thsp->backp() ? thsp->unlinkFrBack() : thsp),
                          NodeExpr);
             thsCondp = m_conditionp;
         }
+
+        if (rowCondp) VL_DO_DANGLING(rowCondp->deleteTree(), rowCondp);
 
         AstNodeExpr* argsp = nullptr;
         for (string::iterator pos = smtExpr.begin(); pos != smtExpr.end(); ++pos) {
@@ -2510,8 +2613,14 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (editFormat(nodep)) return;
         if (!nodep->condp()->user1()) {
             // Do not burden the solver if cond computable: (cond ? "then" : "else")
-            iterate(nodep->thenp());
-            iterate(nodep->elsep());
+            const auto arm = [&](AstNodeExpr* armp, bool invert) {
+                VL_RESTORER(m_rowGuardp);
+                const RowGuard guard{m_rowGuardp, nodep->condp(), invert};
+                m_rowGuardp = &guard;
+                iterate(armp);
+            };
+            arm(nodep->thenp(), false);
+            arm(nodep->elsep(), true);
             UASSERT_OBJ(
                 nodep->thenp()->isString() && nodep->elsep()->isString(), nodep,
                 "Branches of conditional expression in constraint not converted to strings");
@@ -3123,14 +3232,12 @@ class ConstraintExprVisitor final : public VNVisitor {
         const bool foldOwner = !m_wantSingle;
         // Test handle nullness and its mode before visiting fields of an array element.
         // Inactive state guards must not register a size for an unconstrained row.
-        const AstNeq* const neqp = VN_CAST(nodep->condp(), Neq);
-        const AstConst* const nullp = neqp ? VN_CAST(neqp->rhsp(), Const) : nullptr;
-        const bool handleGuard = nullp && nullp->num().isNull()
-                                 && VN_IS(neqp->lhsp()->dtypep()->skipRefp(), ClassRefDType);
         if (foldOwner
-            && (handleGuard || nodep->user4()
-                || (!nodep->condp()->user1() && nodep->exists([](AstCMethodHard* methodp) {
-                       return SmtUtil::objectFieldArrayp(methodp) != nullptr;
+            && (SmtUtil::nativeReceiverGuard(nodep)
+                || (!nodep->condp()->user1() && nodep->exists([this](AstCMethodHard* methodp) {
+                       return methodp->method() == VCMethod::RANDOMIZER_SHAPE_AT
+                              || SmtUtil::rowBasep(m_varNames, methodp, nullptr, true)
+                              || SmtUtil::objectFieldArrayp(methodp);
                    })))) {
             FileLine* const fl = nodep->fileline();
             const auto takeBranch = [fl](AstNode* itemsp) {
@@ -3171,8 +3278,14 @@ class ConstraintExprVisitor final : public VNVisitor {
                     "Constraint names of an earlier fold were not taken over");
         AstNodeExpr* newp = nullptr;
         FileLine* const fl = nodep->fileline();
-        AstNodeExpr* const thenp = editSingle(fl, nodep->thensp());
-        AstNodeExpr* const elsep = editSingle(fl, nodep->elsesp());
+        const auto branchp = [&](AstNode* itemsp, bool invert) {
+            VL_RESTORER(m_rowGuardp);
+            const RowGuard guard{m_rowGuardp, nodep->condp(), invert};
+            m_rowGuardp = &guard;
+            return editSingle(fl, itemsp);
+        };
+        AstNodeExpr* const thenp = branchp(nodep->thensp(), false);
+        AstNodeExpr* const elsep = branchp(nodep->elsesp(), true);
         if (thenp && elsep) {
             newp = new AstCond{fl, nodep->condp()->unlinkFrBack(), thenp, elsep};
         } else if (thenp) {
@@ -3489,6 +3602,8 @@ class ConstraintExprVisitor final : public VNVisitor {
     }
 
     void visit(AstConstraintExpr* nodep) override {
+        VL_RESTORER(m_inSoft);
+        m_inSoft = nodep->isSoft();
         // IEEE 1800-2023 18.5.13: 'disable soft' is a meta-level directive on
         // the constraint graph. Hoisted directives carry their enclosing guard and
         // retain their order relative to the surrounding soft constraints.
@@ -3510,8 +3625,6 @@ class ConstraintExprVisitor final : public VNVisitor {
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
         }
-        VL_RESTORER(m_inSoft);
-        m_inSoft = nodep->isSoft();
         // IEEE 1800-2023 18.5.1: A bare expression used as a constraint is
         // implicitly treated as "expr != 0" when wider than 1 bit.
         // Must wrap before iterateChildren, which converts to SMT format.
@@ -3642,7 +3755,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(retriesp), retriesp);
         }
         AstNodeStmt* stmtp = callp->makeStmt();
-        if (m_rowSizeText || m_elemSetText || !m_reducedSizes.empty()) {
+        if (m_rowDepth || m_elemSetText || !m_reducedSizes.empty()) {
             // Element terms expand using the current array bounds; rebuild them after resize.
             AstCExpr* const phasep = new AstCExpr{nodep->fileline()};
             phasep->dtypeSetBit();
@@ -3652,15 +3765,15 @@ class ConstraintExprVisitor final : public VNVisitor {
                 phasep->add(".sizePhase()");
             } else {
                 phasep->add(".sizingAny(" + constraintVarsList(m_reducedSizes) + ")");
-                if (m_rowSizeText) {
+                if (m_rowDepth) {
                     phasep->add(" || ");
                     phasep->add(new AstVarRef{nodep->fileline(),
                                               VN_AS(m_genp->user2p(), NodeModule), m_genp,
                                               VAccess::READ});
-                    phasep->add(".outerSizePhase()");
+                    phasep->add(".beforeRowDepth(" + cvtToStr(m_rowDepth) + ")");
                 }
             }
-            m_rowSizeText = false;
+            m_rowDepth = 0;
             m_elemSetText = false;
             m_reducedSizes.clear();
             stmtp = new AstIf{nodep->fileline(), new AstLogNot{nodep->fileline(), phasep}, stmtp};
@@ -3713,7 +3826,34 @@ class ConstraintExprVisitor final : public VNVisitor {
         FileLine* const fl = nodep->fileline();
 
         if (nodep->method() == VCMethod::RANDOMIZER_BOUND_INDEX) {
-            nodep->replaceWith(new AstSFormatF{fl, "__VforeachIdx", false, nullptr});
+            const std::string suffix
+                = nodep->pinsp() ? cvtToStr(VN_AS(nodep->pinsp(), Const)->toUInt()) : "";
+            nodep->replaceWith(new AstSFormatF{fl, "__VforeachIdx" + suffix, false, nullptr});
+            pushDeletep(nodep);
+            return;
+        }
+        if (nodep->method() == VCMethod::RANDOMIZER_SHAPE_AT) {
+            AstCExpr* const callp = new AstCExpr{fl};
+            callp->dtypeSetString();
+            callp->add(new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp,
+                                     VAccess::READWRITE});
+            callp->add(".shapeAt(");
+            callp->add(nodep->fromp()->unlinkFrBack());
+            callp->add(", ");
+            callp->add(VN_AS(iterateSubtreeReturnEdits(nodep->pinsp()->unlinkFrBack()), NodeExpr));
+            callp->add(", {");
+            bool first = true;
+            while (AstNodeExpr* const indexp = nodep->pinsp()) {
+                if (!first) callp->add(", ");
+                first = false;
+                callp->add("{");
+                callp->add(VN_AS(iterateSubtreeReturnEdits(indexp->unlinkFrBack()), NodeExpr));
+                AstConst* const capacityp = VN_AS(nodep->pinsp(), Const);
+                callp->add(", " + cvtToStr(capacityp->toUInt()) + "U}");
+                pushDeletep(capacityp->unlinkFrBack());
+            }
+            callp->add("})");
+            nodep->replaceWith(new AstSFormatF{fl, "%s", false, callp});
             pushDeletep(nodep);
             return;
         }
@@ -3726,6 +3866,9 @@ class ConstraintExprVisitor final : public VNVisitor {
                                      VAccess::READWRITE});
             callp->add(".foreachSizeTerm(");
             callp->add(termp);
+            if (nodep->pinsp()) {
+                callp->add(", " + cvtToStr(VN_AS(nodep->pinsp(), Const)->toUInt()));
+            }
             callp->add(")");
             nodep->replaceWith(new AstSFormatF{fl, "%s", false, callp});
             pushDeletep(nodep);
@@ -3738,6 +3881,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             {
                 // The guard is copied from its original occurrence. Its names belong to
                 // that occurrence, including when a later directive disables this soft.
+                VL_RESTORER(m_inSoftGuard);
+                m_inSoftGuard = true;
                 VL_RESTORER(m_constraintVarsp);
                 std::set<std::string> ignored;
                 m_constraintVarsp = &ignored;
@@ -3755,39 +3900,96 @@ class ConstraintExprVisitor final : public VNVisitor {
             callp->add(namep);
             callp->add(", ");
             callp->add(guardp);
-            callp->add(m_inSoft ? ", true)" : ", false)");
+            callp->add(m_inSoft && !m_inSoftGuard ? ", true)" : ", false)");
             nodep->replaceWith(new AstSFormatF{fl, "%s", false, callp});
             pushDeletep(nodep);
             return;
         }
-        if (AstNodeExpr* const arrayp = SmtUtil::objectFieldArrayp(nodep)) {
-            AstMemberRef* const fieldp = VN_AS(nodep->fromp(), MemberRef)->cloneTree(false);
-            castDerivedReceiver(fieldp);
-            AstMemberRef* const memberArrayp = VN_CAST(arrayp, MemberRef);
-            AstVar* const rootp
-                = memberArrayp ? memberArrayp->varp() : VN_AS(arrayp, VarRef)->varp();
-            AstNodeExpr* gatep = nullptr;
-            const std::pair<AstVar*, AstMemberRef*> accesses[]
-                = {{rootp, memberArrayp}, {fieldp->varp(), fieldp}};
-            for (const auto& access : accesses) {
-                const RandomizeMode mode = {.asUQuad = access.first->user1()};
-                if (!mode.usesMode) continue;
-                AstNodeExpr* const bitp
-                    = newMemberModeRead(access.first, access.second, mode, true);
-                gatep = gatep ? new AstLogAnd{fl, gatep, bitp} : bitp;
-            }
+        std::vector<AstNodeExpr*> indices;
+        AstNodeExpr* const rowBasep = SmtUtil::rowBasep(m_varNames, nodep, &indices, true);
+        if (rowBasep || SmtUtil::objectFieldArrayp(nodep)) {
+            AstNodeExpr* const basep = rowBasep ? rowBasep : nodep->fromp();
             AstCExpr* const callp = new AstCExpr{fl};
-            callp->dtypep(nodep->findStringDType());
+            callp->dtypeSetString();
             callp->add(new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp,
                                      VAccess::READWRITE});
-            callp->add(".objectFieldSize(");
-            callp->add(fieldp);
-            if (gatep) {
+            const size_t depth = SmtUtil::rowSolveDepth(basep, indices.size());
+            const bool soft = m_inSoft && !m_inSoftGuard;
+            const bool symbolic = rowBasep
+                                  && std::any_of(indices.begin(), indices.end(),
+                                                 [](AstNodeExpr* p) { return p->user1() != 0; });
+            const bool optional = soft || m_rowGuardp || symbolic;
+            const AstVarRef* const rootp = VN_CAST(rowBasep, VarRef);
+            bool future = symbolic || (soft && rootp && !m_foreachBodyp);
+            std::string capacities;
+            if (future) {
+                AstNodeDType* dtp = rootp->dtypep()->skipRefp();
+                for (size_t i = 0; i < depth; ++i) {
+                    if (!VN_IS(dtp, DynArrayDType) && !VN_IS(dtp, QueueDType)) {
+                        future = false;
+                        break;
+                    }
+                    dtp = dtp->subDTypep()->skipRefp();
+                    const AstQueueDType* const queuep = VN_CAST(dtp, QueueDType);
+                    uint32_t capacity = 0;
+                    if (queuep && queuep->boundp()
+                        && queuep->boundConst() < std::numeric_limits<int32_t>::max()) {
+                        capacity = static_cast<uint32_t>(queuep->boundConst()) + 1;
+                    }
+                    if (i) capacities += ", ";
+                    capacities += cvtToStr(capacity) + "U";
+                }
+            }
+            if (future) {
+                const AstVar* const sizep = VN_CAST(rootp->varp()->user4p(), Var);
+                callp->add(std::string{symbolic ? ".selectedRowSizeAt(\"" : ".softRowSizeAt(\""}
+                           + (sizep ? sizep->name() : std::string{}) + "\", {" + capacities
+                           + "}, ");
+            } else {
+                callp->add(optional ? ".optionalRowSizeAt(" : ".rowSizeAt(");
+            }
+            if (optional) {
+                if (AstNodeExpr* const guardp = rowGuardTerm(fl)) {
+                    callp->add(guardp);
+                } else {
+                    callp->add("\"#b1\"");
+                }
                 callp->add(", ");
+                if (symbolic) {
+                    callp->add(soft ? "true" : "false");
+                } else if (soft) {
+                    callp->add(buildNamePrefix(fl, nodep->fromp()));
+                } else {
+                    callp->add("\"\"");
+                }
+                callp->add(", ");
+            }
+            if (rootp) {
+                callp->add(new AstConst{fl, AstConst::String{}, m_varNames.name(rootp->varp())});
+            } else {
+                callp->add("\"\"");
+            }
+            callp->add(", " + cvtToStr(depth) + ", ");
+            if (AstNodeExpr* const gatep = enabledMemberPath(basep)) {
                 callp->add(gatep);
+            } else {
+                callp->add("true");
+            }
+            callp->add(", ");
+            AstNodeExpr* const storagep = basep->cloneTree(false);
+            if (AstVarRef* const refp = VN_CAST(storagep, VarRef))
+                refp->access(VAccess::READWRITE);
+            if (AstMemberRef* const fieldp = VN_CAST(storagep, MemberRef)) {
+                castDerivedReceiver(fieldp);
+            }
+            callp->add(storagep);
+            for (auto it = indices.rbegin(); it != indices.rend(); ++it) {
+                callp->add(", ");
+                AstNodeExpr* const indexp = (*it)->cloneTreePure(false);
+                callp->add(symbolic ? VN_AS(iterateSubtreeReturnEdits(indexp), NodeExpr) : indexp);
             }
             callp->add(")");
-            m_rowSizeText = true;
+            if (!future) m_rowDepth = std::max(m_rowDepth, depth);
             nodep->replaceWith(callp);
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return;
@@ -4140,26 +4342,61 @@ class ConstraintExprVisitor final : public VNVisitor {
             "Visit function missing? Constraint function missing for node: " << nodep);
     }
 
+    AstNodeExpr* selectedRowOperand(AstNodeExpr* targetp) {
+        AstNodeDType* const dtp = targetp->dtypep()->skipRefp();
+        if (!VN_IS(dtp, QueueDType) && !VN_IS(dtp, DynArrayDType)) return nullptr;
+        std::vector<AstNodeExpr*> indices;
+        AstNodeExpr* basep = targetp;
+        while (SmtUtil::isFrontElementSel(basep)) {
+            AstNodeSel* const selp = VN_AS(basep, NodeSel);
+            if (selp->bitp()->width() != 32) return nullptr;
+            indices.push_back(selp->bitp());
+            basep = selp->fromp();
+        }
+        if (indices.empty() || (!VN_IS(basep, VarRef) && !VN_IS(basep, MemberRef))) return nullptr;
+        FileLine* const fl = targetp->fileline();
+        AstCExpr* const callp = new AstCExpr{fl};
+        callp->dtypeSetString();
+        callp->add(
+            new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE});
+        callp->add(".rowOperand(");
+        callp->add(buildNamePrefix(fl, basep));
+        callp->add(", {");
+        for (auto it = indices.rbegin(); it != indices.rend(); ++it) {
+            if (it != indices.rbegin()) callp->add(", ");
+            callp->add(VN_AS(iterateSubtreeReturnEdits((*it)->cloneTreePure(false)), NodeExpr));
+        }
+        callp->add("})");
+        return callp;
+    }
     // Build the runtime statement that calls RANDOMIZER_DISABLE_SOFT on the
     // variable referenced by the given AstConstraintExpr.  Parser enforces
     // constraint_primary operand (verilog.y, IEEE 1800-2023 18.5.13).
     AstNodeStmt* buildDisableSoftCallStmt(AstConstraintExpr* nodep) {
         AstLogIf* const guardp = VN_CAST(nodep->exprp(), LogIf);
         AstNodeExpr* const targetp = guardp ? guardp->rhsp() : nodep->exprp();
-        std::string varName;
-        if (const AstNodeVarRef* const vrefp = VN_CAST(targetp, NodeVarRef)) {
-            varName = m_varNames.name(vrefp);
-        } else if (const AstMemberRef* const memberRefp = VN_CAST(targetp, MemberRef)) {
-            varName = m_varNames.name(memberRefp);
-        } else {
-            nodep->v3fatalSrc("Unexpected expression type in disable soft");
+        FileLine* const fl = nodep->fileline();
+        AstNodeExpr* namep = selectedRowOperand(targetp);
+        if (!namep) {
+            if (const AstNodeVarRef* const vrefp = VN_CAST(targetp, NodeVarRef)) {
+                namep = new AstConst{fl, AstConst::String{}, m_varNames.name(vrefp)};
+            } else if (const AstMemberRef* const memberRefp = VN_CAST(targetp, MemberRef)) {
+                namep = new AstConst{fl, AstConst::String{}, m_varNames.name(memberRefp)};
+            } else {
+                const AstNodeExpr* basep = targetp;
+                while (VN_IS(basep, ArraySel) || SmtUtil::isFrontElementSel(basep)) {
+                    basep = VN_AS(basep, NodeSel)->fromp();
+                }
+                if (!VN_IS(basep, VarRef)) {
+                    nodep->v3warn(E_UNSUPPORTED, "Unsupported variable selection in disable soft");
+                    return new AstBegin{fl, "", nullptr, true};
+                }
+                namep = buildNamePrefix(fl, targetp);
+            }
         }
         AstCMethodHard* const callp = new AstCMethodHard{
-            nodep->fileline(),
-            new AstVarRef{nodep->fileline(), VN_AS(m_genp->user2p(), NodeModule), m_genp,
-                          VAccess::READWRITE},
-            VCMethod::RANDOMIZER_DISABLE_SOFT,
-            new AstConst{nodep->fileline(), AstConst::String{}, varName}};
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_DISABLE_SOFT, namep};
         callp->dtypeSetVoid();
         if (guardp) {
             return new AstIf{nodep->fileline(), guardp->lhsp()->unlinkFrBack(), callp->makeStmt()};
@@ -4215,7 +4452,13 @@ class SolverSmtLowering final : public V3SolverLowering {
     std::map<AstClass*, VInsertionSet<AstVar*>> m_sizeConstrainedArrays;  // Per-class arrays
     // For direct arrays the element table needs an explicit refresh after resize.
     // Nested arrays are re-registered when their owner's constraint setup runs.
-    using RowArrays = std::map<std::string, AstVar*>;
+    struct RowArrays final {
+        std::map<std::string, AstVar*> storage;
+        size_t depth;
+        RowArrays()
+            : depth{0} {}
+        bool empty() const { return storage.empty(); }
+    };
     std::map<AstClass*, RowArrays> m_rowArrays;
     std::map<AstClass*, VInsertionSet<AstVar*>> m_resizedArrays;  // Resized by class constraints
     // A nested array's size belongs to the object being solved. Keep its receiver for
@@ -4404,17 +4647,27 @@ class SolverSmtLowering final : public V3SolverLowering {
         wasCreated = true;
         return sizep;
     }
-    void recordRowArray(RowArrays& rows, AstNodeExpr* basep) {
+    void recordRowArray(RowArrays& rows, AstNodeExpr* basep, size_t depth = 1) {
+        rows.depth = std::max(rows.depth, depth);
+        if (AstNodeExpr* const rootp = SmtUtil::indexedFieldRootp(basep)) basep = rootp;
         if (const AstVarRef* const refp = VN_CAST(basep, VarRef)) {
-            rows.emplace(SmtUtil::sizeVarName(m_modeVars.varNames, refp->varp()), refp->varp());
+            rows.storage.emplace(SmtUtil::sizeVarName(m_modeVars.varNames, refp->varp()),
+                                 refp->varp());
         } else {
-            rows.emplace(SmtUtil::sizeVarName(m_modeVars.varNames, VN_AS(basep, MemberRef)),
-                         nullptr);
+            rows.storage.emplace(
+                SmtUtil::sizeVarName(m_modeVars.varNames, VN_AS(basep, MemberRef)), nullptr);
         }
     }
     static void addDirectRowArrays(VInsertionSet<AstVar*>& arrays, const RowArrays& rows) {
-        for (const auto& entry : rows) {
+        for (const auto& entry : rows.storage) {
             if (entry.second) arrays.insert(entry.second);
+        }
+    }
+    // A snapshot or a previous resize can replace storage beneath an unchanged root.
+    // Re-register the live elements before the first size solve accesses any arrays.
+    void refreshRowInputs(FileLine* fl, const RowArrays& rows, AstFunc* funcp, AstVar* genp) {
+        for (const auto& entry : rows.storage) {
+            if (entry.second) funcp->addStmtsp(newArrayElemRefresh(fl, entry.second, genp));
         }
     }
     AstVar* phaseSizeVar(AstVar* keyp) const {
@@ -5134,8 +5387,7 @@ class SolverSmtLowering final : public V3SolverLowering {
     }
 
     // Add write_var calls for each array element after resizing it with array-size constraint
-    void addArrayElemRefresh(FileLine* const fl, AstVar* const arrVarp, AstFunc* const randomizep,
-                             AstVar* const genp) {
+    AstNodeStmt* newArrayElemRefresh(FileLine* fl, AstVar* arrVarp, AstVar* genp) {
         AstNodeModule* const genModp = VN_AS(genp->user2p(), NodeModule);
         // Array elements of class data type are passed to the solver as separate
         // variables, so passing the original array variable is redundant, because it
@@ -5146,7 +5398,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                 arrVarp->v3warn(E_UNSUPPORTED,
                                 "Unsupported: Nested array element access in global constraint");
             }
-            return;
+            return nullptr;
         }
         AstCMethodHard* const methodp
             = new AstCMethodHard{fl, new AstVarRef{fl, genModp, genp, VAccess::READWRITE},
@@ -5172,7 +5424,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             methodp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, rmode.index});
         }
 
-        randomizep->addStmtsp(methodp->makeStmt());
+        return methodp->makeStmt();
     }
 
     AstNodeStmt* newPinSizeVariable(FileLine* const fl, AstVar* const arrVarp,
@@ -5330,7 +5582,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             if (!args.empty()) args += ", ";
             args += "\"" + phaseSizeVar(varp)->name() + "\"";
         }
-        for (const auto& entry : rows) {
+        for (const auto& entry : rows.storage) {
             if (entry.second && arrays.exists(entry.second)) continue;
             if (!args.empty()) args += ", ";
             args += "\"" + entry.first + "\"";
@@ -5367,42 +5619,277 @@ class SolverSmtLowering final : public V3SolverLowering {
         return addSizeSolvep(fl, randomizep, newSolverCallp(genp));
     }
 
+    AstNodeExpr* shapeRootExtent(FileLine* fl, AstVar* arrayp) const {
+        if (AstVar* const sizep = VN_CAST(arrayp->user4p(), Var)) return newSizeRef(fl, sizep);
+        // An array without a solver size keeps its current outer dimension.
+        AstVarRef* const rootp
+            = new AstVarRef{fl, VN_CAST(arrayp->user2p(), NodeModule), arrayp, VAccess::READ};
+        AstCMethodHard* const sizep = new AstCMethodHard{fl, rootp, VCMethod::DYN_SIZE};
+        sizep->dtypep(arrayp->findIntDType());
+        sizep->user4(true);
+        return sizep;
+    }
+
+    AstCMethodHard* newShapeTerm(FileLine* fl, AstVar* arrayp,
+                                 const std::vector<AstNodeExpr*>& indices) {
+        AstCMethodHard* const termp = new AstCMethodHard{
+            fl, new AstConst{fl, AstConst::String{}, m_modeVars.varNames.name(arrayp)},
+            VCMethod::RANDOMIZER_SHAPE_AT};
+        termp->dtypep(arrayp->findIntDType());
+        termp->user1(true);
+        termp->addPinsp(shapeRootExtent(fl, arrayp));
+        AstNodeDType* dtp = arrayp->dtypep()->skipRefp();
+        for (AstNodeExpr* const indexp : indices) {
+            dtp = dtp->subDTypep()->skipRefp();
+            const AstQueueDType* const queuep = VN_CAST(dtp, QueueDType);
+            uint32_t capacity = 0;
+            if (queuep && queuep->boundp()
+                && queuep->boundConst() < std::numeric_limits<int32_t>::max()) {
+                capacity = static_cast<uint32_t>(queuep->boundConst()) + 1;
+            }
+            termp->addPinsp(indexp);
+            termp->addPinsp(new AstConst{fl, capacity});
+        }
+        return termp;
+    }
+
+    // Project hard dimension constraints onto the sizes of possible subarrays before the
+    // outer collection exists. The concrete subarrays are still checked after allocation.
+    using ShapeGuards = std::vector<std::pair<AstNodeExpr*, bool>>;
+    AstConstraintExpr* projectShapeClause(AstConstraintExpr* clausep, AstVar* iterablep,
+                                          const std::vector<AstVar*>& iterators,
+                                          const ShapeGuards& guards) {
+        if (clausep->isSoft() || clausep->isDisableSoft() || !clausep->exprp()->isPure())
+            return nullptr;
+        AstConstraintExpr* const copyp = clausep->cloneTree(false);
+        for (auto it = guards.rbegin(); it != guards.rend(); ++it) {
+            AstNodeExpr* condp = it->first->cloneTree(false);
+            FileLine* const fl = condp->fileline();
+            if (!it->second) {
+                AstLogNot* const notp = new AstLogNot{fl, condp};
+                notp->user1(condp->user1());
+                condp = notp;
+            }
+            AstLogIf* const predp = new AstLogIf{fl, condp, copyp->exprp()->unlinkFrBack()};
+            predp->user1(true);
+            copyp->exprp(predp);
+        }
+        std::vector<AstCMethodHard*> sizeCalls;
+        copyp->exprp()->foreach([&](AstCMethodHard* methodp) { sizeCalls.push_back(methodp); });
+        if (std::none_of(sizeCalls.begin(), sizeCalls.end(), [&](AstCMethodHard* p) {
+                return SmtUtil::rowBasep(m_modeVars.varNames, p) != nullptr;
+            })) {
+            pushDeletep(copyp);
+            return nullptr;
+        }
+        for (AstCMethodHard* const methodp : sizeCalls) {
+            // Scope randomization normally reads the materialized outer size in a foreach.
+            // During projection it is the size chosen by the current solver invocation.
+            if (methodp->method() == VCMethod::DYN_SIZE) {
+                if (const AstVarRef* const rootp = VN_CAST(methodp->fromp(), VarRef)) {
+                    if (AstVar* const sizep = VN_CAST(rootp->varp()->user4p(), Var)) {
+                        for (AstNode* p = methodp->aboveLoopp(); p && p != copyp;
+                             p = p->aboveLoopp())
+                            p->user1(true);
+                        methodp->replaceWith(newSizeRef(methodp->fileline(), sizep));
+                        pushDeletep(methodp);
+                        continue;
+                    }
+                }
+            }
+            std::vector<AstNodeExpr*> indices;
+            AstVarRef* const basep
+                = VN_CAST(SmtUtil::rowBasep(m_modeVars.varNames, methodp, &indices), VarRef);
+            // Only project dynamic, integral-indexed dimensions of a known root. State
+            // containers and fields reached through handles retain their concrete semantics.
+            if (!basep || indices.empty()
+                || !std::all_of(indices.begin(), indices.end(), [](const AstNodeExpr* p) {
+                       return p->width() == 32 && (VN_IS(p, VarRef) || VN_IS(p, Const));
+                   })) {
+                pushDeletep(copyp);
+                return nullptr;
+            }
+            AstNodeDType* dtp = basep->dtypep()->skipRefp();
+            for (size_t i = 0; i < indices.size(); ++i) {
+                if (!VN_IS(dtp, DynArrayDType) && !VN_IS(dtp, QueueDType)) {
+                    pushDeletep(copyp);
+                    return nullptr;
+                }
+                dtp = dtp->subDTypep()->skipRefp();
+            }
+            std::vector<AstNodeExpr*> coordinates;
+            for (auto i = indices.rbegin(); i != indices.rend(); ++i)
+                coordinates.push_back((*i)->cloneTree(false));
+            AstCMethodHard* const termp
+                = newShapeTerm(methodp->fileline(), basep->varp(), coordinates);
+            termp->dtypeFrom(methodp);
+            methodp->replaceWith(termp);
+            pushDeletep(methodp);
+        }
+        // A projection may mention state scalars and solver scalars. Container reads could
+        // observe the old shape, and calls could be evaluated twice.
+        if (copyp->exprp()->exists([](const AstNode* p) {
+                if (VN_IS(p, VarRef) && !p->dtypep()->isIntegralOrPacked()) {
+                    const AstCMethodHard* const sizep = VN_CAST(p->aboveLoopp(), CMethodHard);
+                    return !sizep || sizep->method() != VCMethod::DYN_SIZE || !sizep->user4();
+                }
+                return VN_IS(p, NodeFTaskRef) || VN_IS(p, MemberRef) || VN_IS(p, NodeSel)
+                       || VN_IS(p, Dist);
+            })) {
+            pushDeletep(copyp);
+            return nullptr;
+        }
+        if (!iterators.empty()) {
+            const auto indexRef = [&](size_t dimension) {
+                AstVar* const iteratorp = iterators[dimension];
+                FileLine* const fl = iteratorp->fileline();
+                AstCMethodHard* const idxp
+                    = new AstCMethodHard{fl, new AstConst{fl, 0}, VCMethod::RANDOMIZER_BOUND_INDEX,
+                                         new AstConst{fl, static_cast<uint32_t>(dimension)}};
+                idxp->dtypeFrom(iteratorp);
+                idxp->user1(true);
+                return idxp;
+            };
+            copyp->exprp()->foreach([&](AstVarRef* refp) {
+                const auto it = std::find(iterators.begin(), iterators.end(), refp->varp());
+                if (it == iterators.end()) return;
+                for (AstNode* p = refp->aboveLoopp(); p && p != copyp; p = p->aboveLoopp())
+                    p->user1(true);
+                refp->replaceWith(indexRef(it - iterators.begin()));
+                pushDeletep(refp);
+            });
+            FileLine* const fl = clausep->fileline();
+            AstNodeExpr* inRangep = nullptr;
+            for (size_t i = 0; i < iterators.size(); ++i) {
+                AstNodeExpr* extentp;
+                if (!i) {
+                    extentp = shapeRootExtent(fl, iterablep);
+                } else {
+                    std::vector<AstNodeExpr*> coordinates;
+                    for (size_t j = 0; j < i; ++j) coordinates.push_back(indexRef(j));
+                    extentp = newShapeTerm(fl, iterablep, coordinates);
+                }
+                AstLt* const boundp = new AstLt{fl, indexRef(i), extentp};
+                boundp->user1(true);
+                inRangep = inRangep
+                               ? static_cast<AstNodeExpr*>(new AstLogAnd{fl, inRangep, boundp})
+                               : boundp;
+                inRangep->user1(true);
+            }
+            AstNodeExpr* const predp = new AstLogIf{fl, inRangep, copyp->exprp()->unlinkFrBack()};
+            predp->user1(true);
+            AstCMethodHard* const allp
+                = new AstCMethodHard{fl, predp, VCMethod::RANDOMIZER_BOUND_EACH,
+                                     new AstConst{fl, static_cast<uint32_t>(iterators.size())}};
+            allp->dtypeSetBit();
+            allp->user1(true);
+            copyp->exprp(allp);
+        }
+        return copyp;
+    }
+
+    void collectShapeClauses(AstNode* itemsp, AstVar* iterablep,
+                             const std::vector<AstVar*>& iterators, ShapeGuards& guards,
+                             AstNodeConstraintItem*& projectedp) {
+        for (AstNode* p = itemsp; p; p = p->nextp()) {
+            if (AstConstraintExpr* const singlep = VN_CAST(p, ConstraintExpr)) {
+                projectedp = AstNode::addNextNull(
+                    projectedp, projectShapeClause(singlep, iterablep, iterators, guards));
+            } else if (AstConstraintIf* const ifp = VN_CAST(p, ConstraintIf)) {
+                if (!ifp->condp()->isPure()) continue;
+                guards.emplace_back(ifp->condp(), true);
+                collectShapeClauses(ifp->thensp(), iterablep, iterators, guards, projectedp);
+                guards.back().second = false;
+                collectShapeClauses(ifp->elsesp(), iterablep, iterators, guards, projectedp);
+                guards.pop_back();
+            } else if (AstConstraintForeach* const loopp = VN_CAST(p, ConstraintForeach)) {
+                if (iterablep) continue;
+                AstForeachHeader* const headerp = loopp->headerp();
+                AstVarRef* const basep = VN_CAST(headerp->fromp(), VarRef);
+                if (!basep) continue;
+                std::vector<AstVar*> iterators;
+                AstNodeDType* dtp = basep->dtypep()->skipRefp();
+                for (AstNode* elp = headerp->elementsp(); elp; elp = elp->nextp()) {
+                    AstVar* const idxp = VN_CAST(elp, Var);
+                    if (!idxp || (!VN_IS(dtp, DynArrayDType) && !VN_IS(dtp, QueueDType))) {
+                        iterators.clear();
+                        break;
+                    }
+                    iterators.push_back(idxp);
+                    dtp = dtp->subDTypep()->skipRefp();
+                }
+                if (iterators.empty()) continue;
+                collectShapeClauses(loopp->bodyp(), basep->varp(), iterators, guards, projectedp);
+            }
+        }
+    }
+
+    void addShapeDomain(AstNode* itemsp, AstVar* genp) {
+        AstNodeConstraintItem* projectedp = nullptr;
+        ShapeGuards guards;
+        collectShapeClauses(itemsp, nullptr, {}, guards, projectedp);
+        if (!projectedp) return;
+        FileLine* const fl = itemsp->fileline();
+        AstCExpr* const phasep = new AstCExpr{fl};
+        phasep->dtypeSetBit();
+        phasep->add(new AstVarRef{fl, VN_AS(genp->user2p(), NodeModule), genp, VAccess::READ});
+        phasep->add(".sizePhase()");
+        itemsp->addNext(new AstConstraintIf{fl, phasep, projectedp, nullptr});
+    }
+
     RowArrays collectRowArrays(AstClass* classp) const {
         RowArrays rows;
         for (; classp; classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr) {
             const auto it = m_rowArrays.find(classp);
-            if (it != m_rowArrays.end()) rows.insert(it->second.begin(), it->second.end());
+            if (it == m_rowArrays.end()) continue;
+            rows.storage.insert(it->second.storage.begin(), it->second.storage.end());
+            rows.depth = std::max(rows.depth, it->second.depth);
         }
         return rows;
     }
     // The outer dimensions are now known. Register one size variable per active row,
     // solve with outer sizes pinned, then materialize those rows before the element solve.
-    void addRowSizeSolve(AstFunc* funcp, AstVar* setupGenp, AstVar* solveGenp, AstVar* okp,
-                         const VInsertionSet<AstVar*>& arrays, const VInsertionSet<AstVar*>& sizes,
-                         AstNodeStmt* classSetupp, AstNodeStmt* inlineSetupp = nullptr) {
-        FileLine* const fl = funcp->fileline();
+    AstNodeStmt* newRowSizeSolve(FileLine* fl, size_t depth, AstVar* setupGenp, AstVar* solveGenp,
+                                 AstVar* okp, const VInsertionSet<AstVar*>& arrays,
+                                 const VInsertionSet<AstVar*>& sizes, AstNodeStmt* classSetupp,
+                                 AstNodeStmt* inlineSetupp = nullptr) {
         const auto refp = [fl](AstVar* varp, VAccess access) {
             return new AstVarRef{fl, VN_CAST(varp->user2p(), NodeModule), varp, access};
         };
-        funcp->addStmtsp(implementConstraintsClear(fl, setupGenp));
+        AstNodeStmt* const clearp = implementConstraintsClear(fl, setupGenp);
         AstCStmt* const phasep = new AstCStmt{fl};
         phasep->add(refp(setupGenp, VAccess::READWRITE));
         phasep->add(".beginRowSizes();");
-        funcp->addStmtsp(phasep);
-        if (classSetupp) funcp->addStmtsp(classSetupp);
+        clearp->addNext(phasep);
+        if (classSetupp) clearp->addNext(classSetupp);
         if (setupGenp != solveGenp) {
-            funcp->addStmtsp(new AstAssign{fl, refp(solveGenp, VAccess::WRITE),
-                                           refp(setupGenp, VAccess::READ)});
+            clearp->addNext(new AstAssign{fl, refp(solveGenp, VAccess::WRITE),
+                                          refp(setupGenp, VAccess::READ)});
         }
-        for (AstVar* const varp : arrays) addArrayElemRefresh(fl, varp, funcp, solveGenp);
-        if (inlineSetupp) funcp->addStmtsp(inlineSetupp);
-        for (AstVar* const varp : sizes) funcp->addStmtsp(newPinSizeVariable(fl, varp, solveGenp));
+        for (AstVar* const varp : arrays)
+            clearp->addNext(newArrayElemRefresh(fl, varp, solveGenp));
+        if (inlineSetupp) clearp->addNext(inlineSetupp);
+        for (AstVar* const varp : sizes) clearp->addNext(newPinSizeVariable(fl, varp, solveGenp));
         AstCExpr* const solvep = new AstCExpr{fl};
         solvep->dtypeSetBit();
         solvep->add(refp(solveGenp, VAccess::READWRITE));
-        solvep->add(".solveRowSizes(__Vm_rng)");
-        funcp->addStmtsp(new AstIf{fl, refp(okp, VAccess::READ),
-                                   new AstAssign{fl, refp(okp, VAccess::WRITE), solvep}});
+        const bool stdGen = solveGenp->basicp()->keyword() == VBasicDTypeKwd::RANDOM_STDGENERATOR;
+        solvep->add(stdGen ? ".solveRowSizes()" : ".solveRowSizes(__Vm_rng)");
+        clearp->addNext(new AstIf{fl, refp(okp, VAccess::READ),
+                                  new AstAssign{fl, refp(okp, VAccess::WRITE), solvep}});
+        if (depth > 1) {
+            // Re-evaluate the same constraints after each enclosing dimension is materialized.
+            AstLoop* const loopp = new AstLoop{fl};
+            AstCExpr* const morep = new AstCExpr{fl};
+            morep->dtypeSetBit();
+            morep->add(refp(setupGenp, VAccess::READ));
+            morep->add(".beforeRowDepth(" + cvtToStr(depth) + ")");
+            AstNodeExpr* const condp = new AstLogAnd{fl, refp(okp, VAccess::READ), morep};
+            loopp->addStmtsp(new AstLoopTest{fl, loopp, condp});
+            loopp->addStmtsp(clearp);
+            return loopp;
+        }
+        return clearp;
     }
 
     // Rebuild the element constraints against the final bounds and pin the sizes
@@ -5451,8 +5938,15 @@ public:
             && (nodep->method() == VCMethod::ASSOC_SIZE
                 || nodep->method() == VCMethod::DYN_SIZE)) {
             AstClass* const classp = VN_AS(modp, Class);
+            std::vector<AstNodeExpr*> indices;
             if (AstNodeExpr* const arrayp = SmtUtil::objectFieldArrayp(nodep)) {
                 recordRowArray(m_rowArrays[classp], arrayp);
+                return;
+            }
+            if (AstNodeExpr* const basep
+                = SmtUtil::rowBasep(m_modeVars.varNames, nodep, &indices, true)) {
+                recordRowArray(m_rowArrays[classp], basep,
+                               SmtUtil::rowSolveDepth(basep, indices.size()));
                 return;
             }
             AstVarRef* const queueVarRefp = VN_CAST(nodep->fromp(), VarRef);
@@ -5531,6 +6025,7 @@ public:
                 }
                 VInsertionSet<AstVar*>& sizeArrays = m_sizeConstrainedArrays[classp];
                 if (constrp->itemsp()) {
+                    if (!collectRowArrays(classp).empty()) addShapeDomain(constrp->itemsp(), genp);
                     AstBegin* const holderp = SmtUtil::newItemsHolderp(
                         constrp->fileline(), constrp->itemsp()->unlinkFrBackWithNext());
                     taskp->addStmtsp(m_modeVars.wrapConstraintMode(nodep, constrp, holderp));
@@ -5637,6 +6132,7 @@ public:
             VInsertionSet<AstVar*> phaseArrayVars = sizeArrayVars;
             collectSizePhaseArrays(nodep, phaseArrayVars);
             const RowArrays rowArrays = collectRowArrays(nodep);
+            refreshRowInputs(fl, rowArrays, randomizep, genp);
             if (!phaseArrayVars.empty() || !rowArrays.empty()) {
                 randomizep->addStmtsp(newSizePhasep(genp, phaseArrayVars, rowArrays));
             }
@@ -5654,9 +6150,9 @@ public:
                 }
                 if (!rowArrays.empty()) {
                     addDirectRowArrays(sizeArrayVars, rowArrays);
-                    addRowSizeSolve(randomizep, genp, genp, sizeOkVarp, sizeArrayVars,
-                                    phaseArrayVars,
-                                    (new AstTaskRef{fl, setupAllTaskp})->makeStmt());
+                    randomizep->addStmtsp(newRowSizeSolve(
+                        fl, rowArrays.depth, genp, genp, sizeOkVarp, sizeArrayVars, phaseArrayVars,
+                        (new AstTaskRef{fl, setupAllTaskp})->makeStmt()));
                 }
                 beginValp = new AstVarRef{fl, sizeOkVarp, VAccess::READ};
                 if (sizesOnly && sizeArrayVars.empty() && rowArrays.empty()) {
@@ -5664,7 +6160,7 @@ public:
                 } else {
                     FileLine* const solveFl = randomizep->fileline();
                     for (AstVar* const arrVarp : sizeArrayVars) {
-                        addArrayElemRefresh(solveFl, arrVarp, randomizep, genp);
+                        randomizep->addStmtsp(newArrayElemRefresh(solveFl, arrVarp, genp));
                     }
                     randomizep->addStmtsp(newElementSetupp(
                         solveFl, genp, implementConstraintsClear(solveFl, genp),
@@ -5806,8 +6302,15 @@ public:
                 }
             });
             for (AstCMethodHard* const methodp : sizeMethodps) {
+                std::vector<AstNodeExpr*> indices;
                 if (AstNodeExpr* const arrayp = SmtUtil::objectFieldArrayp(methodp)) {
                     recordRowArray(rowArrays, arrayp);
+                    continue;
+                }
+                if (AstNodeExpr* const basep
+                    = SmtUtil::rowBasep(m_modeVars.varNames, methodp, &indices, true)) {
+                    recordRowArray(rowArrays, basep,
+                                   SmtUtil::rowSolveDepth(basep, indices.size()));
                     continue;
                 }
                 // Extract array variable from fromp (VarRef or MemberRef after capture)
@@ -5863,6 +6366,7 @@ public:
         // A pristine copy of the with-block's own constraint tree, taken before any
         // mutation, in case a size phase (below) needs to re-lower it a second time
         // against post-resize arrays.
+        if (rowArrays.depth) addShapeDomain(holderp->declsp(), localGenp);
         AstBegin* const capturedClonep = holderp->cloneTree(false);
 
         // Arrays that gain a size var from THIS with-block's own inline .size()==expr
@@ -5912,6 +6416,7 @@ public:
             randomizeFuncp->addDeclsp(finalOkVarp);
 
             // First pass: solve to determine sizes
+            refreshRowInputs(fl, rowArrays, randomizeFuncp, localGenp);
             AstVar* const sizeOkVarp
                 = addClassSizeSolvep(randomizeFuncp, localGenp, randModeVarp, phaseArrays);
 
@@ -5929,9 +6434,10 @@ public:
                 addDirectRowArrays(arrays, rowArrays);
                 AstBegin* const rowSetupp = setupBlockp->cloneTree(false);
                 rowSetupp->name(m_uniqueNames.get("__Vrow_setup"));
-                addRowSizeSolve(randomizeFuncp, classGenp ? classGenp : localGenp, localGenp,
-                                sizeOkVarp, arrays, phaseArrays,
-                                classSetupp ? classSetupp->cloneTree(false) : nullptr, rowSetupp);
+                randomizeFuncp->addStmtsp(newRowSizeSolve(
+                    fl, rowArrays.depth, classGenp ? classGenp : localGenp, localGenp, sizeOkVarp,
+                    arrays, phaseArrays, classSetupp ? classSetupp->cloneTree(false) : nullptr,
+                    rowSetupp));
             }
 
             // Clear this call's constraints, then rebuild them fresh against the
@@ -6032,10 +6538,10 @@ public:
                 randomizeFuncp->addStmtsp(methodp->makeStmt());
             }
 
-            for (const auto& entry : rowArrays) {
+            for (const auto& entry : rowArrays.storage) {
                 AstVar* const varp = entry.second;
                 if (varp && !phaseArrays.exists(varp)) {
-                    addArrayElemRefresh(fl, varp, randomizeFuncp, localGenp);
+                    randomizeFuncp->addStmtsp(newArrayElemRefresh(fl, varp, localGenp));
                 }
             }
 
@@ -6604,6 +7110,7 @@ public:
         AstBegin* const holderp = SmtUtil::newItemsHolderp(fl, capturedTreep);
         std::set<AstCMethodHard*> extents;
         liftInvariantSizes(holderp, extents);
+        RowArrays rows;
         VInsertionSet<AstVar*> arrays;
         std::map<AstVar*, AstNodeStmt*> resizes;
         holderp->foreach([&](AstConstraintExpr* exprp) {
@@ -6626,6 +7133,14 @@ public:
         holderp->foreach([&](AstCMethodHard* methodp) {
             if (methodp->method() != VCMethod::DYN_SIZE || SmtUtil::isSolveBeforeItem(methodp)) {
                 return;
+            }
+            std::vector<AstNodeExpr*> indices;
+            if (AstNodeExpr* const rowp
+                = SmtUtil::rowBasep(m_modeVars.varNames, methodp, &indices, true)) {
+                if (const AstVarRef* const rootp = VN_CAST(rowp, VarRef)) {
+                    if (rootp->varp()->isStdRandomizeArg())
+                        recordRowArray(rows, rowp, indices.size());
+                }
             }
             const AstVarRef* const refp = VN_CAST(methodp->fromp(), VarRef);
             if (!refp || !refp->varp()->isStdRandomizeArg()) return;
@@ -6789,13 +7304,14 @@ public:
                              nullptr);
         AstBegin* const setupBlockp = new AstBegin{fl, "__Vsetup_constraints", holderp, true};
         randomizeFuncp->addStmtsp(implementConstraintsClearAll(fl, stdrandp));
-        if (!arrays.empty()) {
-            randomizeFuncp->addStmtsp(newSizePhasep(stdrandp, arrays));
+        if (!arrays.empty() || rows.depth) {
+            randomizeFuncp->addStmtsp(newSizePhasep(stdrandp, arrays, rows));
         } else if (basicStmtsp) {
             randomizeFuncp->addStmtsp(basicStmtsp);
         }
         randomizeFuncp->addStmtsp(setupBlockp);
         expandUniqueElementList(holderp->declsp());
+        if (rows.depth) addShapeDomain(holderp->declsp(), stdrandp);
         ConstraintExprVisitor{
             m_modeVars.varNames, m_hiddenFunctions, nullptr, m_memberMap,   holderp->declsp(),
             setupBlockp,         stdrandp,          nullptr, m_writtenVars, &m_uniqueConstraintId,
@@ -6807,7 +7323,7 @@ public:
         solverCallp->dtypeSetBit();
         solverCallp->add(new AstVarRef{fl, stdrandp, VAccess::READWRITE});
         solverCallp->add(".next()");
-        if (arrays.empty()) return solverCallp;
+        if (arrays.empty() && !rows.depth) return solverCallp;
 
         // IEEE 1800-2023 18.5.7.2: the element solve sees the selected sizes.
         AstVar* const okp = addSizeSolvep(fl, randomizeFuncp, solverCallp->cloneTree(false));
@@ -6853,6 +7369,14 @@ public:
                 ifp->addThensp(resizes.at(arrayp));
                 materialized.insert(arrayp);
             }
+        }
+        if (rows.depth) {
+            randomizeFuncp->addStmtsp(ifp);
+            AstBegin* const rowSetupp = setupBlockp->cloneTree(false);
+            rowSetupp->name(m_uniqueNames.get("__Vrow_setup"));
+            ifp->addThensp(
+                newRowSizeSolve(fl, rows.depth, stdrandp, stdrandp, okp, {}, arrays, rowSetupp));
+            ifp = new AstIf{fl, new AstVarRef{fl, okp, VAccess::READ}};
         }
         if (basicStmtsp) ifp->addThensp(basicStmtsp);
         AstBegin* const finalSetupp = setupBlockp->cloneTree(false);

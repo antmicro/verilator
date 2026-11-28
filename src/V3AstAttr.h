@@ -1094,6 +1094,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_DISABLE_SOFT,            "disable_soft",           false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_BOUND_INDEX,                "boundIndex",           PURE ,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_BOUND_EACH,                "boundEach",           PURE ,  CLEAN,  false,      "r") \
+    macro(RANDOMIZER_SHAPE_AT,                  "shapeAt",             PURE ,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_SIZE_USE,                "scopeSizeUse",           PURE ,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_HARD,                    "hard",                   false,  CLEAN,  false,      "r+") \
     macro(RANDOMIZER_SOFT,                    "soft",                   false,  CLEAN,  false,      "rrrr") \

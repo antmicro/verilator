@@ -2535,6 +2535,11 @@ void AstNetlist::astConstOrigParamNameErase(const AstConst* nodep) {
     m_constOrigParamNames.erase(nodep);
 }
 const char* AstNetlist::broken() const {
+    for (const ForceAlias& alias : m_forceAliases) {
+        BROKEN_RTN(!alias.portScopep->brokeExists() || !alias.portp->brokeExists());
+        BROKEN_RTN(!alias.controlScopep->brokeExists() || !alias.enablep->brokeExists()
+                   || !alias.valuep->brokeExists());
+    }
     for (const AstVar* const varp : m_deferredParamVarps) {
         BROKEN_RTN(!varp || !varp->brokeExists());
     }
@@ -2566,6 +2571,7 @@ void AstNetlist::createTopScope(AstScope* scopep) {
     scopep->modp()->addStmtsp(v3Global.rootp()->topScopep());
 }
 void AstNetlist::deleteContents() {
+    m_forceAliases.clear();
     // Delete all netlist memory.  Only for use by Verilator.cpp
     m_typeTablep = nullptr;
     m_constPoolPkgp = nullptr;
@@ -2587,12 +2593,14 @@ void AstNetlist::deleteContents() {
 void AstNetlist::dump(std::ostream& str) const {
     Super::dump(str);
     if (timescaleSpecified()) str << " [TIMESCALES]";
+    if (!forceAliases().empty()) str << " forceAliases=" << forceAliases().size();
     str << " [" << timeunit() << "/" << timeprecision() << "]";
     if (resolvedTopModuleName() != "") str << " top=" << resolvedTopModuleName();
     for (const std::string& name : l2Names()) str << " l2Name=" << name;
 }
 void AstNetlist::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "timescaleSpecified", timescaleSpecified());
+    if (!forceAliases().empty()) dumpJsonNum(str, "forceAliasCount", forceAliases().size());
     dumpJsonStr(str, "timeunit", timeunit().ascii());
     dumpJsonStr(str, "timeprecision", timeprecision().ascii());
     dumpJsonStr(str, "resolvedTopModuleName", resolvedTopModuleName());

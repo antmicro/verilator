@@ -31,10 +31,12 @@ t.cg_first.cp_first.stay: 2
 t.cg_first.cp_gated.rise: 1
 t.cg_first.cp_gated.to2: 0
 t.cg_long.cp_ignore.ignore_long [ignore]: 65
-t.cg_long.cp_ignore.one: 128
+t.cg_long.cp_ignore.one: 129
 t.cg_long.cp_long.alt: 128
-t.cg_long.cp_long.gen64: 97
-t.cg_long.cp_long.overlap: 65
+t.cg_long.cp_long.gen64: 98
+t.cg_long.cp_long.overlap: 66
+t.cg_long.cp_long.range_long: 1
+t.cg_long.cp_long.range_short: 1
 t.cg_long.cp_long.seq: 1
 t.cg_long_cross.cp_b.auto_0: 130
 t.cg_long_cross.cp_b.auto_1: 2

@@ -41,19 +41,15 @@ module t #(
     cyc <= cyc + 1;
 
     case (cyc)
-      0: value <= -100;  // Hit negative + minv
-      1: value <= 0;  // Hit zero
-      2: value <= 50;  // Hit positive
-      3: value <= 100;  // Hit positive (dup) + maxv
-      4: begin
-        $write("*-* All Finished *-*\n");
-        $finish;
-      end
+      0: value = -100;  // Hit negative + minv
+      1: value = 0;  // Hit zero
+      2: value = 50;  // Hit positive
+      3: value = 100;  // Hit positive (dup) + maxv
     endcase
 
     cg_inst.sample();
 
-    // Coverage progression (NBA committed before sample() within always block).
+    // Coverage progression after each explicit sample.
     // A final sample() also runs on the $finish cycle (value still 100), so the
     // positive/maxv hit counts are one higher than the number of distinct stimuli.
     // cyc=0: value=-100 -> negative + minv      -> 2/5=40%
@@ -71,6 +67,10 @@ module t #(
     end
     if (cyc == 3) begin
       `checkr(cg_inst.get_inst_coverage(), 100.0);
+    end
+    if (cyc == 4) begin
+      $write("*-* All Finished *-*\n");
+      $finish;
     end
   end
 endmodule

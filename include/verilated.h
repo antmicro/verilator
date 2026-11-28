@@ -607,6 +607,7 @@ protected:
         std::atomic<uint64_t> m_finishPendingTime{TIME_UNSET};  // Time of the first callback
         std::atomic<bool> m_assertCtlsLocked{false};  // All assertion-control updates are ignored
         int m_stopReserved = 0;  // Posted $stop requests not yet executed
+        bool m_finishInFinal = false;  // A final procedure requested termination
         bool m_executingFinal = false;  // Running generated final() code
         uint64_t m_profExecStart = 1;  // +prof+exec+start time
         uint32_t m_profExecWindow = 2;  // +prof+exec+window size
@@ -852,7 +853,11 @@ public:
     // METHODS - public but for internal use only
 
     // Internal: Track $finish/$stop callbacks queued by worker threads
+    bool finishRequestedInProcedure() const VL_MT_SAFE;
+    void recordFinalFinish() VL_MT_SAFE;
     bool finishPending() const VL_MT_SAFE { return m_ns.m_finishPending.load() != 0; }
+    // Also observe a worker's termination request before its main-thread callback runs.
+    bool finishRequested() const VL_MT_SAFE { return gotFinish() || finishPending(); }
     void finishPendingInc() VL_MT_SAFE {
         ++m_ns.m_finishPending;
         uint64_t unset = TIME_UNSET;

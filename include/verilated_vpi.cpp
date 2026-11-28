@@ -47,6 +47,7 @@
 // These must come after vpi_user.h, as verilated_vpi.h includes vpi_user.h itself and
 // vpi_user.h's include guard makes a second inclusion a no-op
 #include "verilated.h"
+#include "verilated_force.h"
 #include "verilated_imp.h"
 #include "verilated_vpi.h"
 
@@ -3991,6 +3992,13 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
         const std::function<void(const VerilatedVpioVar*, QData, size_t, size_t)> put_word
             = baseSignalVop->varp()->isForceable() ? putForceableSignalWord : vl_vpi_put_word;
 
+        if (forceFlag == vpiForceFlag || forceFlag == vpiReleaseFlag) {
+            if (VlForceVec* const vecp
+                = baseSignalVop->varp()->forceControlSignals()->hdlForceVecp) {
+                const int lsb = baseSignalVop->bitOffset() - baseSignalVop->varp()->bitOffset();
+                vecp->release(lsb, lsb + baseSignalVop->bitSize() - 1);
+            }
+        }
         if (forceFlag == vpiForceFlag) {
             // Enable __VforceEn
             VerilatedVpiImp::setAllBitsToValue(forceEnableSignalVop, 1);

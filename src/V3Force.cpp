@@ -80,6 +80,7 @@ public:
         AstVarScope* m_forceEnVscp = nullptr;  // Scope of the __VforceEn (force enable) variable
         AstVarScope* m_forceValVscp = nullptr;  // Scope of the __VforceVal (force value) variable
         AstVarScope* m_varVscp = nullptr;  // Scope of the forced (original) variable
+        bool m_tracksPublicRhs = false;  // A procedural RHS can change while the force is active
         AstVar* m_varp = nullptr;  // The forced (original) variable
         AstScope* m_scopep = nullptr;  // Scope containing the forced variable
         std::unordered_map<AstAssignForce*, ForceInfo> m_forces;
@@ -127,6 +128,7 @@ public:
     struct ForceHelperVars final {
         AstVar* m_rdVarp = nullptr;  // The __VforceRd (read-back) variable
         AstVar* m_enVarp = nullptr;  // The __VforceEn (force enable) variable
+        AstVar* m_vecVarp = nullptr;  // Shared declaration for scoped public force vectors
         AstVar* m_valVarp = nullptr;  // The __VforceVal (force value) variable
     };
 
@@ -571,17 +573,23 @@ public:
         // Allocate one force vector per variable, no matter how many individual force
         // statements later target slices/elements of that variable.
         if (!info.m_forceVecVscp) {
-            AstCDType* const forceVecDtypep = new AstCDType{flp, "VlForceVec"};
-            v3Global.rootp()->typeTablep()->addTypesp(forceVecDtypep);
+            const bool publicPacked
+                = !doingAssign() && info.m_forceEnVscp && !isUnpackedArrayDType(varp->dtypep());
+            AstVar* forceVecVarp = publicPacked ? m_forceHelperVarsByVar(varp).m_vecVarp : nullptr;
+            if (!forceVecVarp) {
+                AstCDType* const forceVecDtypep = new AstCDType{flp, "VlForceVec"};
+                v3Global.rootp()->typeTablep()->addTypesp(forceVecDtypep);
 
-            AstVar* const forceVecVarp
-                = new AstVar{flp, VVarType::MEMBER,
-                             varp->name() + (m_doingAssign ? "_VassignVec" : "__VforceVec") + "__"
-                                 + scopep->nameDotless(),
-                             forceVecDtypep};
-            forceVecVarp->funcLocal(false);
-            forceVecVarp->isInternal(true);
-            varp->addNextHere(forceVecVarp);
+                forceVecVarp
+                    = new AstVar{flp, VVarType::MEMBER,
+                                 varp->name() + (m_doingAssign ? "_VassignVec" : "__VforceVec")
+                                     + "__" + scopep->nameDotless(),
+                                 forceVecDtypep};
+                forceVecVarp->funcLocal(false);
+                forceVecVarp->isInternal(true);
+                varp->addNextHere(forceVecVarp);
+                if (publicPacked) m_forceHelperVarsByVar(varp).m_vecVarp = forceVecVarp;
+            }
             info.m_forceVecVscp = new AstVarScope{flp, scopep, forceVecVarp};
             scopep->addVarsp(info.m_forceVecVscp);
         }
@@ -592,6 +600,11 @@ public:
         ForceInfo& finfo = pair.first->second;
         finfo.m_isExternal = forceStmtp->user2();
         finfo.m_skipRdRefresh = skipRdRefresh;
+        if (!doingAssign() && info.m_forceEnVscp && !finfo.m_isExternal && !hasArraySel
+            && !isUnpackedArrayDType(varp->dtypep()) && !VN_IS(rhsExprp, Const)) {
+            info.m_tracksPublicRhs = true;
+            info.m_forceEnVscp->varp()->hdlForceVecp(info.m_forceVecVscp->varp());
+        }
         if (doingAssign()) {
             std::vector<AstVar*> depVarps;
             finfo.m_rhsExprp->foreach([&](AstVarRef* const refp) {
@@ -689,6 +702,30 @@ public:
         return new AstVarRef{flp, finfo.m_rhsVarVscp, VAccess::READ};
     }
 
+    void addPublicRhsUpdate(const VarForceInfo& info, const std::vector<ForceInfo*>& forceps) {
+        FileLine* const flp = info.m_varp->fileline();
+        AstSenItem* itemsp = nullptr;
+        for (const ForceInfo* const finfop : forceps) {
+            if (finfop->m_isExternal || VN_IS(finfop->m_rhsExprp, Const)) continue;
+            AstSenItem* const itemp
+                = new AstSenItem{flp, VEdgeType::ET_CHANGED,
+                                 new AstVarRef{flp, finfop->m_rhsVarVscp, VAccess::READ}};
+            itemsp = AstNode::addNextNull(itemsp, itemp);
+        }
+        UASSERT_OBJ(itemsp, info.m_varp, "Missing procedural force RHS");
+        AstActive* const activep
+            = new AstActive{flp, "force-value-update", new AstSenTree{flp, itemsp}};
+        activep->senTreeStorep(activep->sentreep());
+        // Preserve externally supplied bits and follow the active HDL expression on the rest.
+        AstVarRef* const valp = new AstVarRef{flp, info.m_forceValVscp, VAccess::READ};
+        AstNodeExpr* const rhsp
+            = createForceReadCall(info, flp, VCMethod::FORCE_READ, valp, info.m_varp, nullptr);
+        AstAssign* const updatep
+            = new AstAssign{flp, new AstVarRef{flp, info.m_forceValVscp, VAccess::WRITE}, rhsp};
+        activep->addProcsp(new AstAlways{flp, VAlwaysKwd::ALWAYS, nullptr, updatep});
+        info.m_scopep->addBlocksp(activep);
+    }
+
     void finalizeRhsVars() {
         for (VarForceInfo& info : m_varInfos) {
             AstVar* const varp = info.m_varp;
@@ -749,6 +786,7 @@ public:
                 scopep->addBlocksp(activep);
             }
 
+            if (info.m_tracksPublicRhs) addPublicRhsUpdate(info, forceps);
             if (info.m_forceRdVscp) {
                 if (!m_forceRdUpdateBuilt.insert(info.m_varVscp).second) continue;
                 AstActive* const activeInitp = new AstActive{
@@ -1117,6 +1155,13 @@ class ForceConvertVisitor final : public VNVisitor {
         const ForceState::VarForceInfo* const varInfop
             = m_state.getVarInfo(lhsVarRefp->varScopep());
         UASSERT_OBJ(varInfop && varInfop->m_forceVecVscp, nodep, "Force info not set up");
+
+        if (info.m_isExternal && varInfop->m_tracksPublicRhs) {
+            // External forces already use the public mask and value directly. They must
+            // not replace procedural entries when an HDL force updates that same mask.
+            VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+            return;
+        }
 
         FileLine* const flp = nodep->fileline();
 

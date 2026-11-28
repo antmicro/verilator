@@ -103,12 +103,10 @@ module t;
       bins overlap = (`SEQ128);  // Its matches overlap
       bins alt = (`SEQ64 => 0, 1), (1 => 0);  // Complete together, counting once
       bins never = (`SEQ64 => 5);  // 5 is no 2-bit value: the bin leaves the report
-      // Nor do bins with an item of only a range, which is ignored as unsupported
-      // verilator lint_off COVERIGN
+      // Equivalent ranges at the end of short and long transition sequences
       bins range_short = (1 => [2 : 3]);
       bins range_long = (`SEQ64 => [2 : 3]);  // 65 values
     }
-    // verilator lint_on COVERIGN
     // An ignored sequence, apart from the transition bins, from which other simulators remove the
     // transitions holding it (IEEE 1800-2023 19.5.5)
     cp_ignore: coverpoint v iff (en) {
@@ -266,6 +264,8 @@ module t;
       cg_long_inst.sample(2'(i % 2), 1'b1);
       cg_long_inst.sample(2'd3, 1'b0);
     end
+    cg_long_inst.sample(2'd1, 1'b1);
+    cg_long_inst.sample(2'd3, 1'b1);  // Hit both range_short and range_long
     // Every bin is hit but those without a sequence that can match, which count toward coverage
     // no more than the report
     `checkr(cg_long_inst.get_inst_coverage(), 100.0);

@@ -154,6 +154,16 @@ public:
         VL_DO_DANGLING(sizep->deleteTree(), sizep);
         return true;
     }
+    static AstCoverBin* coverTransitionBin(FileLine* fl, const string& name, AstNodeExpr* sizep,
+                                           AstNode* transp, AstNodeExpr* iffp, VCoverBinsType kind,
+                                           bool wildcard) {
+        if (iffp) {
+            iffp->v3warn(COVERIGN, "Unsupported: 'iff' in transition cover bin (guard ignored)");
+            VL_DO_DANGLING(iffp->deleteTree(), iffp);
+        }
+        return new AstCoverBin{fl, name, VN_AS(transp, CoverTransSet), kind,
+                               coverBinArrayUnsized(sizep), wildcard};
+    }
     // Report a default bin declared 'ignore_bins', or a default sequence one, which is not allowed
     static void coverBinIgnoredDefault(FileLine* fl, const string& name) {
         fl->v3error("Default bin " << AstNode::prettyNameQ(name)

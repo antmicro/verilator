@@ -4030,8 +4030,7 @@ covergroup_value_range<nodeExprp>:  // ==IEEE-2012: covergroup_value_range
         ;
 
 covergroup_value_rangeNonExpr<nodeExprp>:  // IEEE: covergroup_value_range excluding a single expression
-                '[' cgexpr ':' cgexpr ']'
-                        { $$ = nullptr; BBCOVERIGN($1, "Unsupported: covergroup value range '[...]'"); DEL($2, $4); }
+                '[' cgexpr ':' cgexpr ']'               { $$ = new AstInsideRange{$1, $2, $4}; }
         //                      // IEEE-2023: added all four:
         //                      // Skipped as '$' is part of our expr
         //                      // IEEE-2023: '[' '$' ':' cgexpr ']'
@@ -7381,26 +7380,23 @@ bins_or_options<nodep>:  // ==IEEE: bins_or_options
                           $$ = GRAMMARP->coverBinArray(binp, $4); }
         //
         |       yBINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
-                        { const bool isArray = GRAMMARP->coverBinArrayUnsized($3);
-                          $$ = new AstCoverBin{$<fl>2, *$2, static_cast<AstCoverTransSet*>($5), VCoverBinsType{VCoverBinsType::BINS_TRANSITION}, isArray};
-                          if ($6) BBCOVERIGN($6->fileline(), "Unsupported: 'iff' in transition cover bin (guard ignored)");
-                          DEL($6); }
+                        { $$ = GRAMMARP->coverTransitionBin($<fl>2, *$2, $3, $5, $6,
+                                      VCoverBinsType::BINS_TRANSITION, false); }
         |       yIGNORE_BINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
-                        { const bool isArray = GRAMMARP->coverBinArrayUnsized($3);
-                          $$ = new AstCoverBin{$<fl>2, *$2, static_cast<AstCoverTransSet*>($5), VCoverBinsType{VCoverBinsType::BINS_IGNORE}, isArray};
-                          if ($6) BBCOVERIGN($6->fileline(), "Unsupported: 'iff' in transition cover bin (guard ignored)");
-                          DEL($6); }
+                        { $$ = GRAMMARP->coverTransitionBin($<fl>2, *$2, $3, $5, $6,
+                                      VCoverBinsType::BINS_IGNORE, false); }
         |       yILLEGAL_BINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
-                        { const bool isArray = GRAMMARP->coverBinArrayUnsized($3);
-                          $$ = new AstCoverBin{$<fl>2, *$2, static_cast<AstCoverTransSet*>($5), VCoverBinsType{VCoverBinsType::BINS_ILLEGAL}, isArray};
-                          if ($6) BBCOVERIGN($6->fileline(), "Unsupported: 'iff' in transition cover bin (guard ignored)");
-                          DEL($6); }
+                        { $$ = GRAMMARP->coverTransitionBin($<fl>2, *$2, $3, $5, $6,
+                                      VCoverBinsType::BINS_ILLEGAL, false); }
         |       yWILDCARD yBINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
-                        { $$ = nullptr; GRAMMARP->coverBinArrayUnsized($4); BBCOVERIGN($<fl>1, "Unsupported: 'wildcard' transition list in cover bin"); DEL($6, $7);}
+                        { $$ = GRAMMARP->coverTransitionBin($<fl>3, *$3, $4, $6, $7,
+                                      VCoverBinsType::BINS_TRANSITION, true); }
         |       yWILDCARD yIGNORE_BINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
-                        { $$ = nullptr; GRAMMARP->coverBinArrayUnsized($4); BBCOVERIGN($<fl>1, "Unsupported: 'wildcard' transition list in cover bin"); DEL($6, $7);}
+                        { $$ = GRAMMARP->coverTransitionBin($<fl>3, *$3, $4, $6, $7,
+                                      VCoverBinsType::BINS_IGNORE, true); }
         |       yWILDCARD yILLEGAL_BINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
-                        { $$ = nullptr; GRAMMARP->coverBinArrayUnsized($4); BBCOVERIGN($<fl>1, "Unsupported: 'wildcard' transition list in cover bin"); DEL($6, $7);}
+                        { $$ = GRAMMARP->coverTransitionBin($<fl>3, *$3, $4, $6, $7,
+                                      VCoverBinsType::BINS_ILLEGAL, true); }
         //
         |       yBINS idAny/*bin_identifier*/ bins_orBraE '=' yDEFAULT iffE
                         { const bool isArray = GRAMMARP->coverBinArrayUnsized($3);

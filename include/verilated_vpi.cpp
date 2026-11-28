@@ -191,6 +191,48 @@ public:
     PLI_INT32 dovpi_remove_cb() override;
 };
 
+// A registration outlives both the caller's data structure and any handles to it.
+class VerilatedSystf final {
+    const std::string m_name;
+    s_vpi_systf_data m_data;  // Copy of the registered system task or function descriptor
+
+public:
+    explicit VerilatedSystf(const s_vpi_systf_data& data)
+        : m_name{data.tfname}
+        , m_data{data} {
+        m_data.tfname = const_cast<PLI_BYTE8*>(m_name.c_str());
+    }
+    VL_UNCOPYABLE(VerilatedSystf);
+    const s_vpi_systf_data& data() const { return m_data; }
+};
+
+class VerilatedVpioSystf final : public VerilatedVpio {
+    const VerilatedSystf& m_systf;  // Registration represented by this VPI handle
+
+public:
+    explicit VerilatedVpioSystf(const VerilatedSystf& systf)
+        : m_systf{systf} {}
+    uint32_t type() const override { return vpiUserSystf; }
+    const char* name() const override { return m_systf.data().tfname; }
+    const s_vpi_systf_data& data() const { return m_systf.data(); }
+};
+
+class VerilatedVpioSystfIter final : public VerilatedVpio {
+    std::list<VerilatedSystf>::const_iterator m_it;  // Next registration to return
+    const std::list<VerilatedSystf>::const_iterator m_end;  // End of the registration list
+
+public:
+    explicit VerilatedVpioSystfIter(const std::list<VerilatedSystf>& systfs)
+        : m_it{systfs.begin()}
+        , m_end{systfs.end()} {}
+    uint32_t type() const override { return vpiIterator; }
+    vpiHandle dovpi_scan() override {
+        if (m_it != m_end) return (new VerilatedVpioSystf{*m_it++})->castVpiHandle();
+        delete this;
+        return nullptr;
+    }
+};
+
 class VerilatedVpioConst final : public VerilatedVpio {
     const int32_t m_num;  // Constant integer value
 
@@ -1199,6 +1241,7 @@ class VerilatedVpiImp final {
     // All only medium-speed, so use singleton function
     // Callbacks that are past or at current timestamp
     std::array<VpioCbList, CB_ENUM_MAX_VALUE> m_cbCurrentLists;
+    std::list<VerilatedSystf> m_systfs;  // User system task/function registrations
     VpioCbList m_cbCallList;  // List of callbacks currently being called by callCbs
     VpioFutureCbs m_futureCbs;  // Time based callbacks for future timestamps
     VpioFutureCbs m_nextCbs;  // cbNextSimTime callbacks
@@ -1215,6 +1258,7 @@ class VerilatedVpiImp final {
 
 public:
     static void assertOneCheck() { s().m_assertOne.check(); }
+    static std::list<VerilatedSystf>& systfs() { return s().m_systfs; }
     static uint64_t nextCallbackId() { return ++s().m_nextCallbackId; }
 
     static void cbCurrentAdd(uint64_t id, const s_cb_data* cb_data_p) {
@@ -2630,12 +2674,34 @@ PLI_INT32 vpi_remove_cb(vpiHandle cb_obj) {
 }
 
 void vpi_get_cb_info(vpiHandle /*object*/, p_cb_data /*cb_data_p*/) { VL_VPI_UNIMP_(); }
-vpiHandle vpi_register_systf(p_vpi_systf_data /*systf_data_p*/) {
-    VL_VPI_UNIMP_();
-    return nullptr;
+vpiHandle vpi_register_systf(p_vpi_systf_data datap) {
+    VerilatedVpiImp::assertOneCheck();
+    VL_VPI_ERROR_RESET_();
+    if (!datap || (datap->type != vpiSysTask && datap->type != vpiSysFunc)
+        || (datap->type == vpiSysFunc && (datap->sysfunctype < vpiIntFunc
+                                          || datap->sysfunctype > vpiSizedSignedFunc))
+        || !datap->tfname || datap->tfname[0] != '$' || !datap->tfname[1]
+        || std::strspn(datap->tfname + 1,
+                       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$")
+               != std::strlen(datap->tfname + 1)) {
+        VL_VPI_ERROR_(__FILE__, __LINE__, "%s: Invalid system task or function registration",
+                      __func__);
+        return nullptr;
+    }
+    auto& systfs = VerilatedVpiImp::systfs();
+    systfs.emplace_back(*datap);
+    return (new VerilatedVpioSystf{systfs.back()})->castVpiHandle();
 }
-void vpi_get_systf_info(vpiHandle /*object*/, p_vpi_systf_data /*systf_data_p*/) {
-    VL_VPI_UNIMP_();
+void vpi_get_systf_info(vpiHandle object, p_vpi_systf_data datap) {
+    VerilatedVpiImp::assertOneCheck();
+    VL_VPI_ERROR_RESET_();
+    const auto* const systfp = dynamic_cast<VerilatedVpioSystf*>(VerilatedVpio::castp(object));
+    if (!systfp || !datap) {
+        VL_VPI_ERROR_(__FILE__, __LINE__, "%s: Expected a registration handle and result",
+                      __func__);
+        return;
+    }
+    *datap = systfp->data();
 }
 
 // Bit range information extracted from a name string by vl_vpi_parse_indices.
@@ -3157,6 +3223,10 @@ vpiHandle vpi_iterate(PLI_INT32 type, vpiHandle object) {
     VerilatedVpiImp::assertOneCheck();
     VL_VPI_ERROR_RESET_();
     switch (type) {
+    case vpiUserSystf: {
+        if (object || VerilatedVpiImp::systfs().empty()) return nullptr;
+        return (new VerilatedVpioSystfIter{VerilatedVpiImp::systfs()})->castVpiHandle();
+    }
     case vpiRange: {
         const VerilatedVpioVar* const vop = VerilatedVpioVar::castp(object);
         if (VL_UNLIKELY(!vop)) return nullptr;

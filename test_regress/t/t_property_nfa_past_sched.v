@@ -25,12 +25,26 @@ module t;
   bit act_data = 0;
   bit history[0:4] = '{default: 0};
   int history_count = 0;
+  int fail_at_two = 0;
 
   always @(posedge clk) act_data <= ~act_data;
 
+  function automatic bit past_act_data();
+    return $past(act_data);
+  endfunction
+
   assert property (@(posedge clk) 1'b1 ##1 1'b1) begin
+    if (act_data == $sampled(act_data) || $past(act_data) != past_act_data()) $stop;
     if (history_count < 5) history[history_count] = $past(act_data);
     history_count++;
+  end
+
+  // Three starts fail together at tick two. Every action, including a replay,
+  // sees the current NBA-updated cycle and the independently sampled cycle.
+  assert property (@(posedge clk) (cyc < 2) ##1 (cyc == 1) ##1 (cyc != 2))
+  else begin
+    if (cyc != $sampled(cyc) + 1) $stop;
+    if ($sampled(cyc) == 2) fail_at_two++;
   end
 
   // Non-final function/task callers retain the normal $past lowering
@@ -63,6 +77,7 @@ module t;
   initial begin
     repeat (6) @(negedge clk);
     `checkd(history_count, 5);
+    `checkd(fail_at_two, 3);
     `checkd(history[0], 0);
     `checkd(history[1], 1);
     `checkd(history[2], 0);

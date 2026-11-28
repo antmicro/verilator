@@ -102,15 +102,6 @@ void V3AssertCommon::collectDefaultDisable(AstNetlist* nodep) {
 
 namespace {
 
-static const char* actionQuery(VAssertAction action) {
-    switch (action) {
-    case VAssertAction::VACUOUS: return "ASSERT_CTL_PASS_ON_VACUOUS";
-    case VAssertAction::NONVACUOUS: return "ASSERT_CTL_PASS_ON_NONVACUOUS";
-    case VAssertAction::FAIL: return "ASSERT_CTL_FAIL_ON";
-    }
-    VL_UNREACHABLE;
-}
-
 // The lexical path of an assertion or control relative to its enclosing module.
 static std::pair<AstNodeModule*, string> assertionScope(AstNode* nodep, string name,
                                                         const char* separator) {
@@ -121,6 +112,15 @@ static std::pair<AstNodeModule*, string> assertionScope(AstNode* nodep, string n
         }
     }
     return {nullptr, name};
+}
+
+static const char* actionQuery(VAssertAction action) {
+    switch (action) {
+    case VAssertAction::VACUOUS: return "ASSERT_CTL_PASS_ON_VACUOUS";
+    case VAssertAction::NONVACUOUS: return "ASSERT_CTL_PASS_ON_NONVACUOUS";
+    case VAssertAction::FAIL: return "ASSERT_CTL_FAIL_ON";
+    }
+    VL_UNREACHABLE;
 }
 
 // Lower the declarations and instance paths bound by the linker before assertion lowering.
@@ -617,10 +617,9 @@ class AssertVisitor final : public VNVisitor {
     VDouble0 m_statPastVars;  // Statistic tracking
     VDouble0 m_statAssertOnCombined;  // Statistic tracking
     VDouble0 m_statAssertOnHoisted;  // Statistic tracking
-    bool m_hasAttemptArguments = false;  // Assertion has values captured on activation
-    bool m_sampleAttemptHistory = false;  // Sample history before this attempt advances it
     bool m_inSampled = false;  // True inside a sampled expression
-    bool m_inReactiveAction = false;  // Evaluating a concurrent assertion action after NBA
+    bool m_hasAttemptArguments = false;  // Assertion has values captured on activation
+    bool m_inReactiveAction = false;  // Concurrent assertion action evaluated after NBA
     bool m_inRestrict = false;  // True inside restrict assertion
     AstNodeStmt* m_passsp = nullptr;  // Current pass statement
     AstNodeStmt* m_failsp = nullptr;  // Current fail statement
@@ -630,7 +629,7 @@ class AssertVisitor final : public VNVisitor {
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
     V3UniqueNames m_timingCheckNames{"__VtimingCheck"};  // Timing check state
     V3UniqueNames m_caseTempNames{"__VCase"};  // Unique names for case temporaries
-    V3UniqueNames m_matchCountNames{"__VnfaRemainingMatchCount"};  // Match replay counter names
+    V3UniqueNames m_actionCountNames{"__VnfaRemainingActionCount"};  // Action replay counter names
     V3UniqueNames m_obsNames{"__VassertObs"};  // Observed deferred assertion temp names
     // Key equality for the delayed value maps. AstNode::sameTree is not enough, as
     // AstVar::sameNode compares only names, and before V3Begin distinct variables in
@@ -925,7 +924,36 @@ class AssertVisitor final : public VNVisitor {
                 return new AstBegin{nodep->fileline(), "", nullptr, false};
             }
             AstFork* const forkp = new AstFork{nodep->fileline(), VJoinType::JOIN_NONE};
-            forkp->addForksp(new AstForkItem{nodep->fileline(), pexprp->bodyp()->unlinkFrBack()});
+            AstBegin* const bodyp = pexprp->bodyp()->unlinkFrBack();
+            if (m_ftaskp && VN_IS(m_modp, Class)) {
+                // A procedural assertion captures its automatic arguments when the caller
+                // enqueues it, even if the caller changes them before the clock (16.14.6.1).
+                std::unordered_set<AstVar*> locals;
+                bodyp->foreach([&](AstVar* varp) { locals.insert(varp); });
+                std::unordered_map<AstVar*, AstVar*> captures;
+                bodyp->foreach([&](AstVarRef* refp) {
+                    AstVar* const varp = refp->varp();
+                    if (!varp->isFuncLocal() || !varp->lifetime().isAutomatic()
+                        || locals.count(varp) || !refp->access().isReadOnly()) {
+                        return;
+                    }
+                    AstVar*& tmpp = captures[varp];
+                    if (!tmpp) {
+                        FileLine* const flp = refp->fileline();
+                        tmpp = new AstVar{flp, VVarType::BLOCKTEMP, m_obsNames.get("Argument"),
+                                          varp->dtypep()};
+                        tmpp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+                        tmpp->funcLocal(true);
+                        forkp->addDeclsp(tmpp);
+                        forkp->addStmtsp(new AstInitialAutomaticStmt{
+                            flp, new AstAssign{flp, new AstVarRef{flp, tmpp, VAccess::WRITE},
+                                               refp->cloneTreePure(false)}});
+                    }
+                    refp->varp(tmpp);
+                    refp->classOrPackagep(nullptr);
+                });
+            }
+            forkp->addForksp(new AstForkItem{nodep->fileline(), bodyp});
             if (AstNodeStmt* const finalp = pexprp->finalp()) {
                 if (!m_finalp) {
                     m_finalp = new AstFinal{m_modp->fileline(), finalp->unlinkFrBack()};
@@ -1290,13 +1318,11 @@ class AssertVisitor final : public VNVisitor {
         }
         VL_RESTORER(m_hasAttemptArguments);
         m_hasAttemptArguments = capturep;
-        VL_RESTORER(m_sampleAttemptHistory);
-        m_sampleAttemptHistory = pendingp;
         const auto visitAction = [&](AstNodeStmt* actionp) {
             VL_RESTORER(m_inReactiveAction);
             AstPropSpec* const specp = VN_CAST(nodep->propp(), PropSpec);
-            m_inReactiveAction = (pendingp || (m_assertCoverp && specp && specp->failCountp()))
-                                 && VN_IS(nodep, Assert) && specp && !VN_IS(specp->propp(), PExpr);
+            m_inReactiveAction = (m_assertCoverp || pendingp) && VN_IS(nodep, Assert) && specp
+                                 && !VN_IS(specp->propp(), PExpr);
             iterateAndNextNull(actionp);
         };
         if (AstAssert* const assertp = VN_CAST(nodep, Assert)) {
@@ -1330,13 +1356,16 @@ class AssertVisitor final : public VNVisitor {
                 return;  // Later iterate will pick up
             }
             // A task is not a process, so the assertion gets its own beside the task
-            if (m_ftaskp) {
+            AstPropSpec* const specp = VN_CAST(nodep->propp(), PropSpec);
+            const bool methodAttempt
+                = m_ftaskp && VN_IS(m_modp, Class) && specp && VN_IS(specp->propp(), PExpr);
+            if (m_ftaskp && !methodAttempt) {
                 m_ftaskp->addNextHere(
                     new AstAlways{flp, VAlwaysKwd::ASSERT_COVER, nullptr, nodep->unlinkFrBack()});
                 return;  // Later iterate will pick up
             }
             sentreep->unlinkFrBack();
-            if (m_procedurep && !pendingp) {
+            if ((m_procedurep && !pendingp) || methodAttempt) {
                 VL_DO_CLEAR(pushDeletep(sentreep), sentreep = nullptr);
             }
         }
@@ -1437,8 +1466,7 @@ class AssertVisitor final : public VNVisitor {
         }
         if (failsp && !VN_IS(propExprp, PExpr)) { failsp = newIfAssertFailOn(failsp, nodep); }
         const bool reactive
-            = sentreep && VN_IS(nodep, Assert) && specp && !VN_IS(propExprp, PExpr)
-              && (!specp->sequenceLowered() || specp->failCountp() || specp->matchCountp());
+            = sentreep && VN_IS(nodep, Assert) && specp && !VN_IS(propExprp, PExpr);
         const auto markAssertionRefs = [](AstNode* exprp) {
             exprp->foreach([](AstNodeVarRef* refp) {
                 refp->fileline()->modifyWarnOff(V3ErrorCode::SYNCASYNCNET, true);
@@ -1488,7 +1516,7 @@ class AssertVisitor final : public VNVisitor {
         // Replay all resolved attempts using the same action and its runtime controls.
         const auto repeatActions = [&](AstNodeExpr* countp, AstNodeStmt* actionsp) {
             AstVar* const remainingp
-                = newModuleTemp(flp, m_matchCountNames.get(""), countp->dtypep(), m_modp);
+                = newModuleTemp(flp, m_actionCountNames.get(""), countp->dtypep(), m_modp);
             AstNodeStmt* const replayp
                 = new AstAssign{flp, new AstVarRef{flp, remainingp, VAccess::WRITE}, countp};
             AstLoop* const loopp = new AstLoop{flp};
@@ -1902,13 +1930,21 @@ class AssertVisitor final : public VNVisitor {
         AstNodeExpr* const exprp = newSampledExpr(nodep->exprp()->unlinkFrBack());
         AstSenTree* const senTreep = nodep->sentreep()->unlinkFrBack();
         AstNodeExpr* inp = nullptr;
+        // Read the history register as it stood before this slot's NBA writes.
+        const auto sampledHistory = [&](AstNodeExpr* refp) {
+            AstSampled* const samplep = newSampledExpr(refp);
+            samplep->user1(true);  // Already a sampled read of the generated register.
+            v3Global.setHasSampled();
+            return samplep;
+        };
         // Deliberately emitted for every ftask $past; calls outside final take the normal stage
         if (VN_IS(m_procedurep, Final) || m_ftaskp) {
             // A sampling-tick finish reads one stage deeper (IEEE 1800-2023 16.9.3).
             FileLine* const flp = nodep->fileline();
             AstAlways* const alwaysp
                 = getDelayedAlways(exprp, initp ? initp->cloneTreePure(false) : nullptr, senTreep);
-            AstNodeExpr* const betweenTicksp = pastValueRef(alwaysp, flp, ticks, initp);
+            AstNodeExpr* betweenTicksp = pastValueRef(alwaysp, flp, ticks, initp);
+            if (m_ftaskp) betweenTicksp = sampledHistory(betweenTicksp);
             AstNodeExpr* const onTickp = pastValueRef(alwaysp, flp, ticks + 1, initp);
             if (initp) VL_DO_DANGLING(pushDeletep(initp), initp);
             AstNodeExpr* const onTickCondp = new AstLogAnd{
@@ -1920,12 +1956,11 @@ class AssertVisitor final : public VNVisitor {
             inp = condp;
         } else {
             inp = getPastValue(exprp, initp, senTreep, ticks);
-            if (m_inReactiveAction || (m_sampleAttemptHistory && !nodep->propertyTiming())) {
-                // A Reactive action reads the history register before this slot's NBA writes.
-                AstSampled* const samplep = newSampledExpr(inp);
-                samplep->user1(true);
-                v3Global.setHasSampled();
-                inp = samplep;
+            // History advances in NBA. Sample user history for property operands in
+            // Observed as well as actions in Reactive. NFA timing registers have explicit ages.
+            if ((m_inSampled && !nodep->propertyTiming()) || m_inReactiveAction
+                || VN_IS(m_procedurep, AlwaysReactive)) {
+                inp = sampledHistory(inp);
             }
         }
         nodep->replaceWith(inp);

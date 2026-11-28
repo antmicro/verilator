@@ -23,6 +23,8 @@ interface intf (
   endclocking
 
   class Waiter;
+    int passes;
+    int failures;
     task wait_cycles(int n);
       ##(n);
     endtask
@@ -30,11 +32,12 @@ interface intf (
       ##1;
     endtask
     task check_prop();
-      assert property (a |-> ##1 b);
+      assert property (a |-> ##1 b) ++passes; else ++failures;
     endtask
   endclass
 
   Waiter waiter = new;
+  Waiter other = new;
 endinterface
 
 module t;
@@ -42,6 +45,9 @@ module t;
   always #5 clk = ~clk;
 
   intf i (clk);
+  bit clk2;
+  always #7 clk2 = ~clk2;
+  intf j (clk2);
 
   initial begin
     int start;
@@ -54,6 +60,26 @@ module t;
     `checkd(i.ticks - start, 1);
     i.waiter.check_prop();
     i.waiter.wait_cycles(3);
+    `checkd(i.waiter.passes, 1);
+    `checkd(i.other.passes, 0);
+    @(negedge clk);
+    i.b = 0;
+    j.b = 1;
+    j.other.check_prop();
+    i.waiter.check_prop();
+    i.waiter.check_prop();
+    i.other.check_prop();
+    @(negedge clk);
+    `checkd(i.waiter.failures, 0);
+    @(negedge clk);
+    `checkd(i.waiter.failures, 2);
+    `checkd(i.other.failures, 1);
+    repeat (3) @(negedge clk);
+    `checkd(i.waiter.failures, 2);
+    `checkd(i.other.failures, 1);
+    `checkd(j.waiter.passes, 0);
+    `checkd(j.other.passes, 1);
+    `checkd(j.other.failures, 0);
     $write("*-* All Finished *-*\n");
     $finish;
   end

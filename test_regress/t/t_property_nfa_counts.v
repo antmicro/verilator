@@ -190,23 +190,38 @@ module t (
   else inst_goto_fail++;
 
   always @(negedge clk) begin
-    if (cyc == 12) begin
-      `checkd(imp_pass, 10);
+    // Check the settled outcomes on each clock that completes different kinds of attempt.
+    if (cyc == 2) begin
       `checkd(imp_fail, 1);
-      `checkd(chain_pass, 2);
+      `checkd(imp_pass, 1);
+    end
+    if (cyc == 3) begin
+      `checkd(chain_fail, 2);
+      `checkd(chain_pass, 1);
+    end
+    if (cyc == 4) begin
+      `checkd(large_imp_at_b, 3);
+    end
+    if (cyc == 12) begin
+      `checkd(imp_pass, 11);
+      `checkd(imp_fail, 1);
+      `checkd(chain_pass, 1);
       `checkd(chain_fail, 11);
-      `checkd(range_pass, 1);
+      // Two attempts match at the same tick, for both short and ring-buffer ranges.
+      `checkd(range_pass, 2);
       `checkd(range_fail, 10);
-      `checkd(range_cover, 1);
-      `checkd(large_pass, 1);
+      `checkd(range_cover, 2);
+      `checkd(large_pass, 2);
       `checkd(large_fail, 10);
-      `checkd(large_cover, 1);
-      `checkd(large_imp_at_b, 2);
-      `checkd(neg_fail_at_b, 1);
-      `checkd(neg_large_fail_at_b, 1);
+      `checkd(large_cover, 2);
+      // Two delayed nonvacuous successes plus the new vacuous attempt.
+      `checkd(large_imp_at_b, 3);
+      `checkd(neg_fail_at_b, 2);
+      `checkd(neg_large_fail_at_b, 2);
+      // At the target tick, two inner attempts reject and one matches.
       `checkd(neg_chain_pass, 2);
-      `checkd(neg_chain_fail, 2);
-      `checkd(neg_chain_cover, 1);
+      `checkd(neg_chain_fail, 1);
+      `checkd(neg_chain_cover, 2);
       `checkd(neg_imp_pass, 2);
       `checkd(vacuous_pass, 12);
       `checkd(negated_vacuous_pass, 12);

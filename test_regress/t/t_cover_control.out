@@ -77,12 +77,12 @@
               `stop;
           end
         
-%000005   always @(posedge clk) begin
--000005  point: type=line comment=block hier=top.t
-%000005     cyc <= cyc + 1;
--000005  point: type=line comment=block hier=top.t
-%000005     toggler <= cyc[0];
--000005  point: type=line comment=block hier=top.t
+%000004   always @(posedge clk) begin
+-000004  point: type=line comment=block hier=top.t
+%000004     cyc <= cyc + 1;
+-000004  point: type=line comment=block hier=top.t
+%000004     toggler <= cyc[0];
+-000004  point: type=line comment=block hier=top.t
             // Counts before the last reset are dropped
 %000004     if (cyc == 1) status = pkg::reset_from_package();
 -000000  point: type=branch comment=if hier=top.t
@@ -105,8 +105,8 @@
 -000004  point: type=branch comment=else hier=top.t
 -000004  point: type=line comment=else hier=top.t
 %000004     if (cyc == 5) status = $coverage_control(`SV_COV_RESET, `SV_COV_ALL, `SV_COV_HIER, $root);
--000001  point: type=branch comment=if hier=top.t
--000001  point: type=line comment=if hier=top.t
+-000000  point: type=branch comment=if hier=top.t
+-000000  point: type=line comment=if hier=top.t
 -000004  point: type=branch comment=else hier=top.t
 -000004  point: type=line comment=else hier=top.t
 %000005     if (cyc >= 1 && cyc <= 5 && cyc != 3 && status != `EXPECTED) `stop;

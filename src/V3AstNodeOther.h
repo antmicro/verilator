@@ -1688,6 +1688,19 @@ class AstNetlist final : public AstNode {
     // @astgen ptr := m_nbaQueuep : Optional[AstVarScope]  // Global queue of NBAs (V3Delayed)
     // @astgen ptr := m_topScopep : Optional[AstTopScope]  // Singleton AstTopScope
     // @astgen ptr := m_stlFirstIterationp: Optional[AstVarScope]  // Settle first iteration flag
+public:
+    // Public VPI port and the canonical control storage shared by its inout network.
+    // These are populated after scoping, when each instance's backing net is known.
+    struct ForceAlias final {
+        const AstScope* portScopep;
+        const AstVar* portp;
+        const AstScope* controlScopep;
+        const AstVar* enablep;
+        const AstVar* valuep;
+    };
+
+private:
+    std::vector<ForceAlias> m_forceAliases;
     VTimescale m_timeunit;  // Global time unit
     VTimescale m_timeprecision;  // Global time precision
     std::string m_resolvedTopModuleName;  // Selected design top before wrapping under $root
@@ -1711,6 +1724,8 @@ class AstNetlist final : public AstNode {
     std::vector<std::vector<uint32_t>> m_hierInoutPaths;  // V3LinkDot to V3Inst
 public:
     AstNetlist();
+    void addForceAlias(const ForceAlias& alias) { m_forceAliases.push_back(alias); }
+    const std::vector<ForceAlias>& forceAliases() const { return m_forceAliases; }
     ASTGEN_MEMBERS_AstNetlist;
     uint32_t addHierInoutPath(std::vector<uint32_t> path) {
         m_hierInoutPaths.emplace_back(std::move(path));
@@ -2516,6 +2531,8 @@ class AstVar final : public AstNode {
     // @astgen ptr := m_sensIfacep : Optional[AstNodeModule]  // Interface or module type to which
     //                                                      reads from this var are sensitive
     // @astgen ptr := m_forceRdVarp : Optional[AstVar]  // [AfterForce] Generated force read signal
+    // @astgen ptr := m_forceTargetp : Optional[AstVar] // [Tristate->linkDotScope] Collapsed force
+    // target
     // @astgen ptr := m_forceEnVarp : Optional[AstVar]  // [AfterForce] Generated force enable
     // @astgen ptr := m_forceValVarp : Optional[AstVar]  // [AfterForce] Generated force value
 
@@ -2874,6 +2891,8 @@ public:
     bool hasCollapsedOutputForce() const { return m_hasCollapsedOutputForce; }
     void setCollapsedOutputForce() { m_hasCollapsedOutputForce = true; }
     bool isForceable() const { return m_isForceable; }
+    AstVar* forceTargetp() const { return m_forceTargetp; }
+    void forceTargetp(AstVar* varp) { m_forceTargetp = varp; }
     AstVar* forceRdVarp() const { return m_forceRdVarp; }
     void forceRdVarp(AstVar* const nodep) { m_forceRdVarp = nodep; }
     AstVar* forceEnVarp() const { return m_forceEnVarp; }
@@ -3045,6 +3064,7 @@ public:
     static AstVar* scVarRecurse(AstNode* nodep);
 };
 class AstVarScope final : public AstNode {
+    // @astgen ptr := m_forceTargetp : Optional[AstVarScope] // Scoped VPI force target
     // A particular scoped usage of a variable
     // That is, as a module is used under multiple cells, we get a different
     // varscope for each var in the module
@@ -3069,6 +3089,8 @@ public:
         dtypeFrom(varp);
     }
     ASTGEN_MEMBERS_AstVarScope;
+    AstVarScope* forceTargetp() const { return m_forceTargetp; }
+    void forceTargetp(AstVarScope* vscp) { m_forceTargetp = vscp; }
     void cloneRelink() override {
         if (m_varp && m_varp->clonep()) {
             UASSERT(m_scopep->clonep(), "No clone cross link: " << this);

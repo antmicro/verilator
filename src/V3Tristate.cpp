@@ -599,6 +599,8 @@ class TristateVisitor final : public TristateBaseVisitor {
 
     std::map<AstVar*, AstVar*> m_forceEnVars;  // Resolved enables of collapsed, forced nets
 
+    std::map<AstVar*, AstVar*> m_forceDataVars;  // Shared targets behind public ports
+
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
 
@@ -3314,6 +3316,13 @@ class TristateVisitor final : public TristateBaseVisitor {
         enableRefp->name(enp->name());
         return enableRefp;
     }
+    void retargetForceData(AstNodeExpr* lhsp) {
+        AstNodeVarRef* const refp = VN_AS(lhsp, NodeVarRef);
+        const auto it = m_forceDataVars.find(refp->varp());
+        if (it == m_forceDataVars.end()) return;
+        refp->varp(it->second);
+        refp->name(it->second->name());
+    }
     void visit(AstAssignForce* nodep) override {
         AstVar* const enp = forceEnablep(nodep->lhsp());
         if (!enp) {
@@ -3333,6 +3342,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             nodep->rhsp()->user1p(nullptr);
             nodep->addNextHere(
                 new AstAssignForce{nodep->fileline(), newEnableLhsp(nodep->lhsp(), enp), maskp});
+            retargetForceData(nodep->lhsp());
         }
     }
     void visit(AstRelease* nodep) override {
@@ -3340,6 +3350,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (!m_graphing) {
                 nodep->addNextHere(
                     new AstRelease{nodep->fileline(), newEnableLhsp(nodep->lhsp(), enp)});
+                retargetForceData(nodep->lhsp());
             }
         } else {
             visit(static_cast<AstNode*>(nodep));
@@ -3470,16 +3481,16 @@ class TristateVisitor final : public TristateBaseVisitor {
         checkUnhandled(nodep);
     }
 
-    void prepareForceNet(AstVar* varp) {
+    void prepareForceNet(AstVar* varp, bool publicPort) {
         varp->setForcedByCode();
-        // The resolved signal can be the force target even when the HDL named a port.
-        // Expose the effective, forced value to VPI just as V3LinkLValue does.
-        if (v3Global.opt.vpi() && (varp->isSigPublic() || varp->isSigModPublic())) {
-            varp->setForceable();
-        }
+        const bool publicVpi
+            = v3Global.opt.vpi() && (varp->isSigPublic() || varp->isSigModPublic());
+        if (publicVpi) varp->setForceable();
         AstNodeModule* const ownerp = findParentModule(varp);
+        const bool child
+            = (varp->isInout() || varp->hasCollapsedOutputForce()) && !ownerp->isTop();
         AstVar* enp;
-        if ((varp->isInout() || varp->hasCollapsedOutputForce()) && !ownerp->isTop()) {
+        if (child) {
             enp = new AstVar{varp->fileline(), VVarType::MODULETEMP,
                              varp->name() + "__VforceSenseEn", varp->dtypep()};
             ownerp->addStmtsp(enp);
@@ -3489,6 +3500,20 @@ class TristateVisitor final : public TristateBaseVisitor {
         enp->isContinuously(true);
         enp->setForcedByCode();
         m_forceEnVars.emplace(varp, enp);
+
+        if (!publicPort) return;
+        // Public ports keep local deposit storage. Only the target of a force is collapsed.
+        AstVar* targetp = varp;
+        if (child) {
+            targetp = new AstVar{varp->fileline(), VVarType::MODULETEMP,
+                                 varp->name() + "__VforceTarget", varp->dtypep()};
+            ownerp->addStmtsp(targetp);
+            if (publicVpi) varp->forceTargetp(targetp);
+        }
+        targetp->isContinuously(true);
+        targetp->setForcedByCode();
+        if (v3Global.opt.vpi()) targetp->setForceable();
+        m_forceDataVars.emplace(varp, targetp);
     }
 
     // A force on either side of a collapsed inout acts on both the resolved value and
@@ -3622,12 +3647,28 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstNodeVarRef* const refp = VN_CAST(forcep->lhsp(), NodeVarRef);
             if (refp && neighbors.count(refp->varp())) work.push_back(refp->varp());
         });
-        for (size_t i = 0; i < work.size(); ++i) {
-            AstVar* const varp = work[i];
-            if (m_forceEnVars.count(varp)) continue;
-            if (outputPorts.count(varp)) varp->setCollapsedOutputForce();
-            prepareForceNet(varp);
-            for (AstVar* const neighborp : neighbors[varp]) work.push_back(neighborp);
+        if (v3Global.opt.vpi()) {
+            for (const auto& entry : neighbors) {
+                if (entry.first->isForceable()) work.push_back(entry.first);
+            }
+        }
+        std::set<AstVar*> visited;
+        for (AstVar* const seedp : work) {
+            if (!visited.insert(seedp).second) continue;
+            std::vector<AstVar*> component{seedp};
+            bool publicPort = false;
+            for (size_t i = 0; i < component.size(); ++i) {
+                AstVar* const varp = component[i];
+                if (outputPorts.count(varp)) varp->setCollapsedOutputForce();
+                if ((varp->isInout() || varp->hasCollapsedOutputForce())
+                    && varp->isSigUserRWPublic() && !findParentModule(varp)->isTop()) {
+                    publicPort = true;
+                }
+                for (AstVar* const nextp : neighbors.at(varp)) {
+                    if (visited.insert(nextp).second) component.push_back(nextp);
+                }
+            }
+            for (AstVar* const varp : component) prepareForceNet(varp, publicPort);
         }
         for (AstPin* const pinp : directionalPins) {
             AstVar* const portp = pinp->modVarp();
@@ -3640,7 +3681,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 if (const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef)) {
                     AstVar* const actualp = refp->varp();
                     if (actualp->isForced() && !m_forceEnVars.count(actualp)) {
-                        prepareForceNet(actualp);
+                        prepareForceNet(actualp, false);
                     }
                 }
                 assignp = V3Inst::pinReconnectSimple(pinp, cellp, true, true);
@@ -3653,7 +3694,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 cellp->addNextHere(netp);
                 pinp->exprp(new AstVarRef{pinp->fileline(), netp, VAccess::WRITE});
             }
-            prepareForceNet(netp);
+            prepareForceNet(netp, m_forceDataVars.count(portp));
             if (assignp) {
                 std::vector<AstVarRef*> reads;
                 assignp->rhsp()->foreach([&](AstVarRef* refp) {
@@ -3679,6 +3720,14 @@ class TristateVisitor final : public TristateBaseVisitor {
                 = new AstAlias{fl, new AstVarRef{fl, m_forceEnVars.at(actualp), VAccess::WRITE}};
             aliasp->addItemsp(newVarXRef(fl, it->second, cellp->name(), VAccess::READ, ""));
             aliases.emplace_back(findParentModule(cellp), aliasp);
+            const auto dataIt = m_forceDataVars.find(pinp->modVarp());
+            if (dataIt != m_forceDataVars.end()) {
+                AstAlias* const dataAliasp = new AstAlias{
+                    fl, newVarXRef(fl, dataIt->second, cellp->name(), VAccess::READ, "")};
+                dataAliasp->addItemsp(
+                    new AstVarRef{fl, m_forceDataVars.at(actualp), VAccess::WRITE});
+                aliases.emplace_back(findParentModule(cellp), dataAliasp);
+            }
         }
     }
 

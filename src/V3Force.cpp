@@ -1704,4 +1704,17 @@ void V3Force::forceAndAssignAll(AstNetlist* nodep) {
     ForceState::BuiltVarScopeSet forceRdUpdateBuilt;
     forceAllImpl(nodep, helperVars, permanentlyProtected, forceRdUpdateBuilt);
     assignAllImpl(nodep, helperVars, permanentlyProtected, forceRdUpdateBuilt);
+    // Keep only the public controls. A private backing net may be optimized away.
+    nodep->foreach([nodep](AstVarScope* vscp) {
+        if (AstVarScope* const targetp = vscp->forceTargetp()) {
+            if (v3Global.opt.vpi()) {
+                AstVar* const varp = targetp->varp();
+                UASSERT_OBJ(varp->forceEnVarp() && varp->forceValVarp(), varp,
+                            "Missing force controls");
+                nodep->addForceAlias({vscp->scopep(), vscp->varp(), targetp->scopep(),
+                                      varp->forceEnVarp(), varp->forceValVarp()});
+            }
+            vscp->forceTargetp(nullptr);
+        }
+    });
 }

@@ -2519,8 +2519,8 @@ static V3TaskConnects connectArgs(T_Ref* nodep, const AstNode* calleep, AstNode*
                 reorganize = true;
             }
         } else {  // By pin number
-            if (calleep->prettyName() == "randomize") {
-                // Arguments to randomize() are special, will be handled in V3Randomize
+            if (!tpinnum && calleep->prettyName() == "randomize") {
+                // Source-level field arguments are consumed before the generated solve has ports.
             } else if (ppinnum >= tpinnum) {
                 if (sformatp) {
                     tconnects.emplace_back(sformatp, static_cast<AstArg*>(nullptr));

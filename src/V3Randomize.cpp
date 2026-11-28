@@ -2050,6 +2050,10 @@ class RandomizeVisitor final : public VNVisitor {
                 return varp != nullptr;
             });
             if (!varp) return ifp;
+            // The owning randomization walks this property for pre/post callbacks.
+            if (handleClassp(varp)) {
+                callp->addArgsp(new AstArg{fl, "", new AstConst{fl, AstConst::BitFalse{}}});
+            }
             return wrapIfRandMode(VN_AS(m_modp, Class), varp, ifp);
         } else if (AstDynArrayDType* const dynarrayDtp = VN_CAST(memberDtp, DynArrayDType)) {
             return createArrayForeachLoop(fl, dynarrayDtp, exprp, outputVarp);
@@ -2581,6 +2585,9 @@ class RandomizeVisitor final : public VNVisitor {
                           : new AstMethodCall{
                                 fl, new AstVarRef{fl, classp, memberVarp, VAccess::WRITE},
                                 "randomize"};
+                if (!memberVarp->globalConstrained()) {
+                    callp->addArgsp(new AstArg{fl, "", new AstConst{fl, AstConst::BitFalse{}}});
+                }
                 callp->taskp(memberFuncp);
                 callp->dtypeFrom(memberFuncp);
                 AstVarRef* const basicFvarRefReadp = basicFvarRefp->cloneTree(false);
@@ -2902,13 +2909,28 @@ class RandomizeVisitor final : public VNVisitor {
         AstFunc* const randomizep = V3Randomize::newRandomizeFunc(m_memberMap, nodep);
         AstVar* const fvarp = randomizep->fvarp();
         AstVar* const randModeVarp = RandModeVars::randModeVarp(nodep);
-        addPrePostCall(nodep, randomizep, "pre_randomize");
+        // An independent child solve may be part of an enclosing randomization.
+        // The enclosing traversal invokes the callbacks on enabled members (IEEE 1800-2023 18.6.2).
+        AstVar* const callbacksp
+            = new AstVar{fl, VVarType::MEMBER, "__VrunCallbacks", VFlagBitPacked{}, 1};
+        // A class without callbacks still implements the same virtual signature.
+        callbacksp->fileline(new FileLine{fl});
+        callbacksp->fileline()->warnOff(V3ErrorCode::UNUSEDSIGNAL, true);
+        callbacksp->direction(VDirection::INPUT);
+        callbacksp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        callbacksp->funcLocal(true);
+        callbacksp->valuep(new AstConst{fl, AstConst::BitTrue{}});
+        randomizep->addDeclsp(callbacksp);
 
-        // Call nested pre_randomize on rand class-type members (IEEE 18.4.1)
+        AstNodeStmt* prep = newPrePostCall(nodep, "pre_randomize");
         if (classHasRandClassMembers(nodep)) {
             AstTask* const preTaskp = getCreateNestedCallbackTask(nodep, "pre");
             populateNestedCallbackTask(preTaskp, nodep, "pre_randomize");
-            randomizep->addStmtsp(newNestedCallbackCall(randomizep, preTaskp));
+            prep = AstNode::addNextNull(prep, newNestedCallbackCall(randomizep, preTaskp));
+        }
+        if (prep) {
+            randomizep->addStmtsp(
+                new AstIf{fl, new AstVarRef{fl, callbacksp, VAccess::READ}, prep});
         }
         randomizep->addStmtsp(newSnapshotCall(randomizep, nodep, false));
 
@@ -2952,7 +2974,10 @@ class RandomizeVisitor final : public VNVisitor {
             postp = newNestedCallbackCall(randomizep, postTaskp);
         }
         postp = AstNode::addNextNull(postp, newPrePostCall(nodep, "post_randomize"));
-        addPostRandomizeStmts(randomizep, postp);
+        if (postp) {
+            addPostRandomizeStmts(
+                randomizep, new AstIf{fl, new AstVarRef{fl, callbacksp, VAccess::READ}, postp});
+        }
         addFailedRandomizeStmts(randomizep, nodep);
         m_activeClasses.erase(nodep);
     }
@@ -3231,6 +3256,8 @@ class RandomizeVisitor final : public VNVisitor {
             UINFOTREE(9, randomizeFuncp, "", "std::rnd-func");
             return;
         }
+        // Child calls in the generated basic method already have their callback flag and null guard.
+        if (m_ftaskp && m_ftaskp->name() == BASIC_RANDOMIZE_FUNC_NAME) return;
         handleRandomizeArgs(nodep);
 
         AstWith* const withp = nodep->withp();

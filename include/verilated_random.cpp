@@ -2469,6 +2469,7 @@ void VlRandomizer::clearConstraints() {
     m_rowRuleOperands.clear();
     m_rowOperands.clear();
     m_nextRowRule = 0;
+    m_referencedSizes.clear();
     m_constraints.clear();
     m_constraintVarNames.clear();
     m_constraintVarEnds.clear();

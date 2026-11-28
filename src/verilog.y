@@ -4335,7 +4335,7 @@ system_t_stmt_call<nodeStmtp>:  // IEEE: part of system_tf_call (as task returni
         |       yD_STACKTRACE parenE                    { $$ = new AstStackTraceT{$1}; }
         |       yD_SYSTEM '(' expr ')'                  { $$ = new AstSystemT{$1, $3}; }
         //
-        |       yD_EXIT parenE                          { $$ = new AstFinish{$1}; }
+        |       yD_EXIT parenE                          { $$ = new AstProgramExit{$1}; v3Global.setHasProgramExit(); }
         //
         |       yD_FCLOSE '(' expr ')'                  { $$ = new AstFClose{$1, $3}; }
         |       yD_FFLUSH parenE                        { $$ = new AstFFlush{$1, nullptr}; }

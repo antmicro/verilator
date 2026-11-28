@@ -113,6 +113,7 @@ class V3Global final {
                                             // (implies m_usesTiming)
     bool m_usesTiming = false;  // Design uses timing constructs
     bool m_usesForce = false;  // Design uses force/release statements
+    bool m_hasProgramExit = false;  // Parsed a program termination task
     bool m_usesZeroDelay = false;  // Design uses #0 delay (or non-constant delay)
     bool m_hasForceableSignals = false;  // Need to apply V3Force pass
     bool m_hasAssignDeassign = false;  // Need to apply V3Force pass for assign/deassign statements
@@ -204,6 +205,8 @@ public:
     void setUsesSuspendableExports() { m_usesSuspendableExports = true; }
     bool usesTiming() const { return m_usesTiming; }
     void setUsesTiming() { m_usesTiming = true; }
+    bool hasProgramExit() const { return m_hasProgramExit; }
+    void setHasProgramExit() { m_hasProgramExit = true; }
     bool usesZeroDelay() const { return m_usesZeroDelay; }
     void setUsesZeroDelay() { m_usesZeroDelay = true; }
     bool hasForceableSignals() const { return m_hasForceableSignals; }

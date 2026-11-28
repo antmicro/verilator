@@ -1173,6 +1173,16 @@ public:
     void timeunit(const VTimescale& flag) { m_timeunit = flag; }
     VTimescale timeunit() const { return m_timeunit; }
 };
+class AstProgramExit final : public AstNodeStmt {
+public:
+    explicit AstProgramExit(FileLine* fl)
+        : ASTGEN_SUPER_ProgramExit(fl) {}
+    ASTGEN_MEMBERS_AstProgramExit;
+    bool isGateOptimizable() const override { return false; }
+    bool isPredictOptimizable() const override { return false; }
+    bool isPure() override { return false; }
+    bool isOutputter() override { return true; }
+};
 class AstRSBreak final : public AstNodeStmt {
     // randsequence break
 public:

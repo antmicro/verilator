@@ -3805,8 +3805,8 @@ class SolverSmtLowering final : public V3SolverLowering {
     }
 
     struct DistBucket final {
-        AstNodeExpr* rangep;  // A single value or an InsideRange
-        AstNodeExpr* weightExprp;  // Effective 64-bit weight (range weight scaled by size)
+        const AstDistItem* itemp;  // Original range and per-item weight
+        AstNodeExpr* weightExprp;  // Weight of all values in this bucket
     };
 
     // Non-zero-weight buckets with each weight extended to 64 bits.
@@ -3838,7 +3838,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                     weightExprp = new AstMul{fl, weightExprp, rangeSizep};
                 }
             }
-            buckets.push_back({ditemp->rangep(), weightExprp});
+            buckets.push_back({ditemp, weightExprp});
         }
         return buckets;
     }
@@ -3858,12 +3858,24 @@ class SolverSmtLowering final : public V3SolverLowering {
 
     // Hard constraint that the dist value stays inside the union of its ranges
     // (IEEE 1800-2023 18.5.3: values outside the set must never appear).
-    AstConstraintExpr* buildDistMembership(AstDist* distp,
-                                           const std::vector<DistBucket>& buckets) {
+    AstConstraintExpr* buildDistMembership(AstDist* distp, bool soft) {
         FileLine* const fl = distp->fileline();
         AstNodeExpr* unionExprp = nullptr;
-        for (const auto& bucket : buckets) {
-            AstNodeExpr* const memberp = newDistMembershipTerm(distp, bucket.rangep);
+        for (AstDistItem* const itemp : distp->itemspList()) {
+            AstNodeExpr* const weightp = itemp->weightp();
+            const AstConst* const cp = VN_CAST(weightp, Const);
+            // A zero-weight item cannot supply a value. In a source soft its operands still
+            // identify the constraint for disable soft (IEEE 1800-2023 18.5.13.2).
+            if (cp && cp->isZero() && !soft) continue;
+            AstNodeExpr* memberp = newDistMembershipTerm(distp, itemp->rangep());
+            if (!cp || cp->isZero()) {
+                AstNeq* const nzp
+                    = new AstNeq{fl, weightp->cloneTreePure(false),
+                                 new AstConst{fl, AstConst::WidthedValue{}, weightp->width(), 0}};
+                nzp->user1(weightp->user1());
+                memberp = new AstLogAnd{fl, memberp, nzp};
+                memberp->user1(true);
+            }
             if (!unionExprp) {
                 unionExprp = memberp;
             } else {
@@ -4004,37 +4016,8 @@ class SolverSmtLowering final : public V3SolverLowering {
         return new AstConst{fl, AstConst::BitTrue{}, distBoundRefsRandVar(nodep)};
     }
 
-    // Membership union of the dist set, with runtime-zero weights excluded.
-    AstConstraintExpr* buildFrozenMembership(AstDist* distp,
-                                             const std::vector<DistBucket>& buckets) {
-        FileLine* const fl = distp->fileline();
-        AstNodeExpr* unionExprp = nullptr;
-        for (const auto& bucket : buckets) {
-            AstNodeExpr* termp = newDistMembershipTerm(distp, bucket.rangep);
-            // A weight that is zero only at runtime excludes the bucket's values too.
-            const bool runtimeWeight
-                = bucket.weightExprp->exists([](const AstNodeVarRef*) { return true; });
-            if (runtimeWeight) {
-                AstNeq* const nzp = new AstNeq{fl, bucket.weightExprp->cloneTreePure(false),
-                                               new AstConst{fl, AstConst::Unsized64{}, 0}};
-                nzp->user1(true);
-                termp = new AstLogAnd{fl, termp, nzp};
-                termp->user1(true);
-            }
-            if (unionExprp) {
-                unionExprp = new AstLogOr{fl, unionExprp, termp};
-                unionExprp->user1(true);
-            } else {
-                unionExprp = termp;
-            }
-        }
-        return new AstConstraintExpr{fl, unionExprp};
-    }
-
-    // Weighted chain while the dist value can still be freshly drawn, membership
-    // once it is frozen; membership only when it can never be re-drawn.
+    // Draw only when the dist value can change. Hard membership applies in either case.
     AstNodeConstraintItem* gateFrozenDist(AstNodeConstraintItem* chainp, AstDist* distp,
-                                          const std::vector<DistBucket>& buckets,
                                           AstVar* randModeVarp) {
         FileLine* const fl = distp->fileline();
         AstNodeExpr* gatep = newDistGate(distp->exprp(), randModeVarp, fl);
@@ -4043,9 +4026,9 @@ class SolverSmtLowering final : public V3SolverLowering {
             VL_DO_DANGLING(pushDeletep(gatep), gatep);
             if (drawable) return chainp;
             VL_DO_DANGLING(pushDeletep(chainp), chainp);
-            return buildFrozenMembership(distp, buckets);
+            return nullptr;
         }
-        return new AstConstraintIf{fl, gatep, chainp, buildFrozenMembership(distp, buckets)};
+        return new AstConstraintIf{fl, gatep, chainp, nullptr};
     }
 
     AstNodeExpr* newUniformRangePick(AstDist* distp, const AstInsideRange* irp) {
@@ -4093,7 +4076,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstNodeExpr* chainp = nullptr;
         for (int i = static_cast<int>(buckets.size()) - 1; i >= 0; --i) {
             AstNodeExpr* constraintExprp;
-            const AstInsideRange* const irp = VN_CAST(buckets[i].rangep, InsideRange);
+            const AstInsideRange* const irp = VN_CAST(buckets[i].itemp->rangep(), InsideRange);
             if (irp && (distBoundRefsRandVar(irp->lhsp()) || distBoundRefsRandVar(irp->rhsp()))) {
                 constraintExprp = newDistRangeMembership(distp, irp);
             } else if (irp) {
@@ -4101,8 +4084,8 @@ class SolverSmtLowering final : public V3SolverLowering {
             } else {
                 AstNodeExpr* const distExprCopyp = distp->exprp()->cloneTreePure(false);
                 distExprCopyp->user1(true);
-                constraintExprp
-                    = new AstEq{fl, distExprCopyp, buckets[i].rangep->cloneTreePure(false)};
+                constraintExprp = new AstEq{fl, distExprCopyp,
+                                            buckets[i].itemp->rangep()->cloneTreePure(false)};
                 constraintExprp->user1(true);
             }
             if (!chainp) {
@@ -4176,15 +4159,15 @@ class SolverSmtLowering final : public V3SolverLowering {
             std::vector<DistBucket> buckets = collectDistBuckets(distp);
 
             if (buckets.empty()) {
-                // All weights are zero: dist is vacuously true (unconstrained)
-                AstConstraintExpr* const truep
-                    = new AstConstraintExpr{fl, new AstConst{fl, AstConst::BitTrue{}}};
-                constrExprp->replaceWith(truep);
-                VL_DO_DANGLING(pushDeletep(constrExprp), constrExprp);
+                // No value has a positive weight (IEEE 1800-2023 18.5.3).
+                AstNodeExpr* const exprp = constrExprp->exprp();
+                exprp->replaceWith(new AstConst{fl, AstConst::BitFalse{}});
+                VL_DO_DANGLING(pushDeletep(exprp), exprp);
                 continue;
             }
 
-            AstConstraintExpr* const membershipp = buildDistMembership(distp, buckets);
+            AstConstraintExpr* const membershipp
+                = buildDistMembership(distp, constrExprp->isSoft());
             membershipp->isSoft(constrExprp->isSoft());
 
             // Build totalWeight expression: w[0] + w[1] + ... + w[N-1]
@@ -4257,13 +4240,10 @@ class SolverSmtLowering final : public V3SolverLowering {
                 choicep->exprp(exprp);
                 choicep->isSoft(true);
             }
-            AstNodeConstraintItem* const chainp
-                = gateFrozenDist(choicep, distp, buckets, randModeVarp);
-
-            constrExprp->replaceWith(chainp);
+            AstNodeConstraintItem* const chainp = gateFrozenDist(choicep, distp, randModeVarp);
+            if (chainp) static_cast<AstNodeConstraintItem*>(membershipp)->addNext(chainp);
+            constrExprp->replaceWith(membershipp);
             VL_DO_DANGLING(pushDeletep(constrExprp), constrExprp);
-            // Hard membership precedes the soft bucket chain in the constraint list.
-            chainp->addHereThisAsNext(membershipp);
 
             // Clean up nodes used only as clone templates (never inserted into tree)
             for (auto& bucket : buckets) {

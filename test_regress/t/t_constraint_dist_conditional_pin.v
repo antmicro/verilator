@@ -15,6 +15,7 @@ class Item;
   rand bit gate;
   rand bit [3:0] a[3];
   bit pick;
+  bit weight;
   bit [3:0] wanted;
   constraint c {
     if (gate) {
@@ -22,7 +23,8 @@ class Item;
         x dist {
           [1 : 4] :/ 9,
           [8 : 10] :/ 1,
-          10 := 0
+          10 := 0,
+          12 := weight
         };
         x != 3;
       } else {
@@ -62,6 +64,12 @@ module t;
         end
       end
     end
+    obj.pick = 1;
+    obj.weight = 1;
+    obj.wanted = 12;
+    ok = obj.randomize() with {gate == 1;};
+    `checkd(ok, 1);
+    `checkd(obj.x, 12);
     obj.wanted = 0;
     ok = obj.randomize() with {
       gate == 0;

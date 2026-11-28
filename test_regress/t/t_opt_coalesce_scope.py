@@ -15,6 +15,6 @@ test.compile(verilator_flags2=['--binary', '--stats'])
 
 test.execute()
 
-test.file_grep(test.stats, r'Optimizations, Coalesced references\s+(\d+)', 0)
+test.file_grep(test.stats, r'Optimizations, Coalesced cross-scope references\s+(\d+)', 0)
 
 test.passes()

@@ -1003,6 +1003,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(COVERGROUP_INCREMENT_BIN,           "incrementBin",           false,  CLEAN,  false,      "r") \
     macro(COVERGROUP_INIT,                    "init",                   false,  CLEAN,  false,      "r+") \
     macro(COVERGROUP_INST_P,                  "p",                      PURE,   CLEAN,  false,      "") \
+    macro(COVERGROUP_LEND_ITEM_OPTIONS,       "lendOptions",            false,  CLEAN,  false,      "rrrr") \
     macro(COVERGROUP_LEND_WEIGHT,             "lendWeight",             false,  CLEAN,  false,      "rr") \
     macro(COVERGROUP_MERGED_COVERAGE,         "mergedCoverage",         false,  CLEAN,  false,      "r") \
     macro(COVERGROUP_RECORD_HIT,              "recordHit",              false,  CLEAN,  false,      "r") \

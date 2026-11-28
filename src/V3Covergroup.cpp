@@ -416,6 +416,8 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                 member = "merge_instances";
                 m_cgMergeInstances = !constp->num().isEqZero();
                 mergeSet = true;
+            } else if (optp->optType() == VCoverOptionType::COMMENT) {
+                member = "comment";
             } else if (optp->optType() == VCoverOptionType::GET_INST_COVERAGE) {
                 member = "get_inst_coverage";
             } else {
@@ -467,11 +469,9 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         return typeWeight;
     }
 
-    // Configure an item's option.weight, its weight in instance coverage (IEEE 1800-2023
-    // 19.11), and, if the covergroup may merge its instances, its type_option.weight, its
-    // weight in type coverage then (19.11.3).
-    void lendItemWeight(FileLine* fl, AstNodeFuncCovItem* itemp, AstVar* itemVarp,
-                        AstNode* optionsp) {
+    // Lend live instance options for coverage computation and database metadata.
+    void lendItemOptions(FileLine* fl, AstNodeFuncCovItem* itemp, AstVar* itemVarp,
+                         AstNode* optionsp) {
         FileLine* weightFl = fl;
         for (AstNode* const nodep : VNList<AstNode>{optionsp}) {
             const AstCoverOption* const optp = VN_AS(nodep, CoverOption);
@@ -482,22 +482,32 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         }
         // Keep the runtime item linked to its real option.weight member.  Procedural writes then
         // update coverage without a special assignment rewrite.
-        AstCExpr* const weightAddrp = new AstCExpr{fl, "&"};
-        weightAddrp->add(newOptionSel(fl, itemp->optionVarp(), "weight", VAccess::READ));
-        m_constructorp->addStmtsp(itemCall(fl, itemVarp, VCMethod::COVERGROUP_LEND_WEIGHT,
-                                           {weightAddrp, fileLineDebug(weightFl)})
-                                      ->makeStmt());
+        const auto addressOf = [&](AstVar* varp, const char* member) {
+            AstCExpr* const addrp = new AstCExpr{fl, "&"};
+            addrp->add(newOptionSel(fl, varp, member, VAccess::READ));
+            return addrp;
+        };
+        m_constructorp->addStmtsp(
+            itemCall(fl, itemVarp, VCMethod::COVERGROUP_LEND_ITEM_OPTIONS,
+                     {addressOf(itemp->optionVarp(), "weight"), fileLineDebug(weightFl),
+                      addressOf(itemp->optionVarp(), "comment"),
+                      addressOf(optionVar(false), "comment")})
+                ->makeStmt());
     }
 
-    void generateItemWeight(FileLine* fl, AstNodeFuncCovItem* itemp, AstVar* itemVarp,
-                            AstNode* optionsp) {
+    void generateItemOptions(FileLine* fl, AstNodeFuncCovItem* itemp, AstVar* itemVarp,
+                             AstNode* optionsp) {
         for (AstNode* const nodep : VNList<AstNode>{optionsp}) {
             const AstCoverOption* const optp = VN_AS(nodep, CoverOption);
-            if (!(optp->optType() == VCoverOptionType::WEIGHT)) continue;
+            const bool comment
+                = optp->optType() == VCoverOptionType::COMMENT && !optp->typeOption();
+            if (!comment && !(optp->optType() == VCoverOptionType::WEIGHT)) continue;
             if (!optp->typeOption()) {
-                m_constructorp->addStmtsp(new AstAssign{
-                    fl, newOptionSel(fl, itemp->optionVarp(), "weight", VAccess::WRITE),
-                    optp->valuep()->cloneTree(false)});
+                m_constructorp->addStmtsp(
+                    new AstAssign{fl,
+                                  newOptionSel(fl, itemp->optionVarp(),
+                                               comment ? "comment" : "weight", VAccess::WRITE),
+                                  optp->valuep()->cloneTree(false)});
             } else if (m_cgMayMerge) {
                 // V3Width left type_option.weight a non-negative constant
                 m_constructorp->addStmtsp(itemCall(fl, itemVarp, VCMethod::COVERGROUP_TYPE_WEIGHT,
@@ -895,7 +905,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         autoBinMaxOut = -1;  // -1 = not set at coverpoint level
         for (AstNode* const optionp : VNList<AstNode>{optionsp}) {
             AstCoverOption* const optp = VN_AS(optionp, CoverOption);
-            // Weights may be non-constant; generateItemWeight() handles them.  A cross keeps
+            // Weights may be non-constant; generateItemOptions() handles them.  A cross keeps
             // its unsupported options, which V3LinkParse warned of.
             if (!(optp->optType() == VCoverOptionType::AT_LEAST
                   || optp->optType() == VCoverOptionType::AUTO_BIN_MAX)) {
@@ -2337,8 +2347,8 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         m_cpBins.at(cpVarp).crossed = crossFed;
         // Create the runtime in the instance node first; everything below configures it.
         m_constructorp->addStmtsp(makeItemCreate(fl, cpVarp, VCMethod::COVERGROUP_ADD_COVERPOINT));
-        generateItemWeight(fl, coverpointp, cpVarp, coverpointp->optionsp());
-        lendItemWeight(fl, coverpointp, cpVarp, coverpointp->optionsp());
+        generateItemOptions(fl, coverpointp, cpVarp, coverpointp->optionsp());
+        lendItemOptions(fl, coverpointp, cpVarp, coverpointp->optionsp());
 
         // A cross reads this coverpoint's hit list, so clear it at the start of the
         // coverpoint's sample() contribution (before any incrementBin appends to it), even
@@ -3949,8 +3959,8 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         m_constructorp->addStmtsp(makeItemCreate(fl, cxVarp,
                                                  dynamic ? VCMethod::COVERGROUP_ADD_CROSS_DYN
                                                          : VCMethod::COVERGROUP_ADD_CROSS));
-        generateItemWeight(fl, crossp, cxVarp, crossp->optionsp());
-        lendItemWeight(fl, crossp, cxVarp, crossp->optionsp());
+        generateItemOptions(fl, crossp, cxVarp, crossp->optionsp());
+        lendItemOptions(fl, crossp, cxVarp, crossp->optionsp());
         int atLeastValue;
         int autoBinMax;  // Not a cross option
         extractItemOptions(crossp->optionsp(), atLeastValue, autoBinMax);

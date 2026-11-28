@@ -2557,7 +2557,11 @@ class WidthVisitor final : public VNVisitor {
         UASSERT_OBJ(cgClassp && cgClassp->isCovergroup(), nodep,
                     "Covergroup option is not under a covergroup class");
 
-        // V3Covergroup stores the weight into the covergroup's option or type_option
+        // V3Covergroup stores the instance comment and weights in the option structures.
+        if (nodep->optType() == VCoverOptionType::COMMENT && !nodep->typeOption()) {
+            iterateCheckString(nodep, "comment", nodep->valuep(), BOTH);
+            return;
+        }
         if (nodep->optType() == VCoverOptionType::WEIGHT) {
             widthCoverWeight(nodep);
             return;
@@ -2607,12 +2611,16 @@ class WidthVisitor final : public VNVisitor {
                                         " to bins");
             }
         }
-        // Add more options here as needed (goal, per_instance, comment)
+        // Add more options here as needed (goal, per_instance)
 
         // Delete the assignment node (we've extracted the value)
         VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
     }
     void visit(AstCoverOption* nodep) override {
+        if (nodep->optType() == VCoverOptionType::COMMENT && !nodep->typeOption()) {
+            iterateCheckString(nodep, "comment", nodep->valuep(), BOTH);
+            return;
+        }
         if (nodep->optType() == VCoverOptionType::WEIGHT) {
             widthCoverWeight(nodep);
             return;

@@ -162,7 +162,8 @@ public:
     // constraints into randomizeFuncp, and return the solver result. stdrandp
     // is the module's std::randomize generator.
     virtual AstNodeExpr* lowerStdRandomizeWith(AstNodeFTaskRef* nodep, AstFunc* randomizeFuncp,
-                                               AstNode* capturedTreep, AstVar* stdrandp)
+                                               AstNode* capturedTreep, AstVar* stdrandp,
+                                               AstNodeStmt* basicStmtsp)
         = 0;
     // randomize(null): add the constraint check to funcp, and return its result
     virtual AstNodeExpr* lowerCheckOnly(AstClass* classp, AstFunc* funcp) = 0;

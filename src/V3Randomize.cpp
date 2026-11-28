@@ -2974,17 +2974,16 @@ class RandomizeVisitor final : public VNVisitor {
                                       new AstVarRef{fl, prevVarp, VAccess::READ}});
                 }
 
-                const size_t width = exprp->width();
-                basicMethodp->addPinsp(
-                    new AstVarRef{exprp->fileline(), refvarp, VAccess::READWRITE});
-
-                basicMethodp->addPinsp(
-                    new AstConst{nodep->fileline(), AstConst::Unsized64{}, width});
-                // Enum elements are picked from the table of the item values
+                // The runtime randomizer recurses through every unpacked dimension.
                 AstNodeDType* leafDtp = exprp->dtypep()->skipRefToEnump();
                 while (leafDtp->isNonPackedArray()) {
                     leafDtp = leafDtp->subDTypep()->skipRefToEnump();
                 }
+                basicMethodp->addPinsp(
+                    new AstVarRef{exprp->fileline(), refvarp, VAccess::READWRITE});
+                basicMethodp->addPinsp(new AstConst{nodep->fileline(), AstConst::Unsized64{},
+                                                    static_cast<uint64_t>(leafDtp->width())});
+                // Enum elements are picked from the table of the item values
                 if (AstEnumDType* const enumDtp = VN_CAST(leafDtp, EnumDType)) {
                     basicMethodp->addPinsp(enumValueTabRefp(enumDtp));
                 }
@@ -3000,13 +2999,14 @@ class RandomizeVisitor final : public VNVisitor {
                                                  VAccess::READ},
                                    basicMethodp}});
             }
-            if (basicStmtsp) randomizeFuncp->addStmtsp(basicStmtsp);
+            if (!withp && basicStmtsp) randomizeFuncp->addStmtsp(basicStmtsp);
             if (withp) {
                 FileLine* const fl = nodep->fileline();
                 withCapturep = std::make_unique<CaptureVisitor>(withp->exprp(), m_modp, nullptr);
                 withCapturep->addFunctionArguments(randomizeFuncp);
                 AstNodeExpr* const solverCallp = m_solverp->lowerStdRandomizeWith(
-                    nodep, randomizeFuncp, withp->exprp()->unlinkFrBackWithNext(), stdrandp);
+                    nodep, randomizeFuncp, withp->exprp()->unlinkFrBackWithNext(), stdrandp,
+                    basicStmtsp);
                 AstVar* const fvarp = randomizeFuncp->fvarp();
                 AstNodeExpr* const andExprp
                     = new AstAnd{fl, new AstVarRef{fl, fvarp, VAccess::READ}, solverCallp};

@@ -5126,28 +5126,118 @@ public:
         if (randcStatep) randomizeFuncp->addStmtsp(newRandcStateCopyp(randcStatep, localGenp));
     }
     AstNodeExpr* lowerStdRandomizeWith(AstNodeFTaskRef* nodep, AstFunc* randomizeFuncp,
-                                       AstNode* capturedTreep, AstVar* stdrandp) override {
+                                       AstNode* capturedTreep, AstVar* stdrandp,
+                                       AstNodeStmt* basicStmtsp) override {
         FileLine* const fl = nodep->fileline();
-        // Clear old constraints and variables for std::randomize with clause
-        randomizeFuncp->addStmtsp(
-            implementConstraintsClearAll(randomizeFuncp->fileline(), stdrandp));
+        AstNodeModule* const modp = VN_AS(stdrandp->user2p(), NodeModule);
         AstBegin* const holderp = SmtUtil::newItemsHolderp(fl, capturedTreep);
-        lowerDistConstraints(randomizeFuncp, VN_AS(holderp->declsp(), NodeConstraintItem),
-                             nullptr);
-        AstBegin* const setupBlockp = new AstBegin{fl, "__Vsetup_constraints", holderp, true};
-        randomizeFuncp->addStmtsp(setupBlockp);
-        {
-            expandUniqueElementList(holderp->declsp());
-            ConstraintExprVisitor{
-                nullptr, m_memberMap,   holderp->declsp(),     setupBlockp,   stdrandp,
-                nullptr, m_writtenVars, &m_uniqueConstraintId, m_uniqueNames, nullptr};
-            SmtUtil::replaceWithLowered(holderp);
+        VInsertionSet<AstVar*> arrays;
+        AstNodeStmt* resizeStmtsp = nullptr;
+        std::vector<AstCMethodHard*> sizeMethods;
+        holderp->foreach([&](AstCMethodHard* methodp) {
+            if (methodp->method() != VCMethod::DYN_SIZE || SmtUtil::isSolveBeforeItem(methodp)) {
+                return;
+            }
+            const AstVarRef* const refp = VN_CAST(methodp->fromp(), VarRef);
+            if (!refp || !refp->varp()->isStdRandomizeArg()) return;
+            sizeMethods.push_back(methodp);
+            // An optional or unentered constraint alone must not activate an unbounded resize.
+            for (const AstNode* p = methodp->aboveLoopp(); p != holderp; p = p->aboveLoopp()) {
+                if (VN_IS(p, ConstraintIf) || VN_IS(p, ConstraintForeach) || VN_IS(p, LogIf)
+                    || VN_IS(p, LogOr) || VN_IS(p, Cond)) {
+                    return;
+                }
+                const AstConstraintExpr* const exprp = VN_CAST(p, ConstraintExpr);
+                if (exprp && exprp->isSoft()) return;
+            }
+            arrays.insert(refp->varp());
+        });
+        for (AstVar* const arrayp : arrays) {
+            AstVar* const sizep = new AstVar{fl, VVarType::BLOCKTEMP, SmtUtil::sizeVarName(arrayp),
+                                             arrayp->findIntDType()};
+            sizep->funcLocal(true);
+            sizep->user2p(modp);
+            randomizeFuncp->addDeclsp(sizep);
+            arrayp->user4p(sizep);
+            holderp->addDeclsp(createSizeGteZeroConstraint(fl, sizep));
+            const AstQueueDType* const queuep = VN_CAST(arrayp->dtypep()->skipRefp(), QueueDType);
+            if (queuep && queuep->boundp()) {
+                AstNodeExpr* const upperp = new AstLteS{
+                    fl, newSizeRef(fl, sizep),
+                    new AstConst{fl, static_cast<uint32_t>(queuep->boundConst()) + 1}};
+                upperp->user1(true);
+                holderp->addDeclsp(new AstConstraintExpr{fl, upperp});
+            }
+            AstCMethodHard* const resizep = new AstCMethodHard{
+                fl, new AstVarRef{fl, arrayp, VAccess::READWRITE}, VCMethod::DYN_RESIZE,
+                new AstVarRef{fl, sizep, VAccess::READ}};
+            resizep->dtypeSetVoid();
+            resizeStmtsp = AstNode::addNextNull(resizeStmtsp, resizep->makeStmt());
         }
+        for (AstCMethodHard* const methodp : sizeMethods) {
+            AstVar* const arrayp = VN_AS(methodp->fromp(), VarRef)->varp();
+            if (!arrays.exists(arrayp)) continue;
+            methodp->replaceWith(newSizeRef(fl, phaseSizeVar(arrayp)));
+            pushDeletep(methodp);
+        }
+
+        lowerDistConstraints(randomizeFuncp, VN_AS(holderp->declsp(), NodeConstraintItem), nullptr);
+        AstBegin* const setupBlockp = new AstBegin{fl, "__Vsetup_constraints", holderp, true};
+        randomizeFuncp->addStmtsp(implementConstraintsClearAll(fl, stdrandp));
+        if (!arrays.empty()) {
+            randomizeFuncp->addStmtsp(newSizePhasep(stdrandp, arrays));
+        } else if (basicStmtsp) {
+            randomizeFuncp->addStmtsp(basicStmtsp);
+        }
+        randomizeFuncp->addStmtsp(setupBlockp);
+        expandUniqueElementList(holderp->declsp());
+        ConstraintExprVisitor{
+            nullptr, m_memberMap, holderp->declsp(), setupBlockp, stdrandp, nullptr, m_writtenVars,
+            &m_uniqueConstraintId, m_uniqueNames, nullptr, &arrays};
+        SmtUtil::replaceWithLowered(holderp);
+
         AstCExpr* const solverCallp = new AstCExpr{fl};
         solverCallp->dtypeSetBit();
         solverCallp->add(new AstVarRef{fl, stdrandp, VAccess::READWRITE});
         solverCallp->add(".next()");
-        return solverCallp;
+        if (arrays.empty()) return solverCallp;
+
+        // IEEE 1800-2023 18.5.7.2: the element solve sees the selected sizes.
+        AstVar* const okp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vsize_ok",
+                                       nodep->findBasicDType(VBasicDTypeKwd::BIT)};
+        okp->funcLocal(true);
+        randomizeFuncp->addDeclsp(okp);
+        randomizeFuncp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, okp, VAccess::WRITE},
+                                                solverCallp->cloneTree(false)});
+        AstIf* const ifp = new AstIf{fl, new AstVarRef{fl, okp, VAccess::READ}, resizeStmtsp};
+        if (basicStmtsp) ifp->addThensp(basicStmtsp);
+        ifp->addThensp(implementConstraintsClearAll(fl, stdrandp));
+        ifp->addThensp(newSizePhasep(stdrandp));
+        AstBegin* const finalSetupp = setupBlockp->cloneTree(false);
+        finalSetupp->name(m_uniqueNames.get("__Velement_setup"));
+        ifp->addThensp(finalSetupp);
+        // Iterative constraints expand over the final bounds, not the pre-call contents.
+        setupBlockp->foreach([&](AstForeach* loopp) {
+            const AstVarRef* const refp = VN_CAST(loopp->headerp()->fromp(), VarRef);
+            if (refp && arrays.exists(refp->varp())) pushDeletep(loopp->unlinkFrBack());
+        });
+        setupBlockp->foreach([&](AstCMethodHard* methodp) {
+            if (methodp->method() != VCMethod::RANDOMIZER_UNIQUE) return;
+            const std::string name = VN_AS(methodp->pinsp(), Const)->num().toString();
+            for (AstVar* const arrayp : arrays) {
+                if (arrayp->name() == name) {
+                    pushDeletep(methodp->backp()->unlinkFrBack());
+                    break;
+                }
+            }
+        });
+        for (AstVar* const arrayp : arrays) {
+            ifp->addThensp(newPinSizeVariable(fl, arrayp, stdrandp));
+        }
+        ifp->addThensp(new AstAssign{fl, new AstVarRef{fl, okp, VAccess::WRITE}, solverCallp});
+        randomizeFuncp->addStmtsp(ifp);
+        randomizeFuncp->addStmtsp(newSizePhasep(stdrandp));
+        return new AstVarRef{fl, okp, VAccess::READ};
     }
     AstNodeExpr* lowerCheckOnly(AstClass* classp, AstFunc* funcp) override {
         FileLine* const fl = classp->fileline();

@@ -209,7 +209,7 @@ static const AstClass* foreignStaticClassp(const AstClass* classp, const AstVar*
 }
 
 // Class of a class handle, or of an array/assoc/queue of class handles, else nullptr
-static const AstClass* handleClassp(const AstVar* varp) {
+static AstClass* handleClassp(const AstVar* varp) {
     const AstNodeDType* dtypep = varp->dtypep()->skipRefp();
     while (const AstNodeDType* const subp = dtypep->subDTypep()) dtypep = subp->skipRefp();
     const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType);
@@ -1907,8 +1907,8 @@ class RandomizeVisitor final : public VNVisitor {
         UINFO(9, "created " << varp);
         return newp;
     }
-    AstNodeStmt* createArrayForeachLoop(FileLine* const fl, AstNodeDType* const dtypep,
-                                        AstNodeExpr* exprp, AstVar* const outputVarp) {
+    AstForeachHeader* newArrayHeader(FileLine* fl, AstNodeDType* dtypep, AstNodeExpr* exprp,
+                                     AstNodeExpr*& tempElementp) {
         AstNodeDType* tempDTypep = dtypep;
         AstVar* randLoopIndxp = nullptr;
         auto createLoopIndex = [&](AstNodeDType* tempDTypep) {
@@ -1923,7 +1923,6 @@ class RandomizeVisitor final : public VNVisitor {
             return new AstVar{fl, VVarType::VAR, m_randArrayUniqueNames.get(""),
                               dtypep->findBasicDType(VBasicDTypeKwd::UINT32)};
         };
-        AstNodeExpr* tempElementp = nullptr;
         while (tempDTypep->isNonPackedArray()) {
             AstVar* const newRandLoopIndxp = createLoopIndex(tempDTypep);
             randLoopIndxp = AstNode::addNext(randLoopIndxp, newRandLoopIndxp);
@@ -1954,7 +1953,12 @@ class RandomizeVisitor final : public VNVisitor {
         // Iterating only reads the array, the elements are written through tempElementp
         AstNodeExpr* const arrayp = exprp->cloneTree(false);
         arrayp->foreach([](AstVarRef* refp) { refp->access(VAccess::READ); });
-        AstForeachHeader* const headerp = new AstForeachHeader{fl, arrayp, randLoopIndxp};
+        return new AstForeachHeader{fl, arrayp, randLoopIndxp};
+    }
+    AstNodeStmt* createArrayForeachLoop(FileLine* fl, AstNodeDType* dtypep, AstNodeExpr* exprp,
+                                        AstVar* outputVarp) {
+        AstNodeExpr* tempElementp = nullptr;
+        AstForeachHeader* const headerp = newArrayHeader(fl, dtypep, exprp, tempElementp);
         AstNodeStmt* const randStmtsp = newRandStmtsp(fl, tempElementp, nullptr, outputVarp);
         // TODO: we should just not clone in 'newRandStmtsp' if not necessary
         if (!tempElementp->backp()) VL_DO_DANGLING(pushDeletep(tempElementp), tempElementp);
@@ -2157,9 +2161,7 @@ class RandomizeVisitor final : public VNVisitor {
     // Check if a class (including inherited members) has any rand class-type members
     bool classHasRandClassMembers(AstClass* classp) {
         return classp->existsMember([](const AstClass*, const AstVar* varp) {
-            if (!varp->rand().isRandomizable()) return false;
-            const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
-            return VN_IS(dtypep, ClassRefDType);
+            return varp->rand().isRandomizable() && handleClassp(varp);
         });
     }
     // True if this class owns a global constraint: a member-select chain rooted
@@ -2183,78 +2185,103 @@ class RandomizeVisitor final : public VNVisitor {
             return owns;
         });
     }
-    // Get or create __VrandCb_pre/__VrandCb_post task for nested callbacks
+    // Carry the visited set with this invocation, including through nested callbacks.
     AstTask* getCreateNestedCallbackTask(AstClass* classp, const string& suffix) {
         const string name = "__VrandCb_" + suffix;
-        AstTask* taskp = VN_CAST(m_memberMap.findMember(classp, name), Task);
-        if (taskp) return taskp;
-        taskp = new AstTask{classp->fileline(), name};
+        if (AstTask* const taskp = VN_CAST(m_memberMap.findMember(classp, name), Task))
+            return taskp;
+        FileLine* const fl = classp->fileline();
+        AstTask* const taskp = new AstTask{fl, name};
         taskp->classMethod(true);
+        AstCDType* const dtypep = new AstCDType{fl, "std::set<const void*>"};
+        v3Global.rootp()->typeTablep()->addTypesp(dtypep);
+        AstVar* const visitedp = new AstVar{fl, VVarType::MEMBER, "__Vvisited", dtypep};
+        visitedp->direction(VDirection::REF);
+        visitedp->funcLocal(true);
+        visitedp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        taskp->addDeclsp(visitedp);
         classp->addMembersp(taskp);
         m_memberMap.insert(classp, taskp);
         return taskp;
     }
-    // Populate nested callback task body: calls pre/post_randomize on nested rand class members
-    void populateNestedCallbackTask(AstTask* const callbackTaskp, AstClass* const classp,
+
+    AstNodeStmt* newNestedCallbackCall(AstFunc* funcp, AstTask* taskp) {
+        if (!taskp->stmtsp()) return nullptr;
+        FileLine* const fl = taskp->fileline();
+        AstVar* const visitedp = new AstVar{fl, VVarType::BLOCKTEMP, taskp->name() + "_visited",
+                                            VN_AS(taskp->declsp(), Var)->dtypep()};
+        visitedp->funcLocal(true);
+        visitedp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        funcp->addDeclsp(visitedp);
+        AstCStmt* const startp = new AstCStmt{fl};
+        startp->add(new AstVarRef{fl, visitedp, VAccess::READWRITE});
+        startp->add(".insert(this);");
+        AstArg* const argp = new AstArg{fl, "", new AstVarRef{fl, visitedp, VAccess::READWRITE}};
+        startp->addNextHere((new AstTaskRef{fl, taskp, argp})->makeStmt());
+        return startp;
+    }
+
+    void populateNestedCallbackTask(AstTask* callbackTaskp, AstClass* classp,
                                     const string& cbName) {
         FileLine* const fl = classp->fileline();
+        AstVar* const visitedp = VN_AS(callbackTaskp->declsp(), Var);
         classp->foreachMember([&](AstClass* ownerClassp, AstVar* memberVarp) {
             if (!memberVarp->rand().isRandomizable()) return;
-            const AstNodeDType* const dtypep = memberVarp->dtypep()->skipRefp();
-            const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType);
-            if (!classRefp) return;
-            AstClass* const memberClassp = classRefp->classp();
-            if (memberClassp == classp) return;  // Avoid self-reference
-
-            // Force-visit member class if not yet processed
-            if (memberClassp->user1()) {
+            AstClass* const memberClassp = handleClassp(memberVarp);
+            if (!memberClassp) return;
+            if (memberClassp != classp && memberClassp->user1()) {
                 iterate(memberClassp);
                 m_solverp->startClass(classp);
             }
-
-            AstNodeStmt* stmtsp = nullptr;
-
-            // 1. Call member.pre/post_randomize() if exists in hierarchy
-            AstTask* userFuncp = findPrePostTask(memberClassp, cbName);
+            AstTask* userp = findPrePostTask(memberClassp, cbName);
             if (memberClassp->isExtended()) {
                 const auto wrappers = buildPrePostVirtualWrappers(memberClassp);
                 if (cbName == "pre_randomize" ? wrappers.first : wrappers.second) {
-                    userFuncp = getCreatePrePostCallback(memberClassp, cbName);
+                    userp = getCreatePrePostCallback(memberClassp, cbName);
                 }
             }
-            if (userFuncp) {
-                AstMethodCall* const callp = new AstMethodCall{
-                    fl, new AstVarRef{fl, ownerClassp, memberVarp, VAccess::WRITE}, userFuncp->name()};
-                callp->taskp(userFuncp);
+            AstTask* const nestedp
+                = classHasRandClassMembers(memberClassp)
+                      ? getCreateNestedCallbackTask(memberClassp,
+                                                    cbName == "pre_randomize" ? "pre" : "post")
+                      : nullptr;
+            if (!userp && !nestedp) return;
+            AstNodeExpr* receiverp = new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ};
+            AstForeachHeader* headerp = nullptr;
+            if (!VN_IS(receiverp->dtypep()->skipRefp(), ClassRefDType)) {
+                AstNodeExpr* elementp = nullptr;
+                headerp = newArrayHeader(fl, receiverp->dtypep()->skipRefp(), receiverp, elementp);
+                receiverp = elementp;
+            }
+            AstNodeStmt* bodyp = nullptr;
+            if (userp) {
+                AstMethodCall* const callp
+                    = new AstMethodCall{fl, receiverp->cloneTree(false), userp->name()};
+                callp->taskp(userp);
                 callp->dtypeSetVoid();
-                stmtsp = AstNode::addNext(stmtsp, callp->makeStmt());
+                bodyp = callp->makeStmt();
             }
-
-            // 2. Call member.__VrandCb_pre/post() for deeper recursion
-            if (classHasRandClassMembers(memberClassp)) {
-                const string suffix = (cbName == "pre_randomize") ? "pre" : "post";
-                AstTask* const nestedTaskp = getCreateNestedCallbackTask(memberClassp, suffix);
-                // A cycle of rand class handles makes the callbacks recursive
-                if (m_activeClasses.count(memberClassp)) nestedTaskp->recursive(true);
-                AstMethodCall* const recurseCallp = new AstMethodCall{
-                    fl, new AstVarRef{fl, ownerClassp, memberVarp, VAccess::WRITE},
-                    nestedTaskp->name()};
-                recurseCallp->taskp(nestedTaskp);
-                recurseCallp->dtypeSetVoid();
-                stmtsp = AstNode::addNext(stmtsp, recurseCallp->makeStmt());
+            if (nestedp) {
+                if (m_activeClasses.count(memberClassp)) nestedp->recursive(true);
+                AstArg* const argp
+                    = new AstArg{fl, "", new AstVarRef{fl, visitedp, VAccess::READWRITE}};
+                AstMethodCall* const callp
+                    = new AstMethodCall{fl, receiverp->cloneTree(false), nestedp->name(), argp};
+                callp->taskp(nestedp);
+                callp->dtypeSetVoid();
+                bodyp = AstNode::addNextNull(bodyp, callp->makeStmt());
             }
-
-            if (!stmtsp) return;
-
-            // Wrap in null check
-            AstIf* const nullCheckp = new AstIf{
-                fl,
-                new AstNeq{fl, new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ},
-                           new AstConst{fl, AstConst::Null{}}},
-                stmtsp};
-
-            // Wrap in rand_mode check
-            callbackTaskp->addStmtsp(wrapIfRandMode(classp, memberVarp, nullCheckp));
+            AstCExpr* const firstp = new AstCExpr{fl};
+            firstp->add(new AstVarRef{fl, visitedp, VAccess::READWRITE});
+            firstp->add(".insert(");
+            firstp->add(receiverp->cloneTree(false));
+            firstp->add(".operator->()).second");
+            firstp->dtypeSetBit();
+            AstNodeExpr* const nonnullp
+                = new AstNeq{fl, receiverp, new AstConst{fl, AstConst::Null{}}};
+            bodyp = new AstIf{fl, new AstLogAnd{fl, nonnullp, firstp}, bodyp};
+            if (headerp) bodyp = new AstForeach{fl, headerp, bodyp};
+            callbackTaskp->addStmtsp(wrapIfRandMode(classp, memberVarp, bodyp));
         });
     }
     // Get or create __VrandSnapshot(__Vrestore): saves the rand members to shadow members, or
@@ -2810,7 +2837,7 @@ class RandomizeVisitor final : public VNVisitor {
         if (classHasRandClassMembers(nodep)) {
             AstTask* const preTaskp = getCreateNestedCallbackTask(nodep, "pre");
             populateNestedCallbackTask(preTaskp, nodep, "pre_randomize");
-            randomizep->addStmtsp((new AstTaskRef{fl, preTaskp})->makeStmt());
+            randomizep->addStmtsp(newNestedCallbackCall(randomizep, preTaskp));
         }
         randomizep->addStmtsp(newSnapshotCall(nodep, false));
 
@@ -2851,7 +2878,7 @@ class RandomizeVisitor final : public VNVisitor {
         if (classHasRandClassMembers(nodep)) {
             AstTask* const postTaskp = getCreateNestedCallbackTask(nodep, "post");
             populateNestedCallbackTask(postTaskp, nodep, "post_randomize");
-            postp = (new AstTaskRef{fl, postTaskp})->makeStmt();
+            postp = newNestedCallbackCall(randomizep, postTaskp);
         }
         postp = AstNode::addNextNull(postp, newPrePostCall(nodep, "post_randomize"));
         addPostRandomizeStmts(randomizep, postp);
@@ -3188,7 +3215,7 @@ class RandomizeVisitor final : public VNVisitor {
             if (!preTaskp->stmtsp()) {
                 populateNestedCallbackTask(preTaskp, classp, "pre_randomize");
             }
-            randomizeFuncp->addStmtsp((new AstTaskRef{nodep->fileline(), preTaskp})->makeStmt());
+            randomizeFuncp->addStmtsp(newNestedCallbackCall(randomizeFuncp, preTaskp));
         }
         randomizeFuncp->addStmtsp(newSnapshotCall(classp, false));
 
@@ -3217,7 +3244,7 @@ class RandomizeVisitor final : public VNVisitor {
             if (!postTaskp->stmtsp()) {
                 populateNestedCallbackTask(postTaskp, classp, "post_randomize");
             }
-            postp = (new AstTaskRef{nodep->fileline(), postTaskp})->makeStmt();
+            postp = newNestedCallbackCall(randomizeFuncp, postTaskp);
         }
         postp = AstNode::addNextNull(postp, prePostWrap.second
                                                 ? newVirtualPrePostCall(classp, "post_randomize")

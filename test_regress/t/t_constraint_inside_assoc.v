@@ -47,9 +47,32 @@ class Cls;
   endfunction
 endclass
 
+class WildPicker;
+  rand bit [6:0] entries[*];
+  rand bit [6:0] choice;
+  bit [6:0] expected;
+  constraint member_c {choice == expected; choice inside {entries};}
+endclass
+
 module t;
   initial begin
+    int randomize_result;
     automatic Cls c = new;
+    automatic WildPicker wp = new;
+    wp.entries[8'd6] = 3;
+    wp.expected = 44;
+    randomize_result = wp.randomize();
+    `checkd(randomize_result, 1)
+    `checkd(wp.entries[8'd6], wp.expected)
+    wp.entries.delete(8'd6);
+    wp.entries[{1'b1, 46'd6}] = 3;
+    wp.expected = 73;
+    randomize_result = wp.randomize();
+    `checkd(randomize_result, 1)
+    `checkd(wp.entries[{1'b1, 46'd6}], wp.expected)
+    `checkd(wp.entries.exists(8'd6), 0)
+    `checkd(wp.entries.num(), 1)
+
 
     `check_rand(c, c.x, c.x % 2 == 1 && c.x >= 1 && c.x <= 13 && c.vals[c.x] == c.x);
     `check_rand(c, c.y, c.y % 8 == 0 && c.y >= 8 && c.y <= 32);

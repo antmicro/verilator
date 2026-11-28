@@ -1501,22 +1501,11 @@ class ConstraintExprVisitor final : public VNVisitor {
         return nullptr;
     }
 
-    void createWriteVarForClassFields(AstClass* const elemClassp, const std::string& smtName,
-                                      AstVar* const iterVarp, const bool isUnpackedClassRefArray,
-                                      AstNodeExpr* const arrayRefp, AstVar* const varp,
-                                      AstIf* const ifNonNullp,
-                                      AstClassRefDType* elemClassRefDtp) const {
+    void createWriteVarForClassFields(AstClass* const elemClassp, AstNodeExpr* const objectp,
+                                      AstSFormatF* const objectNamep, AstVar* const varp,
+                                      AstMemberRef* const arrayMemberp,
+                                      AstIf* const ifNonNullp) const {
         FileLine* const fl = varp->fileline();
-        const std::string idxFmt
-            = isUnpackedClassRefArray ? "%x" : keyHexFormat(iterVarp->dtypep()->skipRefp());
-        // Index width of an unpacked array select, as the constraint formats the index
-        int idxWidth = 0;
-        if (isUnpackedClassRefArray) {
-            const int elements
-                = VN_AS(varp->dtypep()->skipRefp(), UnpackArrayDType)->elementsConst();
-            idxWidth = elements > 1 ? V3Number::log2b(elements - 1) + 1 : 1;
-        }
-
         for (const AstClass* cp = elemClassp; cp;
              cp = cp->extendsp() ? cp->extendsp()->classp() : nullptr) {
             for (AstNode* const mnodep : cp->memberspList()) {
@@ -1533,10 +1522,8 @@ class ConstraintExprVisitor final : public VNVisitor {
                 const auto dimensions
                     = memberDtp->isNonPackedArray() ? memberDtp->dimensions(false).second : 0;
 
-                AstNodeExpr* const arrayWrRefp = arrayRefp->cloneTree(false);
-                AstNodeExpr* const atWritep
-                    = newSel(fl, arrayWrRefp, new AstVarRef{fl, iterVarp, VAccess::READ});
-                AstMemberRef* const memberRefp = new AstMemberRef{fl, atWritep, memberVarp};
+                AstMemberRef* const memberRefp
+                    = new AstMemberRef{fl, objectp->cloneTree(false), memberVarp};
 
                 AstCMethodHard* const writeVarp
                     = new AstCMethodHard{fl,
@@ -1547,16 +1534,13 @@ class ConstraintExprVisitor final : public VNVisitor {
                 writeVarp->addPinsp(memberRefp);
                 writeVarp->addPinsp(
                     new AstConst{fl, AstConst::Unsized64{}, static_cast<uint64_t>(memberWidth)});
-                AstNodeExpr* idxp = new AstVarRef{fl, iterVarp, VAccess::READ};
-                if (isUnpackedClassRefArray) idxp = new AstSel{fl, idxp, 0, idxWidth};
-                AstSFormatF* const namep = new AstSFormatF{
-                    fl, smtName + "." + idxFmt + "." + m_varNames.name(memberVarp), false, idxp};
+                AstSFormatF* const namep = new AstSFormatF{fl, "%s." + m_varNames.name(memberVarp),
+                                                           false, objectNamep->cloneTree(false)};
                 writeVarp->addPinsp(namep);
                 writeVarp->addPinsp(
                     new AstConst{fl, AstConst::Unsized64{}, static_cast<uint64_t>(dimensions)});
                 // rand_mode of the array applies to the members of its elements
                 const RandomizeMode randMode = {.asUQuad = varp->user1()};
-                AstMemberRef* const arrayMemberp = VN_CAST(arrayRefp, MemberRef);
                 if (randMode.usesMode && !arrayMemberp) {
                     writeVarp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, randMode.index});
                 }
@@ -1632,97 +1616,70 @@ class ConstraintExprVisitor final : public VNVisitor {
     }
 
     void createSolverArrayHandle(AstVar* const varp, AstClassRefDType* elemClassRefDtp,
-                                 AstNodeModule* const classOrPackagep,
-                                 const bool isUnpackedClassRefArray, const std::string& smtName,
-                                 AstMemberRef* const memberRefp) const {
+                                 AstNodeModule* const classOrPackagep, const std::string& smtName,
+                                 AstMemberRef* const memberRefp, AstBegin* initp) const {
         FileLine* const fl = varp->fileline();
-        AstClass* const elemClassp = elemClassRefDtp->classp();
         AstNodeModule* const varClassp = VN_AS(varp->user2p(), NodeModule);
-
-        AstVar* const iterVarp = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vi"),
-                                            varp->findUInt32DType()};
-        iterVarp->funcLocal(true);
-        iterVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
-        // Associative array elements are reached by key, walked with first()/next()
-        AstAssocArrayDType* const assocDtp = VN_CAST(varp->dtypep()->skipRefp(), AssocArrayDType);
-        AstVar* const idxVarp = assocDtp
-                                    ? new AstVar{fl, VVarType::BLOCKTEMP,
-                                                 m_uniqueNames.get("__Vk"), assocDtp->keyDTypep()}
-                                    : iterVarp;
-
-        // The graph dispatch has already selected the object for this registration.
-        const bool selected = varp == m_receiverListp;
-        AstNodeExpr* const firstp = selected ? static_cast<AstNodeExpr*>(new AstVarRef{
-                                                   fl, m_classp, m_receiverSlotp, VAccess::READ})
-                                             : static_cast<AstNodeExpr*>(new AstConst{fl, 0});
-        AstNodeStmt* const stmtsp
-            = new AstAssign{fl, new AstVarRef{fl, iterVarp, VAccess::WRITE}, firstp};
-
-        AstNodeExpr* arrayReadRefp = memberRefp;
-        if (!arrayReadRefp) {
+        initp = guardReceiverPath(initp, memberRefp);
+        AstNodeExpr* objectp = memberRefp;
+        if (!objectp) {
             AstVarRef* const refp = new AstVarRef{fl, varClassp, varp, VAccess::READ};
             refp->classOrPackagep(classOrPackagep);
-            arrayReadRefp = refp;
+            objectp = refp;
         }
-        AstNodeExpr* sizep;
-        if (selected) {
-            sizep = new AstAdd{fl, new AstVarRef{fl, m_classp, m_receiverSlotp, VAccess::READ},
-                               new AstConst{fl, 1}};
-        } else if (isUnpackedClassRefArray) {
-            const int arraySize
-                = VN_AS(varp->dtypep()->skipRefp(), UnpackArrayDType)->elementsConst();
-            sizep = new AstConst{fl, static_cast<uint32_t>(arraySize)};
-        } else {
-            AstCMethodHard* const dynSizep = new AstCMethodHard{
-                fl, arrayReadRefp->cloneTree(false), VCMethod::DYN_SIZE, nullptr};
-            dynSizep->dtypeSetUInt32();
-            sizep = dynSizep;
+        if (memberRefp) {
+            AstNodeExpr* const ownerp = memberRefp->fromp();
+            AstClass* const declp = VN_CAST(varp->user2p(), Class);
+            AstNodeExpr* const narrowedp
+                = V3Randomize::narrowReceiver(m_memberMap, ownerp, declp, true);
+            // foreach reads its receiver more than once. Keep the handle to the
+            // original array so registration still writes back to its elements.
+            AstVar* const ownerVarp
+                = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__VarrayOwner"),
+                             narrowedp ? narrowedp->dtypep() : ownerp->dtypep()};
+            ownerVarp->funcLocal(true);
+            initp->addDeclsp(ownerVarp);
+            ownerp->replaceWith(new AstVarRef{fl, ownerVarp, VAccess::READ});
+            initp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, ownerVarp, VAccess::WRITE},
+                                           narrowedp ? narrowedp : ownerp});
+            if (narrowedp) VL_DO_DANGLING(ownerp->deleteTree(), ownerp);
         }
-
-        AstLoop* const loopp = new AstLoop{fl};
-        stmtsp->addNext(loopp);
-        loopp->addStmtsp(new AstLoopTest{
-            fl, loopp, new AstLt{fl, new AstVarRef{fl, iterVarp, VAccess::READ}, sizep}});
-
-        AstNodeExpr* const atReadp
-            = newSel(fl, arrayReadRefp, new AstVarRef{fl, idxVarp, VAccess::READ});
+        const bool selected = varp == m_receiverListp;
+        AstForeachHeader* const headerp
+            = selected ? nullptr : new AstForeachHeader{fl, objectp->cloneTree(false), nullptr};
+        AstSFormatF* objectNamep = new AstSFormatF{fl, smtName, false, nullptr};
+        AstNodeDType* dtp = objectp->dtypep()->skipRefp();
+        while (dtp->isNonPackedArray()) {
+            const AstAssocArrayDType* const assocp = VN_CAST(dtp, AssocArrayDType);
+            AstNodeDType* const keyp = assocp ? assocp->keyDTypep() : varp->findIntDType();
+            AstNodeExpr* indexp;
+            if (selected) {
+                indexp = new AstVarRef{fl, m_classp, m_receiverSlotp, VAccess::READ};
+            } else {
+                AstVar* const idxp
+                    = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vi"), keyp};
+                idxp->usedLoopIdx(true);
+                headerp->addElementsp(idxp);
+                indexp = V3Randomize::normalizedArrayIndex(objectp,
+                                                           new AstVarRef{fl, idxp, VAccess::READ});
+            }
+            const std::string fmt = VN_IS(dtp, UnpackArrayDType) ? "%x" : keyHexFormat(keyp);
+            AstNodeExpr* const nameArgsp
+                = AstNode::addNext<AstNodeExpr>(objectNamep, indexp->cloneTree(false));
+            objectNamep = new AstSFormatF{fl, "%s." + fmt, false, nameArgsp};
+            objectp = newSel(fl, objectp, indexp);
+            dtp = dtp->subDTypep()->skipRefp();
+        }
         AstIf* const ifNonNullp
-            = new AstIf{fl, new AstNeq{fl, atReadp, new AstConst{fl, AstConst::Null{}}}, nullptr};
-        loopp->addStmtsp(ifNonNullp);
-
-        createWriteVarForClassFields(elemClassp, smtName, idxVarp, isUnpackedClassRefArray,
-                                     arrayReadRefp, varp, ifNonNullp, elemClassRefDtp);
-
-        loopp->addStmtsp(new AstAssign{
-            fl, new AstVarRef{fl, iterVarp, VAccess::WRITE},
-            new AstAdd{fl, new AstConst{fl, 1}, new AstVarRef{fl, iterVarp, VAccess::READ}}});
-
+            = new AstIf{fl, new AstNeq{fl, objectp, new AstConst{fl, AstConst::Null{}}}, nullptr};
+        createWriteVarForClassFields(elemClassRefDtp->classp(), objectp, objectNamep, varp,
+                                     memberRefp, ifNonNullp);
+        VL_DO_DANGLING(objectNamep->deleteTree(), objectNamep);
         varp->user3(true);
-        AstBegin* initp = m_inlineInitBlockp;
-        if (!initp) {
-            // In the constraint setup task, as elements may be created after new()
-            AstNodeFTask* taskp = m_constrSetupTaskp;
-            if (!taskp) taskp = VN_CAST(m_memberMap.findMember(varClassp, "randomize"), NodeFTask);
-            if (!taskp) taskp = m_memberrefInitTaskp;
-            UASSERT_OBJ(taskp, varClassp, "No randomize() in class");
-            initp = newInitBlockp(taskp);
-        }
-        initp = guardReceiverPath(initp, memberRefp);
-        // At the beginning, so declared before referenced
-        initp->addDeclsp(iterVarp);
-        if (assocDtp) {
-            idxVarp->funcLocal(true);
-            initp->addDeclsp(idxVarp);
-            AstCMethodHard* const firstp
-                = new AstCMethodHard{fl, arrayReadRefp->cloneTree(false), VCMethod::ASSOC_FIRST,
-                                     new AstVarRef{fl, idxVarp, VAccess::READWRITE}};
-            firstp->dtypeSetInt();
-            AstCMethodHard* const nextp = firstp->cloneTree(false);
-            nextp->method(VCMethod::ASSOC_NEXT);
-            initp->addStmtsp(firstp->makeStmt());
-            loopp->addStmtsp(nextp->makeStmt());
-        }
-        initp->addStmtsp(stmtsp);
+        if (selected)
+            initp->addStmtsp(ifNonNullp);
+        else
+            initp->addStmtsp(new AstForeach{fl, headerp, ifNonNullp});
     }
 
     void createSolverVarHandle(AstVar* const varp, const bool bindStructFields,
@@ -2081,27 +2038,17 @@ class ConstraintExprVisitor final : public VNVisitor {
             = createVarExprp(nodep, randMode, smtName, isGlobalConstrained, memberRefp, varp);
         relinker.relink(exprp);
 
-        bool isClassRefArray = false;
-        bool isUnpackedClassRefArray = false;
-        AstClassRefDType* elemClassRefDtp = nullptr;
-        {
-            AstNodeDType* varDtp = varp->dtypep()->skipRefp();
-            if (varDtp->isNonPackedArray()) {
-                AstNodeDType* const elemDtp = varDtp->subDTypep()->skipRefp();
-                elemClassRefDtp = VN_CAST(elemDtp, ClassRefDType);
-                if (elemClassRefDtp) {
-                    isClassRefArray = true;
-                    isUnpackedClassRefArray = VN_IS(varDtp, UnpackArrayDType);
-                }
-            }
-        }
+        AstNodeDType* elemDtp = varp->dtypep()->skipRefp();
+        while (elemDtp->isNonPackedArray()) elemDtp = elemDtp->subDTypep()->skipRefp();
+        AstClassRefDType* const elemClassRefDtp = VN_CAST(elemDtp, ClassRefDType);
+        const bool isClassRefArray
+            = elemClassRefDtp && varp->dtypep()->skipRefp()->isNonPackedArray();
 
         // Whole struct arrays register individual field addresses. Bind them during
         // constraint setup, when the current keys and working storage are known.
-        AstNodeDType* const leafDtp = SmtUtil::arrayElementDTypep(varp->dtypep());
         const bool bindStructFields
             = !structSelOrCMeth && varp->dtypep()->skipRefp()->isNonPackedArray()
-              && VN_IS(leafDtp, NodeUOrStructDType) && leafDtp->isCompound();
+              && VN_IS(elemDtp, NodeUOrStructDType) && elemDtp->isCompound();
 
         // Register each name for the generator that owns it. user3 marks a solver-owned
         // field before lowering and cannot tell whether that generator has registered it.
@@ -2128,9 +2075,13 @@ class ConstraintExprVisitor final : public VNVisitor {
             const AstNodeDType* storagep = varp->dtypep()->skipRefp();
             while (VN_IS(storagep, UnpackArrayDType)) storagep = storagep->subDTypep()->skipRefp();
             const bool dynamicStorage = storagep->isNonPackedArray();
+            // Handle arrays must be walked at solve time, since their elements may be
+            // allocated after construction. A direct array belongs to its declaring class.
+            const bool walkArray = isClassRefArray && !m_nestedAccessp;
             AstBegin* const initp
-                = getInitp(varp, memberRefp || bindStructFields,
-                           structSelOrCMeth || foreignStatic || dynamicStorage, classp);
+                = getInitp(varp, memberRefp || bindStructFields || walkArray,
+                           structSelOrCMeth || foreignStatic || dynamicStorage,
+                           walkArray ? VN_AS(varp->user2p(), NodeModule) : classp);
             if (m_nestedAccessp) {
                 // Bind a nested field only while its full receiver path exists. Keep the
                 // guard and all of the field's metadata in the same foreach scope.
@@ -2155,8 +2106,8 @@ class ConstraintExprVisitor final : public VNVisitor {
                 }
                 addRegistrationStmt(registrationp, initp);
             } else if (isClassRefArray) {
-                createSolverArrayHandle(varp, elemClassRefDtp, classOrPackagep,
-                                        isUnpackedClassRefArray, smtName, memberRefp);
+                createSolverArrayHandle(varp, elemClassRefDtp, classOrPackagep, smtName,
+                                        memberRefp, initp);
             } else {
                 createSolverVarHandle(varp, bindStructFields, isGlobalConstrained, foreignStatic,
                                       randMode, memberRefp, smtName, classOrPackagep, classp,
@@ -3035,6 +2986,12 @@ class ConstraintExprVisitor final : public VNVisitor {
         memberp->fromp(narrowedp);
         return true;
     }
+    // A single property may have several unpacked dimensions. Its registration
+    // loop visits every current handle; a path crossing into another object is distinct.
+    static bool selectsRootHandleArray(const AstNodeExpr* fromp) {
+        while (const AstNodeSel* const selp = VN_CAST(fromp, NodeSel)) fromp = selp->fromp();
+        return VN_IS(fromp, VarRef);
+    }
     void editArrayHandleMember(AstMemberRef* nodep) {
         AstMemberRef* const origp = nodep->cloneTree(false);
         {
@@ -3048,7 +3005,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                               nodep->fromp()->unlinkFrBack()};
         const bool derived = castDerivedReceiver(origp);
         unsigned selections = 0;
-        if (m_objectElementBodyp) {
+        if (m_objectElementBodyp && !selectsRootHandleArray(origp->fromp())) {
             origp->fromp()->foreach([&](AstNodeSel* selp) {
                 if (VN_IS(selp, ArraySel) || SmtUtil::isFrontElementSel(selp)) ++selections;
             });
@@ -3117,7 +3074,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                     = arrayDtp->subDTypep() ? arrayDtp->subDTypep()->skipRefp() : nullptr;
                 if (elemDtp && VN_IS(elemDtp, ClassRefDType) && nodep->user1()) {
                     const bool isSimple
-                        = nodep->fromp() == rootNodep && VN_IS(arraySelp->fromp(), VarRef);
+                        = nodep->fromp() == rootNodep && selectsRootHandleArray(arraySelp);
                     if (!isSimple && !m_nestedAccessp) {
                         m_nestedAccessp = new NestedAccessPath(nodep->cloneTree(false));
                         AstSFormatF* const formatp = new AstSFormatF{fl, name, false, nullptr};
@@ -5424,16 +5381,6 @@ class SolverSmtLowering final : public V3SolverLowering {
         }
     }
 
-    static bool isDynArrOfClassTypeRecurse(const AstNodeDType* const dtypep) {
-        const AstNodeDType* const refp = dtypep->skipRefp();
-        if (VN_IS(refp, DynArrayDType) || VN_IS(refp, QueueDType)) {
-            return isDynArrOfClassTypeRecurse(refp->subDTypep());
-        } else if (VN_IS(refp, ClassRefDType)) {
-            return true;
-        }
-        return false;
-    }
-
     // Add write_var calls for each array element after resizing it with array-size constraint
     AstNodeStmt* newArrayElemRefresh(FileLine* fl, AstVar* arrVarp, AstVar* genp) {
         AstNodeModule* const genModp = VN_AS(genp->user2p(), NodeModule);
@@ -5441,13 +5388,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         // variables, so passing the original array variable is redundant, because it
         // won't be referenced
         const uint32_t unpackedDims = arrVarp->dtypep()->dimensions(false).second;
-        if (VN_IS(SmtUtil::arrayElementDTypep(arrVarp->dtypep()), ClassRefDType)) {
-            if (unpackedDims > 1 && isDynArrOfClassTypeRecurse(arrVarp->dtypep())) {
-                arrVarp->v3warn(E_UNSUPPORTED,
-                                "Unsupported: Nested array element access in global constraint");
-            }
-            return nullptr;
-        }
+        if (VN_IS(SmtUtil::arrayElementDTypep(arrVarp->dtypep()), ClassRefDType)) return nullptr;
         AstCMethodHard* const methodp
             = new AstCMethodHard{fl, new AstVarRef{fl, genModp, genp, VAccess::READWRITE},
                                  VCMethod::RANDOMIZER_WRITE_VAR};
@@ -6573,20 +6514,7 @@ public:
                 // __VBasicRand randomizes the elements of an array without element constraints
                 if (!allSizeArrays.exists(arrVarp)) continue;
 
-                if (VN_IS(SmtUtil::arrayElementDTypep(arrVarp->dtypep()), ClassRefDType)) {
-                    const uint32_t unpackedDims = arrVarp->dtypep()->dimensions(false).second;
-                    if (unpackedDims > 1 && isDynArrOfClassTypeRecurse(arrVarp->dtypep())) {
-                        // A genuinely nested (unpackedDims > 1) dynamic array of
-                        // class-typed elements already hits unrelated, pre-existing
-                        // unsupported-constraint/internal-error paths well before
-                        // reaching a randomize() with {} two-phase solve, so this
-                        // can't currently be exercised from here.
-                        arrVarp->v3warn(  // LCOV_EXCL_LINE
-                            E_UNSUPPORTED,
-                            "Unsupported: Nested array element access in global constraint");
-                    }
-                    continue;
-                }
+                if (VN_IS(SmtUtil::arrayElementDTypep(arrVarp->dtypep()), ClassRefDType)) continue;
                 AstCMethodHard* const methodp
                     = new AstCMethodHard{fl, new AstVarRef{fl, localGenp, VAccess::READWRITE},
                                          VCMethod::RANDOMIZER_WRITE_VAR};

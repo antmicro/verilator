@@ -23,10 +23,10 @@ module t;
   initial begin
     automatic packet p = new;
     repeat (4) begin
-      p.mode = !p.mode;
       if (p.randomize() != 1) $fatal;
       foreach (p.h.slots[i])
         if (p.h.slots[i].value != i + (p.mode ? 1 : 5)) $fatal;
+      p.mode = !p.mode;
     end
     $display("*-* All Finished *-*");
     $finish;

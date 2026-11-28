@@ -25,7 +25,9 @@ class AstFunc;
 class AstLambdaArgRef;
 class AstNetlist;
 class AstNodeExpr;
+class AstNodeFTask;
 class AstNodeFTaskRef;
+class RandModeVars;
 class AstNodeModule;
 class AstVar;
 class AstWith;
@@ -43,6 +45,9 @@ public:
     static bool argContainsVar(const AstNodeFTaskRef* callp, const AstVar* varp);
     static void randomizeNetlist(AstNetlist* nodep) VL_MT_DISABLED;
 
+    static void addReceiverWalk(const RandModeVars& modes, VMemberMap& memberMap,
+                                AstNodeFTask* taskp, AstClass* rootp, AstVar* resultp = nullptr);
+    static AstFunc* findClassSolve(VMemberMap& memberMap, AstNodeModule* classp);
     static AstFunc* newRandomizeFunc(VMemberMap& memberMap, AstClass* nodep,
                                      const std::string& name = "randomize",
                                      bool allowVirtual = true,

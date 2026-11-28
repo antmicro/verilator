@@ -921,7 +921,7 @@
           {"type":"VARREF","name":"__VBasicRand","addr":"(JR)","loc":"d,7:1,7:6","dtypep":"(V)","access":"WR","varp":"(GR)"}
         ]}
       ]},
-      {"type":"TASK","name":"__VrandSnapshot","addr":"(XE)","loc":"d,7:1,7:6","method":true,"lifetime":"NONE","cname":"__VrandSnapshot",
+      {"type":"TASK","name":"__VrandSnapshot","addr":"(XE)","loc":"d,7:1,7:6","method":true,"recursive":true,"lifetime":"NONE","cname":"__VrandSnapshot",
        "declsp": [
         {"type":"VAR","name":"__Vrestore","addr":"(KR)","loc":"d,7:1,7:6","dtypep":"(R)","origName":"__Vrestore","verilogName":"__Vrestore","direction":"INPUT","declDirection":"NONE","isFuncLocal":true,"lifetime":"VAUTOM","varType":"MEMBER","dtypeName":"bit"}
       ],

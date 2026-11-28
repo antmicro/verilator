@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_tri_output_sense_z_unsup.v:19:28: Unsupported: reading the unresolved drive state of port 'value'
+                                                        : ... note: In instance 't'
+   19 |   child c (.drive(drive), .value(value), .high_z(high_z));
+      |                            ^~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

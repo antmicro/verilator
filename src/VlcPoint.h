@@ -71,6 +71,12 @@ public:
     string binType() const { return keyExtract(VL_CIK_BIN_TYPE, m_name.c_str()); }
     bool isCross() const { return !keyExtract(VL_CIK_CROSS, m_name.c_str()).empty(); }
     string crossBins() const { return keyExtract(VL_CIK_CROSS_BINS, m_name.c_str()); }
+    string itemComment() const {
+        const string value = keyExtract(VL_CIK_ITEM_COMMENT, m_name.c_str());
+        if (!value.empty()) return value;  // Earlier databases stored the text in Ic.
+        return m_name.find("\001" VL_CIK_ITEM_COMMENT "\002") != string::npos ? comment() : "";
+    }
+    string groupComment() const { return keyExtract(VL_CIK_GROUP_COMMENT, m_name.c_str()); }
     // The covergroup's type_option.weight; "" for the default 1
     string groupWeight() const { return keyExtract(VL_CIK_GROUP_WEIGHT, m_name.c_str()); }
     // The coverpoint's or cross's option.weight; "" for the default 1

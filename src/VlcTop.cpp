@@ -250,16 +250,17 @@ uint64_t keyNumber(const string& value) {
     return value.empty() ? 1 : std::strtoull(value.c_str(), nullptr, 10);
 }
 
-// If a field of a record's name, '\001<key>\002<value>', has a key of the coverage computation
-bool isScoreField(const string& field) {
-    for (const char* const keyp : {VL_CIK_THRESH, VL_CIK_WEIGHT, VL_CIK_GROUP_WEIGHT}) {
+// A record field that may vary between instances of the same bin
+bool isBinMetadata(const string& field) {
+    for (const char* const keyp : {VL_CIK_THRESH, VL_CIK_WEIGHT, VL_CIK_GROUP_WEIGHT,
+                                   VL_CIK_COMMENT, VL_CIK_ITEM_COMMENT, VL_CIK_GROUP_COMMENT}) {
         const string prefix = "\001"s + keyp + "\002";
         if (field.compare(0, prefix.size(), prefix) == 0) return true;
     }
     return false;
 }
 
-// The name of a bin's record without the keys of the coverage computation, which the records of
+// The name of a bin's record without its weights, threshold or comments, which the records of
 // a bin may differ in, so identifying the bin.  Its name does not: covergroups of distinct scopes
 // may share a name.
 string binIdentity(const string& recordName) {
@@ -269,7 +270,7 @@ string binIdentity(const string& recordName) {
         string::size_type end = recordName.find('\001', start + 1);
         if (end == string::npos) end = recordName.size();
         const string field = recordName.substr(start, end - start);
-        if (!isScoreField(field)) identity += field;
+        if (!isBinMetadata(field)) identity += field;
         start = end;
     }
     return identity;
@@ -277,7 +278,9 @@ string binIdentity(const string& recordName) {
 
 bool isCovergroup(const VlcPoint& point) { return point.type() == s_covergroupType; }
 
-CgGroups covergroups(VlcPoints& points) {
+using CgComments = std::map<string, std::set<string>>;  // Instance comments by report path
+
+CgGroups covergroups(VlcPoints& points, CgComments* commentsp = nullptr) {
     CgGroups groups;
     for (const VlcPoints::ByName::value_type& i : points) {
         const VlcPoint& pt = points.pointNumber(i.second);
@@ -290,6 +293,12 @@ CgGroups covergroups(VlcPoints& points) {
             = hier.substr(0, hier.size() - std::min(hier.size(), bin.size() + 1));
         CgGroup& group = groups[pt.page()];
         group.addRecord(itemHier.substr(0, itemHier.rfind('.')), keyNumber(pt.groupWeight()));
+        if (commentsp) {
+            const string groupComment = pt.groupComment();
+            const string comment = pt.itemComment();
+            if (!groupComment.empty()) (*commentsp)[group.hier()].insert(groupComment);
+            if (!comment.empty()) (*commentsp)[itemHier].insert(comment);
+        }
         CgItem& item = group.findNewItem(itemHier);
         item.addRecord(keyNumber(pt.weight()));
         if (!pt.binType().empty()) continue;  // Not coverable
@@ -434,7 +443,8 @@ void printTypeTally(const TypeTally& tally, size_t indent, bool includeMissingOr
 
 // Print covergroups, coverpoints, crosses, and bins one per line, so that searching for a name
 // shows its coverage
-void printCovergroupTallies(const std::map<string, Tally>& tallies, int levels) {
+void printCovergroupTallies(const std::map<string, Tally>& tallies, const CgComments& comments,
+                            int levels) {
     std::map<string, Tally> shown;
     size_t nameWidth = 0;
     for (const std::pair<const string, Tally>& it : tallies) {
@@ -446,6 +456,13 @@ void printCovergroupTallies(const std::map<string, Tally>& tallies, int levels) 
     std::cout << "Covergroup Coverage Summary:\n";
     for (const std::pair<const string, Tally>& it : shown) {
         printTallyRow(it.first, it.second, s_summaryIndent, nameWidth, cntWidth);
+        const auto found = comments.find(it.first);
+        if (found != comments.end()) {
+            for (const string& comment : found->second) {
+                printIndent(s_summaryIndent + 2);
+                std::cout << comment << '\n';
+            }
+        }
     }
 }
 
@@ -869,10 +886,11 @@ void VlcTop::printHierarchyReport() {
         }
         tallyPoint(duTallies[duName(pt)], type, pt.count());
     }
-    const std::map<string, Tally> cgTallies = covergroupTallies(covergroups(m_points));
+    CgComments comments;
+    const std::map<string, Tally> cgTallies = covergroupTallies(covergroups(m_points, &comments));
 
     if (!hasHier && !cgTallies.empty()) {
-        printCovergroupTallies(cgTallies, opt.reportLevels());
+        printCovergroupTallies(cgTallies, comments, opt.reportLevels());
         return;
     }
     if (!hasHier) {
@@ -905,5 +923,5 @@ void VlcTop::printHierarchyReport() {
         // types only, but in the same stable order as the flat summary.
         printTypeTally(itr.second, s_reportRowIndent, false);
     }
-    if (!cgTallies.empty()) printCovergroupTallies(cgTallies, levels);
+    if (!cgTallies.empty()) printCovergroupTallies(cgTallies, comments, levels);
 }

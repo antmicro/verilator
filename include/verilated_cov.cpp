@@ -27,6 +27,7 @@
 
 #include "verilated.h"
 #include "verilated_cov_key.h"
+#include "verilated_cov_model.h"
 
 #include <deque>
 #include <fstream>
@@ -52,7 +53,7 @@ public:  // But only local to this file
     // MEMBERS
     int m_keys[VerilatedCovConst::MAX_KEYS];  // Key
     int m_vals[VerilatedCovConst::MAX_KEYS];  // Value for specified key
-    const void* m_weightObjectp
+    const VlCoverpointIf* m_coverItemp
         = nullptr;  // Runtime coverage object, if this is a covergroup item
     VerilatedCovWeightFunc m_weightFuncp = nullptr;  // Reads that object's current weight
     // CONSTRUCTORS
@@ -370,10 +371,10 @@ public:
             std::string hier;
             bool per_instance = false;
             bool hasWeight = false;
+            const VlCoverpointIf* const cgp = itemp->m_coverItemp;
             const std::string dynamicWeight
-                = itemp->m_weightFuncp
-                      ? std::to_string(itemp->m_weightFuncp(itemp->m_weightObjectp))
-                      : std::string{};
+                = itemp->m_weightFuncp ? std::to_string(itemp->m_weightFuncp(itemp->m_coverItemp))
+                                       : std::string{};
             if (m_forcePerInstance) per_instance = true;
 
             for (int i = 0; i < VerilatedCovConst::MAX_KEYS; ++i) {
@@ -399,6 +400,18 @@ public:
                         }
                         name += keyValueFormatter(key, val);
                     }
+                }
+            }
+            if (cgp) {
+                // On runtime coverpoints and crosses, o is option.comment. A constant marker
+                // distinguishes it from ordinary point descriptions without splitting bins in
+                // older readers that include unknown fields in the bin identity.
+                name += keyValueFormatter(VL_CIK_ITEM_COMMENT, "");
+                if (!cgp->comment().empty()) {
+                    name += keyValueFormatter(VL_CIK_COMMENT, cgp->comment());
+                }
+                if (!cgp->groupComment().empty()) {
+                    name += keyValueFormatter(VL_CIK_GROUP_COMMENT, cgp->groupComment());
                 }
             }
             if (itemp->m_weightFuncp && !hasWeight && dynamicWeight != "1") {
@@ -462,10 +475,10 @@ void VerilatedCovContext::_inserti(uint32_t* itemp) VL_MT_SAFE {
 void VerilatedCovContext::_inserti(uint64_t* itemp) VL_MT_SAFE {
     impp()->inserti(new VerilatedCoverItemSpec<uint64_t>{itemp});
 }
-void VerilatedCovContext::_inserti(uint32_t* itemp, const void* weightObjectp,
+void VerilatedCovContext::_inserti(uint32_t* itemp, const VlCoverpointIf* coverItemp,
                                    VerilatedCovWeightFunc weightFuncp) VL_MT_SAFE {
     auto* const covp = new VerilatedCoverItemSpec<uint32_t>{itemp};
-    covp->m_weightObjectp = weightObjectp;
+    covp->m_coverItemp = coverItemp;
     covp->m_weightFuncp = weightFuncp;
     impp()->inserti(covp);
 }

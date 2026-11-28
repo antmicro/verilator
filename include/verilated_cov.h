@@ -61,6 +61,7 @@
 #define VL_SV_COV_PARTIAL 2
 
 class VerilatedCovImp;
+class VlCoverpointIf;
 
 using VerilatedCovWeightFunc = int32_t (*)(const void*);
 
@@ -204,7 +205,7 @@ public:
     // _insert1: Remember item pointer with count.  (Not const, as may add zeroing function)
     void _inserti(uint32_t* itemp) VL_MT_SAFE;
     void _inserti(uint64_t* itemp) VL_MT_SAFE;
-    void _inserti(uint32_t* itemp, const void* weightObjectp,
+    void _inserti(uint32_t* itemp, const VlCoverpointIf* coverItemp,
                   VerilatedCovWeightFunc weightFuncp) VL_MT_SAFE;
     // _insert2: Set default filename and line number
     void _insertf(const char* filename, int lineno) VL_MT_SAFE;

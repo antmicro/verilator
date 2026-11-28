@@ -57,9 +57,6 @@
 %Warning-COVERIGN: t/t_covergroup_unsup.v:176:25: Unsupported: 'with' in coverage select expression
   176 |       bins bin_e_with = with (a) with (a);
       |                         ^~~~
-%Warning-COVERIGN: t/t_covergroup_unsup.v:98:18: Ignoring unsupported coverage cross option: 'comment'
-   98 |     cross a, b { option.comment = "cross"; option.weight = 12; option.per_instance = 1; }
-      |                  ^~~~~~
 %Warning-COVERIGN: t/t_covergroup_unsup.v:98:64: Ignoring unsupported coverage cross option: 'per_instance'
    98 |     cross a, b { option.comment = "cross"; option.weight = 12; option.per_instance = 1; }
       |                                                                ^~~~~~

@@ -3735,8 +3735,10 @@ class WidthVisitor final : public VNVisitor {
                 }
                 // Braces, parsed as a replication, cast to an unpacked array are an unpacked
                 // array concatenation, as if assigned (IEEE 1800-2023 10.8, 10.10.2)
+                const AstNodeDType* const targetp = nodep->dtypep()->skipRefp();
                 if (VN_IS(nodep->fromp(), Replicate)
-                    && VN_IS(nodep->dtypep()->skipRefp(), UnpackArrayDType)) {
+                    && (VN_IS(targetp, UnpackArrayDType) || VN_IS(targetp, DynArrayDType)
+                        || VN_IS(targetp, QueueDType))) {
                     userIterateAndNext(nodep->fromp(), WidthVP{nodep->dtypep(), PRELIM}.p());
                 } else {
                     AstNodeDType* const fromDtp
@@ -3806,7 +3808,9 @@ class WidthVisitor final : public VNVisitor {
             } else if (bitstream) {
                 VL_DO_DANGLING(castBitstream(nodep, toDtp), nodep);
                 return;
-            } else if (isUnpackedArrayOrUOrStruct(toDtp)) {
+            } else if (isUnpackedArrayOrUOrStruct(toDtp)
+                       || (castable.isSameish()
+                           && (VN_IS(toDtp, DynArrayDType) || VN_IS(toDtp, QueueDType)))) {
                 // Assignment compatible, so the value as assigned, in left to right order, but of
                 // the cast type, e.g. with other bounds
                 newp = convertUnpackedOrder(nodep->fromp(), nodep->dtypep())->unlinkFrBack();

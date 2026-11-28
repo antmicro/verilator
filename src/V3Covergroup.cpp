@@ -758,6 +758,14 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         for (AstNode* const nodep : coverpointp->binspList()) {
             AstCoverBin* const binp = VN_AS(nodep, CoverBin);
             if (binp->isSetExpr()) {
+                AstNodeDType* const setp = binp->rangesp()->dtypep()->skipRefp();
+                if (integral && !binp->arraySizep()
+                    && (VN_IS(setp, QueueDType) || VN_IS(setp, DynArrayDType)
+                        || VN_IS(setp, UnpackArrayDType))
+                    && setp->subDTypep()->skipRefp()->isIntegralOrPacked()) {
+                    binp->user1(true);
+                    continue;
+                }
                 if (!binp->arraySizep() || checkBinsArrayCount(binp)) {
                     binp->v3warn(COVERIGN, "Unsupported: Bin set_covergroup_expression.");
                 }
@@ -2015,14 +2023,19 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                                               ->makeStmt());
             }
         }
-        uint32_t element = 0;
-        for (AstNode* const rangep : VNList<AstNode>{binRangesp(binp)}) {
-            if (VN_IS(rangep, Unbounded)) {  // A parameter of '$'
-                binp->v3error("Bins value may not be '$', which may only bound a range "
-                              "(IEEE 1800-2023 6.20.7)");
-                continue;
+        if (binp->isSetExpr()) {
+            generateSetElements(cpVarp, binp, exprp, prefix);
+        } else {
+            uint32_t element = 0;
+            for (AstNode* const rangep : VNList<AstNode>{binRangesp(binp)}) {
+                if (VN_IS(rangep, Unbounded)) {  // A parameter of '$'
+                    binp->v3error("Bins value may not be '$', which may only bound a range "
+                                  "(IEEE 1800-2023 6.20.7)");
+                    continue;
+                }
+                generateSizedElement(m_constructorp, cpVarp, binp, rangep, exprp,
+                                     prefix + "_" + cvtToStr(element++));
             }
-            generateSizedElement(cpVarp, binp, rangep, exprp, prefix + "_" + cvtToStr(element++));
         }
         if (withp) generateWithFilter(binp, withp, cpVarp, exprp, prefix);
         // A filter's bins have the limit it began with
@@ -2033,6 +2046,44 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         args.push_back(cnum(fl, static_cast<uint32_t>(fl->lineno())));
         args.push_back(cnum(fl, static_cast<uint32_t>(fl->firstColumn())));
         m_constructorp->addStmtsp(itemCall(fl, cpVarp, finishMethod, args)->makeStmt());
+    }
+
+    // A set expression is evaluated once per instance (IEEE 1800-2023 19.5.1.2).
+    void generateSetElements(AstVar* cpVarp, AstCoverBin* binp, AstNodeExpr* exprp,
+                             const string& prefix) {
+        FileLine* const fl = binp->fileline();
+        AstNodeExpr* const sourcep = VN_AS(binp->rangesp(), NodeExpr);
+        AstVar* const setp = constructorTemp(fl, prefix + "_set", sourcep->dtypep());
+        AstVar* const indexp = constructorTemp(fl, prefix + "_index", binp->findUInt32DType());
+        const auto ref = [&](AstVar* varp, VAccess access = VAccess::READ) {
+            return new AstVarRef{fl, varp, access};
+        };
+        m_constructorp->addStmtsp(
+            new AstAssign{fl, ref(setp, VAccess::WRITE), sourcep->cloneTree(false)});
+        m_constructorp->addStmtsp(new AstAssign{fl, ref(indexp, VAccess::WRITE), cnum(fl, 0)});
+        AstNodeDType* const dtypep = setp->dtypep()->skipRefp();
+        AstNodeExpr* sizep;
+        AstNodeExpr* valuep;
+        if (const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+            sizep = cnum(fl, arrayp->elementsConst());
+            valuep = new AstArraySel{fl, ref(setp), ref(indexp)};
+        } else {
+            sizep = new AstCMethodHard{fl, ref(setp), VCMethod::DYN_SIZE};
+            sizep->dtypeSetUInt32();
+            if (VN_IS(dtypep, QueueDType)) {
+                valuep = new AstQueueSel{fl, ref(setp), ref(indexp)};
+            } else {
+                valuep = new AstDynArraySel{fl, ref(setp), ref(indexp)};
+            }
+            valuep->dtypep(dtypep->subDTypep());
+        }
+        AstLoop* const loopp = new AstLoop{fl};
+        loopp->addStmtsp(new AstLoopTest{fl, loopp, new AstLt{fl, ref(indexp), sizep}});
+        generateSizedElement(loopp, cpVarp, binp, valuep, exprp, prefix);
+        VL_DO_DANGLING(pushDeletep(valuep), valuep);
+        loopp->addStmtsp(new AstAssign{fl, ref(indexp, VAccess::WRITE),
+                                       new AstAdd{fl, ref(indexp), cnum(fl, 1)}});
+        m_constructorp->addStmtsp(loopp);
     }
 
     // Emit the constructor code evaluating the 'with' filter of 'binp' for each of its candidate
@@ -2135,8 +2186,9 @@ class FunctionalCoverageVisitor final : public VNVisitor {
     // values the constructor computes: resolved now if constant, else when constructed by
     // clipping to the coverpoint's values.  A wildcard pattern's values give a range for each
     // run of them.  'prefix' names its temporaries.
-    void generateSizedElement(AstVar* cpVarp, const AstCoverBin* binp, AstNode* rangep,
-                              AstNodeExpr* exprp, const string& prefix) {
+    template <typename T_Block>
+    void generateSizedElement(T_Block* blockp, AstVar* cpVarp, const AstCoverBin* binp,
+                              AstNode* rangep, AstNodeExpr* exprp, const string& prefix) {
         FileLine* const fl = rangep->fileline();
         const VCMethod method = exprp->isWide() ? VCMethod::COVERGROUP_SIZED_RANGE_W
                                                 : VCMethod::COVERGROUP_SIZED_RANGE;
@@ -2172,10 +2224,10 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                     crossRangeRuns(range, v3Global.opt.coverageMaxBins(), runs);
                 }
                 for (const std::pair<V3Number, V3Number>& run : runs) {
-                    m_constructorp->addStmtsp(itemCall(fl, cpVarp, method,
-                                                       {newValueConst(fl, run.first, exprp),
-                                                        newValueConst(fl, run.second, exprp)})
-                                                  ->makeStmt());
+                    blockp->addStmtsp(itemCall(fl, cpVarp, method,
+                                               {newValueConst(fl, run.first, exprp),
+                                                newValueConst(fl, run.second, exprp)})
+                                          ->makeStmt());
                 }
             }
             return;
@@ -2210,9 +2262,8 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         const auto ref = [&](AstVar* varp, VAccess access = VAccess::READ) {
             return new AstVarRef{fl, varp, access};
         };
-        m_constructorp->addStmtsp(
-            new AstAssign{fl, ref(lop, VAccess::WRITE), bound(lowp, domain.lo)});
-        m_constructorp->addStmtsp(
+        blockp->addStmtsp(new AstAssign{fl, ref(lop, VAccess::WRITE), bound(lowp, domain.lo)});
+        blockp->addStmtsp(
             new AstAssign{fl, ref(hip, VAccess::WRITE), irp ? bound(highp, domain.hi) : ref(lop)});
         AstConst* const minp = new AstConst{fl, domain.lo};
         AstConst* const maxp = new AstConst{fl, domain.hi};
@@ -2224,13 +2275,13 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             = new AstCond{fl, new AstGtS{fl, ref(hip), maxp}, maxp->cloneTree(false), ref(hip)};
         lowerp->dtypeFrom(lop);
         upperp->dtypeFrom(lop);
-        m_constructorp->addStmtsp(new AstAssign{fl, ref(lop, VAccess::WRITE), lowerp});
-        m_constructorp->addStmtsp(new AstAssign{fl, ref(hip, VAccess::WRITE), upperp});
-        m_constructorp->addStmtsp(new AstIf{fl, new AstLteS{fl, ref(lop), ref(hip)},
-                                            itemCall(fl, cpVarp, method,
-                                                     {resizeValue(ref(lop), exprp->dtypep()),
-                                                      resizeValue(ref(hip), exprp->dtypep())})
-                                                ->makeStmt()});
+        blockp->addStmtsp(new AstAssign{fl, ref(lop, VAccess::WRITE), lowerp});
+        blockp->addStmtsp(new AstAssign{fl, ref(hip, VAccess::WRITE), upperp});
+        blockp->addStmtsp(new AstIf{fl, new AstLteS{fl, ref(lop), ref(hip)},
+                                    itemCall(fl, cpVarp, method,
+                                             {resizeValue(ref(lop), exprp->dtypep()),
+                                              resizeValue(ref(hip), exprp->dtypep())})
+                                        ->makeStmt()});
     }
 
     // The runtime index of the bin of a run holding the coverpoint value, which is in the run:

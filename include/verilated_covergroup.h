@@ -222,6 +222,9 @@ public:
     /// values sizedRange() added, and whose bins then count as a sized array's.  At most
     /// 'limit' bins, or runs of values kept.
     void withBegin(VlCovBinGrouping grouping, uint32_t limit);
+    /// Make one bin or one bin per distinct value from construction-time ranges.
+    void unfilteredFinish(VlCovBinKind kind, bool perValue, uint32_t limit, const char* name,
+                          const char* file, int line, int col);
     /// Advance to the next run of candidates, withLo() to withHi(); false after the last, or
     /// once too many values are kept
     bool withNext();

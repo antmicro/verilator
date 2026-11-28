@@ -310,6 +310,16 @@ struct VlCoverpoint::ValueData final {
         ranges = std::move(merged);
         return count;
     }
+    std::vector<Range> takeSizedRanges() {
+        std::vector<Range> ranges;
+        for (SizedElement& element : m_sizedElements) {
+            ranges.push_back({std::move(element.m_lo), std::move(element.m_hi), {}});
+        }
+        m_sizedElements.clear();
+        normalize(ranges);
+        return ranges;
+    }
+
     bool excluded(WDataInP value) const {
         return interval(m_exclusions, m_regularExclusions, value)
                || std::any_of(m_exclusions.begin() + m_regularExclusions, m_exclusions.end(),
@@ -937,12 +947,7 @@ void VlCoverpoint::withBegin(VlCovBinGrouping grouping, uint32_t limit) {
         // One bin, or a bin per value, holds a set of values, so the filter tests each
         // candidate once, in value order: then the values it keeps come in order, and the
         // limits hold when checked as they come
-        std::vector<ValueData::Range> ranges;
-        for (ValueData::SizedElement& element : elements) {
-            ranges.push_back({std::move(element.m_lo), std::move(element.m_hi), {}});
-        }
-        data.normalize(ranges);
-        elements.clear();
+        std::vector<ValueData::Range> ranges = data.takeSizedRanges();
         for (ValueData::Range& range : ranges) {
             elements.push_back({std::move(range.m_lo), std::move(range.m_hi), {}});
         }
@@ -954,6 +959,25 @@ void VlCoverpoint::withBegin(VlCovBinGrouping grouping, uint32_t limit) {
     }
     with.m_candidates = data.compare(candidates, data.toPosition(ValueData::CANDIDATE_LIMIT)) > 0;
     if (with.m_candidates) elements.clear();
+}
+
+void VlCoverpoint::unfilteredFinish(VlCovBinKind kind, bool perValue, uint32_t limit,
+                                    const char* name, const char* file, int line, int col) {
+    ValueData& data = *m_valuesp;
+    ValueData::With& with = data.m_with;
+    with = ValueData::With{};
+    with.m_grouping = perValue ? VlCovBinGrouping::Values : VlCovBinGrouping::Single;
+    with.m_kept = data.takeSizedRanges();
+    if (perValue) {
+        ValueData::Value count{data.positionWords()};
+        for (const ValueData::Range& range : with.m_kept) {
+            data.countValues(range.m_lo, range.m_hi, count);
+        }
+        const uint32_t available = std::min(limit, UINT32_MAX - m_total);
+        with.m_full = data.compare(count, data.toPosition(available)) > 0;
+    }
+    // Without a filter, every range is kept.  Materialize it just as with filtered ranges.
+    withFinish(kind, 1, true, name, file, line, col);
 }
 
 bool VlCoverpoint::withNext() {

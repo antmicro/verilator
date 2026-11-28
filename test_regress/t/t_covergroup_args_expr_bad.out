@@ -61,4 +61,16 @@
                                             : ... note: In instance 't'
    50 |       bins referenced_count = cross_with with (1) matches bound;
       |                                                           ^~~~~
+%Error: t/t_covergroup_args_expr_bad.v:66:27: Non-constant expression in bin range; values must be constants (IEEE 1800-2023 19.5)
+                                            : ... note: In instance 't'
+   66 |         bins from_late = {late_bound};
+      |                           ^~~~~~~~~~
+%Error: t/t_covergroup_args_expr_bad.v:67:27: Non-constant expression in bin range; values must be constants (IEEE 1800-2023 19.5)
+                                            : ... note: In instance 't'
+   67 |         bins from_loop = {loop_bound};
+      |                           ^~~~~~~~~~
+%Error: t/t_covergroup_args_expr_bad.v:68:30: Non-constant expression in bin range; values must be constants (IEEE 1800-2023 19.5)
+                                            : ... note: In instance 't'
+   68 |         bins from_mutable = {mutable_bound};
+      |                              ^~~~~~~~~~~~~
 %Error: Exiting due to

@@ -36,6 +36,7 @@
 
 #include "V3PchAstNoMT.h"  // VL_MT_DISABLED_CODE_UNIT
 
+#include "V3CallTargets.h"
 #include "V3EmitV.h"
 #include "V3Graph.h"
 #include "V3Sched.h"
@@ -111,6 +112,89 @@ public:
     // LCOV_EXCL_STOP
 };
 
+// Which concrete interface members a procedure may write through its virtual handles and
+// callees. A write that can generate a clock must settle before the NBA region.
+class IfaceWrites final {
+    using Scopes = std::set<AstVarScope*>;
+    std::map<std::pair<const AstNodeModule*, string>, Scopes> m_members;
+    std::unordered_map<const AstNode*, Scopes>
+        m_writes;  // Writes reachable from a process or function
+
+    void memberWrites(const AstMemberRef* refp, Scopes& writes) const {
+        if (!refp->access().isWriteOrRW()) return;
+        const auto* const dtypep = VN_CAST(refp->fromp()->dtypep()->skipRefp(), IfaceRefDType);
+        if (!dtypep || !dtypep->isVirtual()) return;
+        const auto it = m_members.find({dtypep->ifaceViaCellp(), refp->varp()->name()});
+        if (it != m_members.end()) writes.insert(it->second.begin(), it->second.end());
+    }
+
+public:
+    IfaceWrites(const VirtIfaceTriggers& triggers, const ProcessList& clocked,
+                const ProcessList& combinational, const ProcessList& hybrid) {
+        if (triggers.m_triggers.empty()) return;
+        Scopes scopes;
+        for (const auto& entry : triggers.m_triggers) {
+            m_members[{entry.m_ifacep, entry.m_memberp->name()}].insert(entry.m_vscp);
+            scopes.insert(entry.m_vscp);
+        }
+        // Only procedures being partitioned and their possible callees can add scheduling edges.
+        std::vector<const AstNode*> work;
+        for (const ProcessList* const listp : {&clocked, &combinational, &hybrid}) {
+            for (const Process& process : *listp) {
+                if (!VN_IS(process.m_procp, AlwaysPre) && !VN_IS(process.m_procp, AlwaysPost)) {
+                    work.push_back(process.m_procp);
+                }
+            }
+        }
+        std::unique_ptr<V3CallTargets> targetsp;
+        std::unordered_map<const AstNode*, std::vector<const AstNode*>> callers;
+        std::vector<std::pair<const AstNode*, AstVarScope*>> pending;
+        while (!work.empty()) {
+            const AstNode* const nodep = work.back();
+            work.pop_back();
+            Scopes direct;
+            nodep->foreach([&](const AstNodeExpr* exprp) {
+                if (const auto* refp = VN_CAST(exprp, MemberRef)) {
+                    memberWrites(refp, direct);
+                } else if (const auto* refp = VN_CAST(exprp, VarRef)) {
+                    // visitLogic already adds edges for direct references in a procedure.
+                    if (VN_IS(nodep, CFunc) && refp->access().isWriteOrRW()
+                        && scopes.count(refp->varScopep())) {
+                        direct.insert(refp->varScopep());
+                    }
+                } else if (const auto* callp = VN_CAST(exprp, NodeCCall)) {
+                    if (!targetsp) targetsp = V3CallTargets::build();
+                    for (const AstCFunc* const targetp : targetsp->getTargets(callp)) {
+                        auto& parents = callers[targetp];
+                        if (parents.empty()) work.push_back(targetp);
+                        // Each caller is scanned once, so its repeated edges are contiguous.
+                        if (parents.empty() || parents.back() != nodep) parents.push_back(nodep);
+                    }
+                }
+            });
+            for (AstVarScope* const vscp : direct) pending.emplace_back(nodep, vscp);
+        }
+        // Propagate each write to its callers, including recursive calls.
+        while (!pending.empty()) {
+            const auto pair = pending.back();
+            pending.pop_back();
+            if (!m_writes[pair.first].insert(pair.second).second) continue;
+            const auto it = callers.find(pair.first);
+            if (it != callers.end()) {
+                for (const AstNode* const callerp : it->second) {
+                    pending.emplace_back(callerp, pair.second);
+                }
+            }
+        }
+    }
+
+    const Scopes& get(const AstNodeProcedure* procp) const {
+        static const Scopes empty;
+        const auto it = m_writes.find(procp);
+        return it == m_writes.end() ? empty : it->second;
+    }
+};
+
 class SchedGraphBuilder final {
     // NODE STATE
     // AstVarScope::user1p() -> SchedVarVertex
@@ -122,6 +206,7 @@ class SchedGraphBuilder final {
 
     // STATE
     V3Graph* const m_graphp = new V3Graph;  // The dataflow graph being built
+    const IfaceWrites& m_ifaceWrites;  // Interface writes reachable from each procedure
     // The vertices associated with a unique AstSenItem
     std::unordered_map<VNRef<AstSenItem>, SchedSenVertex*> m_senVertices;
     // Predicate for whether a read of the given variable triggers this block
@@ -203,6 +288,10 @@ class SchedGraphBuilder final {
             }
         });
 
+        for (AstVarScope* const vscp : m_ifaceWrites.get(nodep)) {
+            new V3GraphEdge{m_graphp, logicVtxp, getVarVertex(vscp), 10};
+        }
+
         // If the logic calls a 'context' DPI import, it might fire the DPI Export trigger
         if (m_dpiExportTriggerp) {
             nodep->foreach([this, logicVtxp](const AstCCall* callp) {
@@ -214,7 +303,8 @@ class SchedGraphBuilder final {
     }
 
     SchedGraphBuilder(const ProcessList& clockedLogic, const ProcessList& combinationalLogic,
-                      const ProcessList& hybridLogic) {
+                      const ProcessList& hybridLogic, const IfaceWrites& ifaceWrites)
+        : m_ifaceWrites{ifaceWrites} {
         // Build the data flow graph
         const auto iter = [this](const ProcessList& procList) {
             for (const Process& process : procList) {
@@ -256,8 +346,10 @@ public:
     // Build the dataflow graph for partitioning
     static std::unique_ptr<V3Graph> build(const ProcessList& clockedLogic,
                                           const ProcessList& combinationalLogic,
-                                          const ProcessList& hybridLogic) {
-        const SchedGraphBuilder visitor{clockedLogic, combinationalLogic, hybridLogic};
+                                          const ProcessList& hybridLogic,
+                                          const IfaceWrites& ifaceWrites) {
+        const SchedGraphBuilder visitor{clockedLogic, combinationalLogic, hybridLogic,
+                                        ifaceWrites};
         return std::unique_ptr<V3Graph>{visitor.m_graphp};
     }
 };
@@ -307,7 +399,7 @@ void colorActiveRegion(V3Graph& graph) {
 
 }  // namespace
 
-LogicRegions partition(LogicClasses& logicClasses) {
+LogicRegions partition(LogicClasses& logicClasses, const VirtIfaceTriggers& vifTriggers) {
     UINFO(2, __FUNCTION__ << ":");
 
     // All of these classes are moved to the result
@@ -316,8 +408,9 @@ LogicRegions partition(LogicClasses& logicClasses) {
     const ProcessList hybridLogic = std::move(logicClasses.m_hybrid);
 
     // Build the graph
+    const IfaceWrites ifaceWrites{vifTriggers, clockedLogic, combinationalLogic, hybridLogic};
     const std::unique_ptr<V3Graph> graphp
-        = SchedGraphBuilder::build(clockedLogic, combinationalLogic, hybridLogic);
+        = SchedGraphBuilder::build(clockedLogic, combinationalLogic, hybridLogic, ifaceWrites);
     if (dumpGraphLevel() >= 6) graphp->dumpDotFilePrefixed("sched");
 
     // Partition into Active and NBA regions
@@ -359,6 +452,7 @@ LogicRegions partition(LogicClasses& logicClasses) {
         for (const Process& process : result.m_act) {
             markVars(process.m_senTreep);
             markVars(process.m_procp);
+            for (AstVarScope* const vscp : ifaceWrites.get(process.m_procp)) vscp->user2(true);
         }
 
         // AstAlwaysPre and AstAlwaysPost only appear in clocked logic

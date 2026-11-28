@@ -521,7 +521,8 @@ void schedule(AstNetlist*) VL_MT_DISABLED;
 
 // Sub-steps
 void breakCycles(AstNetlist* netlistp, LogicClasses& logicClasses) VL_MT_DISABLED;
-LogicRegions partition(LogicClasses& logicClasses) VL_MT_DISABLED;
+LogicRegions partition(LogicClasses& logicClasses,
+                       const VirtIfaceTriggers& vifTriggers) VL_MT_DISABLED;
 LogicReplicas replicateLogic(LogicRegions&) VL_MT_DISABLED;
 
 // Utility functions used by various steps in scheduling

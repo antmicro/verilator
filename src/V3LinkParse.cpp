@@ -1562,6 +1562,21 @@ class LinkParseVisitor final : public VNVisitor {
                 m_coverpoints.emplace(coverpointName(pointp), pointp);
             }
         }
+        // A variable named in a cross declares an implicit coverpoint of the same name
+        // (IEEE 1800-2023 19.6). Look up all explicit points first, including later ones.
+        for (AstNode* const declp : newFuncp->declspList()) {
+            const AstCoverCross* const crossp = VN_CAST(declp, CoverCross);
+            if (!crossp) continue;
+            for (const AstCoverpointRef* const refp : crossp->itemspList()) {
+                if (refp->exprp() || m_coverpoints.count(refp->name())) continue;
+                FileLine* const fl = refp->fileline();
+                AstCoverpoint* const pointp
+                    = new AstCoverpoint{fl, refp->name(), new AstParseRef{fl, refp->name()}};
+                pointp->implicitCrossItem(true);
+                newFuncp->addDeclsp(pointp);
+                m_coverpoints.emplace(refp->name(), pointp);
+            }
+        }
         nodep->replaceWith(cgClassp);
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
         iterate(cgClassp);
@@ -1754,7 +1769,7 @@ class LinkParseVisitor final : public VNVisitor {
         if (nodep->selectp()) {
             // The candidate value of each cross item, of its coverpoint's type (IEEE 1800-2023
             // 19.6.1.3).  The standard names them, so they hide others in the filter without a
-            // warning.  A cross of an item that is not a coverpoint is unsupported (V3Covergroup).
+            // warning.
             FileLine* const fl = nodep->fileline();
             FileLine* const flNoWarn = new FileLine{fl};
             flNoWarn->modifyWarnOff(V3ErrorCode::UNUSEDSIGNAL, true);

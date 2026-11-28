@@ -116,7 +116,7 @@ module t;
       option.per_instance = 1;  // unsupported for cross - expect COVERIGN warning
     }
     // Non-standard hierarchical reference as a cross item (an implicit coverpoint):
-    // accepted with NONSTD, but implicit coverpoints are unsupported so the whole
+    // accepted with NONSTD, but hierarchical cross items are unsupported so the whole
     // cross is dropped (COVERIGN, suppressed here) - it contributes no bins.
     /* verilator lint_off NONSTD */
     cross_hier: cross cp_addr, s_cfg.m_p;

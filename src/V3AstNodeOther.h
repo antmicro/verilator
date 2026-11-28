@@ -3400,6 +3400,8 @@ class AstCoverpoint final : public AstNodeFuncCovItem {
     // post-LinkParse: AstCoverBin only
     // @astgen op3 := iffp : Optional[AstNodeExpr]
     // @astgen op4 := optionsp : List[AstCoverOption]
+    bool m_implicitCrossItem = false;  // Implicitly declared by a variable in a cross
+
 public:
     AstCoverpoint(FileLine* fl, const string& name, AstNodeExpr* exprp,
                   AstNodeExpr* iffp = nullptr, AstNode* binsp = nullptr)
@@ -3409,6 +3411,8 @@ public:
         addBinsp(binsp);
     }
     ASTGEN_MEMBERS_AstCoverpoint;
+    bool implicitCrossItem() const { return m_implicitCrossItem; }
+    void implicitCrossItem(bool flag) { m_implicitCrossItem = flag; }
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
 };

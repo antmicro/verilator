@@ -376,16 +376,17 @@ or "`ifdef`"'s may break other tools.
 
 .. option:: /*verilator&32;forceable*/
 
-   Specifies that the signal (net or variable) should be made forceable from
-   C++ code by generating public `<signame>__VforceEn` and
-   `<signame>__VforceVal` signals. The force control signals are created as
-   :option:`public_flat` signals.
+   Makes a net or variable forceable from C++. For new VPI applications,
+   enable :vlopt:`--vpi` and mark the signal ``/*verilator public_flat_rw*/``.
+   Obtain a handle to the signal or its selected bits with
+   ``vpi_handle_by_name``. Pass that handle to ``vpi_put_value`` with
+   ``vpiForceFlag`` to apply a force or ``vpiReleaseFlag`` to release it.
+   Use ``vpiNoDelay`` for a deposit.
 
-   To force a marked signal from C++, set the corresponding `__VforceVal`
-   variable to the desired value, and the `__VforceEn` signal to the bit-mask
-   indicating which bits of the signal to force. To force all bits of the
-   target signal, set `__VforceEn` to all ones. To release the signal (or part
-   thereof), set appropriate bits of the `__VforceEn` signal to zero.
+   Direct writes to the generated ``<signame>__VforceVal`` and
+   ``<signame>__VforceEn`` signals are deprecated. Existing C++ models
+   can set the desired value in ``__VforceVal``, then set the corresponding
+   bits of ``__VforceEn``. Clear those bits to release them.
 
    Same as :option:`forceable` in configuration  files.
 

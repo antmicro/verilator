@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
+#include <memory>
 #include <type_traits>
 #include <vector>
 
@@ -98,7 +99,7 @@ using VlForceStorageType = typename VlForceStorageTypeOf<VlForceBaseType<T>>::ty
 // 1. Use addForce/release to update the active forces
 // 2. Call a generated read function that iterates entries and evaluates RHS
 
-class VlForceVec final {
+class VlForceVec VL_NOT_FINAL {
 private:
     struct Entry final {
         int m_lsb;  // Inclusive lower bit for scalar path or element index for unpacked
@@ -106,12 +107,13 @@ private:
         int m_rhsLsb;  // Destination index that maps to RHS index 0
         union {
             const void* m_rhsDatap;  // Live HDL expression or legacy force value
-            QData m_value;  // Immediate VPI force when m_rhsWidth is negative
+            QData m_value;  // Immediate packed VPI force
+            double m_real;  // Immediate real VPI force
         };
         int m_bitLsb = 0;  // Bit's LSB
         int m_bitMsb = 0;  // Bit's MSB
         int m_elemWidth = 0;  // Element width
-        int m_rhsWidth = 0;  // Bit width of the original RHS storage for an element selection
+        int m_rhsWidth = 0;  // Original RHS storage width, preserved when a range is split
     };
 
     std::vector<Entry> m_entries;  // Sorted by msb, non-overlapping
@@ -181,7 +183,19 @@ private:
 
         const QData mask = static_cast<QData>(VL_MASK_Q(width));
         if (entry.m_rhsWidth < 0) return (entry.m_value >> rhsLsb) & mask;
-        const int rhsWidth = entry.m_msb - entry.m_rhsLsb + 1;
+        const int rhsWidth
+            = entry.m_rhsWidth ? entry.m_rhsWidth : entry.m_msb - entry.m_rhsLsb + 1;
+        if (entry.m_rhsWidth) {
+            if (rhsWidth <= 8) {
+                return (*static_cast<const CData*>(entry.m_rhsDatap) >> rhsLsb) & mask;
+            }
+            if (rhsWidth <= 16) {
+                return (*static_cast<const SData*>(entry.m_rhsDatap) >> rhsLsb) & mask;
+            }
+            if (rhsWidth <= 32) {
+                return (*static_cast<const IData*>(entry.m_rhsDatap) >> rhsLsb) & mask;
+            }
+        }
         if (rhsWidth <= VL_QUADSIZE) {
             const QData rhsVal = static_cast<QData>(*static_cast<const QData*>(entry.m_rhsDatap));
             return (rhsVal >> rhsLsb) & mask;
@@ -228,6 +242,10 @@ private:
         if (width >= bits) return static_cast<T>(static_cast<U>(rhsChunk));
         return static_cast<T>(
             applyBits(static_cast<U>(result), entry, entry.m_lsb, width, rhsLsb));
+    }
+
+    static double applyEntry(double, const Entry& entry) {
+        return entry.m_rhsWidth < 0 ? entry.m_real : *static_cast<const double*>(entry.m_rhsDatap);
     }
 
     template <typename T>
@@ -280,6 +298,16 @@ private:
         }
     }
 
+protected:
+    template <typename T>
+    static IData maskWord(T value, int word) {
+        return static_cast<IData>(static_cast<QData>(value) >> (word * VL_EDATASIZE));
+    }
+    template <std::size_t N>
+    static IData maskWord(const VlWide<N>& value, int word) {
+        return value[word];
+    }
+
 public:
     VlForceVec() = default;
 
@@ -330,6 +358,18 @@ public:
         return result;
     }
 
+    QData readBits(QData base, int lsb, int width) const {
+        auto it = std::lower_bound(m_entries.begin(), m_entries.end(), lsb,
+                                   [](const Entry& entry, int bit) { return entry.m_msb < bit; });
+        const int msb = lsb + width - 1;
+        for (; it != m_entries.end() && it->m_lsb <= msb; ++it) {
+            const int lo = std::max(lsb, it->m_lsb);
+            const int hi = std::min(msb, it->m_msb);
+            base = applyBits(base, *it, lo - lsb, hi - lo + 1, lo - it->m_rhsLsb);
+        }
+        return base;
+    }
+
     QData readElementBits(QData base, int index, int lsb, int width) const {
         auto it = std::lower_bound(m_entries.begin(), m_entries.end(), index,
                                    [](const Entry& e, int idx) { return e.m_msb < idx; });
@@ -365,24 +405,39 @@ public:
         return result;
     }
 
-    void addForce(int lsb, int msb, const void* rhsDatap, int rhsLsb) {
+    void addForce(int lsb, int msb, const void* rhsDatap, int rhsLsb, int rhsWidth = 0) {
         assert(lsb <= msb);
         assert(rhsDatap);
         assert(rhsLsb <= lsb);
 
         auto it = trimEntries(lsb, msb);
-        m_entries.insert(it, {lsb, msb, rhsLsb, {rhsDatap}});
+        m_entries.insert(it, {lsb, msb, rhsLsb, {rhsDatap}, 0, 0, 0, rhsWidth});
     }
 
     void addForce(int lsb, int msb, const void* rhsDatap, int rhsLsb, int bitLsb, int bitMsb,
-                  int elemWidth) {
+                  int elemWidth, int rhsWidth = 0) {
         assert(lsb == msb);
         assert(rhsDatap);
         assert(elemWidth > 0);
         assert(0 <= bitLsb && bitLsb <= bitMsb && bitMsb < elemWidth);
         const std::size_t at = trimElementBitRange(lsb, bitLsb, bitMsb);
         m_entries.insert(m_entries.begin() + at,
-                         Entry{lsb, msb, rhsLsb, {rhsDatap}, bitLsb, bitMsb, elemWidth});
+                         Entry{lsb, msb, rhsLsb, {rhsDatap}, bitLsb, bitMsb, elemWidth, rhsWidth});
+    }
+
+    void addReal(double value) {
+        Entry entry{0, 0, 0, {nullptr}, 0, 0, 0, -1};
+        entry.m_real = value;
+        m_entries.assign(1, entry);
+    }
+
+    void addValue(int lsb, int width, QData value) {
+        assert(width > 0 && width <= VL_QUADSIZE && lsb >= 0);
+        const int msb = lsb + width - 1;
+        const auto it = trimEntries(lsb, msb);
+        Entry entry{lsb, msb, lsb, {nullptr}, 0, 0, 0, -1};
+        entry.m_value = value;
+        m_entries.insert(it, entry);
     }
 
     void addValue(int index, int lsb, int width, QData value, int elemWidth) {
@@ -392,6 +447,25 @@ public:
         Entry entry{index, index, lsb, {nullptr}, lsb, msb, elemWidth, -1};
         entry.m_value = value;
         m_entries.insert(m_entries.begin() + at, entry);
+    }
+
+    template <typename T>
+    void releaseDisabled(int width, const T& enable) {
+        if (m_entries.empty()) return;
+        for (int offset = 0; offset < width; offset += VL_EDATASIZE) {
+            const int bits = std::min(VL_EDATASIZE, width - offset);
+            const IData enabled = maskWord(enable, offset / VL_EDATASIZE);
+            if ((~enabled & VL_MASK_I(bits)) == 0) continue;
+            for (int bit = 0; bit < bits;) {
+                if (VL_BITISSET_I(enabled, bit)) {
+                    ++bit;
+                    continue;
+                }
+                const int start = bit++;
+                while (bit < bits && !VL_BITISSET_I(enabled, bit)) ++bit;
+                release(offset + start, offset + bit - 1);
+            }
+        }
     }
 
     void release(int lsb, int msb) {
@@ -406,6 +480,72 @@ public:
     }
 
     void touch() {}
+};
+
+// Legacy public force controls change independently of HDL and VPI force statements.
+// Keep their last observed mask only for words with a nonzero mask. A change to one
+// element or bit must not reissue the other external forces.
+class VlForceVecArray final : public VlForceVec {
+    struct Mask final {
+        int m_index;  // Unpacked array element with an active force
+        std::vector<IData> m_words;  // Previously enabled bits for this element, by word
+    };
+    std::unique_ptr<std::vector<Mask>> m_masksp;
+
+public:
+    template <typename T>
+    void syncExternal(int index, int width, const T& enable, const void* valuep) {
+        const int words = VL_WORDS_I(width);
+        if (!m_masksp) {
+            for (int word = 0; word < words; ++word) {
+                if (maskWord(enable, word)) {
+                    m_masksp.reset(new std::vector<Mask>);
+                    break;
+                }
+            }
+            if (!m_masksp) return;
+        }
+        auto& masks = *m_masksp;
+        auto it = std::lower_bound(masks.begin(), masks.end(), index,
+                                   [](const Mask& mask, int idx) { return mask.m_index < idx; });
+        bool known = it != masks.end() && it->m_index == index;
+        bool active = false;
+        for (int word = 0; word < words; ++word) {
+            const int offset = word * VL_EDATASIZE;
+            const int bits = std::min(VL_EDATASIZE, width - offset);
+            const IData current = maskWord(enable, word) & VL_MASK_I(bits);
+            active |= current != 0;
+            const IData changed = current ^ (known ? it->m_words[word] : 0);
+            if (!changed) continue;
+            if (!known) {
+                it = masks.insert(it, Mask{index, std::vector<IData>(words)});
+                known = true;
+            }
+            it->m_words[word] = current;
+            for (int bit = 0; bit < bits;) {
+                if (!VL_BITISSET_I(changed, bit)) {
+                    ++bit;
+                    continue;
+                }
+                const int start = bit++;
+                const bool on = VL_BITISSET_I(current, start);
+                while (bit < bits && VL_BITISSET_I(changed, bit)
+                       && static_cast<bool>(VL_BITISSET_I(current, bit)) == on) {
+                    ++bit;
+                }
+                if (on) {
+                    addForce(index, index, valuep, 0, offset + start, offset + bit - 1, width,
+                             width);
+                } else {
+                    release(index, index, offset + start, offset + bit - 1);
+                }
+            }
+        }
+        if (known && !active) {
+            masks.erase(it);
+            if (masks.empty()) m_masksp.reset();
+        }
+    }
 };
 
 #endif  // guard

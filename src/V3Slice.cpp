@@ -162,12 +162,15 @@ class SliceVisitor final : public VNVisitor {
         if (VN_IS(stp, CvtQueueToUnpack)) return false;
         if (VN_IS(stp, CReset)) return false;
 
+        // Force lowering tracks unpacked array targets by element even when ordinary
+        // assignments can copy the entire array in one operation.
+        const bool force = VN_IS(nodep, AssignForce);
         // Any isSc variables must be expanded regardless of --fno-slice. So must an array
         // constructor target (e.g. an output port connected to '{a, b}), as it has no whole
         // array representation that could be assigned.
         const bool hasSc
             = nodep->exists([&](const AstVarRef* refp) -> bool { return refp->varp()->isSc(); });
-        if (!hasSc && !VN_IS(nodep->lhsp(), ConsArray) && !v3Global.opt.fSlice()) {
+        if (!force && !hasSc && !VN_IS(nodep->lhsp(), ConsArray) && !v3Global.opt.fSlice()) {
             m_okConsArray = true;  // VL_RESTORER in visit(AstNodeAssign)
             return false;
         }
@@ -175,7 +178,7 @@ class SliceVisitor final : public VNVisitor {
         // Skip optimization if array is too large
         const int elements = arrayp->rangep()->elementsConst();
         const int elementLimit = v3Global.opt.fSliceElementLimit();
-        if (elements > elementLimit && elementLimit > 0) {
+        if (!force && elements > elementLimit && elementLimit > 0) {
             ++m_statSliceElementSkips;
             m_okConsArray = true;  // VL_RESTORER in visit(AstNodeAssign)
             return false;
@@ -184,7 +187,8 @@ class SliceVisitor final : public VNVisitor {
         // Skip if this is a simple a = b assignment of identical arrays
         if (AstVarRef* const lhsp = VN_CAST(nodep->lhsp(), VarRef)) {
             if (AstVarRef* const rhsp = VN_CAST(nodep->rhsp(), VarRef)) {
-                if (!hasSc && lhsp->dtypep()->skipRefp()->sameTree(rhsp->dtypep()->skipRefp())) {
+                if (!force && !hasSc
+                    && lhsp->dtypep()->skipRefp()->sameTree(rhsp->dtypep()->skipRefp())) {
                     m_okConsArray = true;  // VL_RESTORER in visit(AstNodeAssign)
                     return false;
                 }
@@ -226,6 +230,22 @@ class SliceVisitor final : public VNVisitor {
         m_assignp = nodep;
         if (assignOptimize(nodep)) return;
         iterateChildren(nodep);
+    }
+
+    void visit(AstRelease* nodep) override {
+        const auto* const arrayp = VN_CAST(nodep->lhsp()->dtypep()->skipRefp(), UnpackArrayDType);
+        if (!arrayp) {
+            iterateChildren(nodep);
+            return;
+        }
+        const int elements = arrayp->rangep()->elementsConst();
+        AstRelease* releasesp = nullptr;
+        for (int i = 0; i < elements; ++i) {
+            AstNodeExpr* const selp = cloneAndSel(nodep->lhsp(), elements, i, i != 0);
+            releasesp = AstNode::addNextNull(releasesp, new AstRelease{nodep->fileline(), selp});
+        }
+        nodep->replaceWith(releasesp);
+        VL_DO_DANGLING(nodep->deleteTree(), nodep);
     }
 
     void visit(AstNodeCons* nodep) override {

@@ -568,6 +568,10 @@ public:
         return VerilatedVpioVarBase::rangep();
     }
     uint32_t entSize() const { return m_entSize; }
+    int flatElementIndex() const {
+        return (static_cast<const char*>(readDatap()) - static_cast<const char*>(varp()->datap()))
+               / entSize();
+    }
     const std::vector<int32_t>& index() const { return m_index; }
     const char* name() const override { return m_name.empty() ? varp()->name() : m_name.c_str(); }
     // Create a part-selected view of this variable with the given bit range [hi:lo].
@@ -1890,6 +1894,7 @@ void VlVpiDeposits::capture(const VerilatedVpioVar* varp, std::vector<uint8_t>&&
     }
     m_active.store(true, std::memory_order_release);
 }
+
 template <typename T>
 T VerilatedVpiImp::getReadDataWord(const VerilatedVpioVar* baseSignalVop,
                                    const VerilatedVpioVar* forceEnableSignalVop,
@@ -1902,6 +1907,17 @@ T VerilatedVpiImp::getReadDataWord(const VerilatedVpioVar* baseSignalVop,
     const QData forceValueData = vl_vpi_get_word(forceValueSignalVop, bitCount, bitOffset);
     const QData readData
         = (forceEnableData & forceValueData) | (~forceEnableData & baseSignalData);
+    const VlForceVec* const vecp = baseSignalVop->varp()->forceControlSignals()->hdlForceVecp;
+    if (vecp) {
+        const int lsb = baseSignalVop->bitOffset() - baseSignalVop->varp()->bitOffset();
+        const int width = std::min<size_t>(bitCount, baseSignalVop->bitSize() - bitOffset);
+        if (baseSignalVop->varp()->udims()) {
+            return static_cast<T>(vecp->readElementBits(
+                readData, baseSignalVop->flatElementIndex(), lsb + bitOffset, width));
+        }
+        const QData forced = vecp->readBits(forceValueData, lsb + bitOffset, width);
+        return static_cast<T>((forceEnableData & forced) | (~forceEnableData & baseSignalData));
+    }
     return static_cast<T>(readData);
 }
 
@@ -1913,8 +1929,9 @@ double VerilatedVpiImp::getReadDataWord(const VerilatedVpioVar* baseSignalVop,
     const double baseSignalData = *baseSignalVop->readRealDatap();
     const bool forceEnableData = *forceEnableSignalVop->readCDatap();
     const double forceValueData = *forceValueSignalVop->readRealDatap();
-    const double readData = forceEnableData ? forceValueData : baseSignalData;
-    return readData;
+    if (!forceEnableData) return baseSignalData;
+    const VlForceVec* const vecp = baseSignalVop->varp()->forceControlSignals()->hdlForceVecp;
+    return vecp ? vecp->read(forceValueData) : forceValueData;
 }
 
 std::size_t VerilatedVpiImp::vlTypeSize(const VerilatedVarType vltype) {
@@ -4078,9 +4095,22 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
         const std::function<void(const VerilatedVpioVar*, QData, size_t, size_t)> put_word
             = baseSignalVop->varp()->isForceable() ? putForceableSignalWord : vl_vpi_put_word;
 
-        if (forceFlag == vpiForceFlag) {
-            // Enable __VforceEn
-            VerilatedVpiImp::setAllBitsToValue(forceEnableSignalVop, 1);
+        VlForceVec* const vecp = baseSignalVop->varp()->isForceable()
+                                     ? baseSignalVop->varp()->forceControlSignals()->hdlForceVecp
+                                     : nullptr;
+        const bool arrayVector = vecp && baseSignalVop->varp()->udims();
+        const int lsb = baseSignalVop->bitOffset() - baseSignalVop->varp()->bitOffset();
+        const int msb = lsb + varBits - 1;
+        if (arrayVector) {
+            if (forceFlag == vpiReleaseFlag) {
+                const int elem = baseSignalVop->flatElementIndex();
+                vecp->release(elem, elem, lsb, msb);
+            }
+        } else if (forceFlag == vpiForceFlag || forceFlag == vpiReleaseFlag) {
+            if (vecp) vecp->release(lsb, msb);
+            if (forceFlag == vpiForceFlag) {
+                VerilatedVpiImp::setAllBitsToValue(forceEnableSignalVop, 1);
+            }
         }
         if (forceFlag == vpiReleaseFlag) {
             // If signal is continuously assigned, first clear the force enable bits, then get the
@@ -4152,6 +4182,21 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
         }
         const auto finishWrite = [&]() {
             if (depositsp) depositsp->capture(baseSignalVop, std::move(before));
+            // A VPI force captures its value independently of later legacy mask writes.
+            if (vecp && forceFlag == vpiForceFlag && valuep->format != vpiRealVal) {
+                const int elem = arrayVector ? baseSignalVop->flatElementIndex() : 0;
+                const int elemWidth = baseSignalVop->varp()->entBits();
+                for (int offset = 0; offset < varBits; offset += VL_EDATASIZE) {
+                    const int width = std::min(VL_EDATASIZE, varBits - offset);
+                    const QData bits = vl_vpi_get_word(forceValueSignalVop, width, offset);
+                    if (arrayVector) {
+                        vecp->addValue(elem, lsb + offset, width, bits, elemWidth);
+                    } else {
+                        vecp->addValue(lsb + offset, width, bits);
+                    }
+                    vl_vpi_put_word(forceReadSignalVop, bits, width, offset);
+                }
+            }
             return object;
         };
 
@@ -4272,6 +4317,7 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
         } else if (valuep->format == vpiRealVal) {
             if (valueVop->varp()->vltype() == VLVT_REAL) {
                 *(valueVop->readRealDatap()) = valuep->value.real;
+                if (vecp && forceFlag == vpiForceFlag) vecp->addReal(valuep->value.real);
                 if (baseSignalVop->varp()->isForceable()) updateVforceRd();
                 return finishWrite();
             }

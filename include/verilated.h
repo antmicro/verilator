@@ -110,6 +110,7 @@ class VerilatedVcd;
 class VerilatedVcdC;
 class VerilatedVcdSc;
 class VlCovRegistry;
+class VlForceVec;
 class VlVpiDeposits;
 class VlRtmd;
 
@@ -1049,6 +1050,12 @@ private:
     const int8_t m_timeunit;  // Timeunit in negative power-of-10
     const Type m_type;  // Type of the scope
 
+    VerilatedVar* forceableVarInsertV(const char* namep, void* datap, bool isParam,
+                                      VerilatedVarType vltype, int vlflags,
+                                      void* forceReadSignalDatap, const char* forceReadSignalName,
+                                      std::pair<VerilatedVar*, VerilatedVar*> forceControlSignals,
+                                      VlForceVec* hdlForceVecp, int udims, int pdims,
+                                      va_list bounds) VL_MT_UNSAFE;
     void varInsertFromRow(const VlVarTableEntry& e, void* datap, bool isParam) VL_MT_UNSAFE;
 
 public:  // But internals only - called from verilated modules, VerilatedSyms
@@ -1067,6 +1074,24 @@ public:  // But internals only - called from verilated modules, VerilatedSyms
                                      void* forceReadSignalDatap, const char* forceReadSignalName,
                                      std::pair<VerilatedVar*, VerilatedVar*> forceControlSignals,
                                      int udims, int pdims, ...) VL_MT_UNSAFE;
+    VerilatedVar* forceableVarInsert(const char* namep, void* datap, bool isParam,
+                                     VerilatedVarType vltype, int vlflags,
+                                     void* forceReadSignalDatap, const char* forceReadSignalName,
+                                     std::pair<VerilatedVar*, VerilatedVar*> forceControlSignals,
+                                     VlForceVec* hdlForceVecp, int udims, int pdims,
+                                     ...) VL_MT_UNSAFE;
+    // A literal zero for the unpacked dimension can also convert to a null pointer.
+    // Bind integer bounds exactly so older generated calls select the dimension form.
+    template <typename... T_Bounds>
+    VerilatedVar*
+    forceableVarInsert(const char* namep, void* datap, bool isParam, VerilatedVarType vltype,
+                       int vlflags, void* forceReadSignalDatap, const char* forceReadSignalName,
+                       std::pair<VerilatedVar*, VerilatedVar*> forceControlSignals, int udims,
+                       int pdims, int firstBound, T_Bounds... bounds) VL_MT_UNSAFE {
+        return forceableVarInsert(namep, datap, isParam, vltype, vlflags, forceReadSignalDatap,
+                                  forceReadSignalName, forceControlSignals, nullptr, udims, pdims,
+                                  firstBound, bounds...);
+    }
     void varsInsertFromTable(const VlVarTableEntry* entp, size_t n, void* basep) VL_MT_UNSAFE;
     void paramsInsertFromTable(const VlVarTableEntry* entp, size_t n,
                                const void* const* paramPtrsp) VL_MT_UNSAFE;

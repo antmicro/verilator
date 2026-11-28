@@ -666,7 +666,10 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         stmt += insertVarStatement(value, ctrlScopep, ctrlValp, valueDims.udim, valueDims.pdim,
                                    boundsString(valueDims));
 
-        stmt += "}";
+        stmt += "}, ";
+        const AstVar* const vecp = ctrlEnp->hdlForceVecp();
+        stmt
+            += vecp ? "&(vlSymsp->" + instName(ctrlScopep) + "." + varName(vecp) + ")" : "nullptr";
         stmt += ", ";
         stmt += std::to_string(udim);
         stmt += ", ";

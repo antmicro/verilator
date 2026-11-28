@@ -337,6 +337,7 @@ struct VerilatedForceControlSignals final {
     const VerilatedVar* forceEnableSignalp{nullptr};  // __VforceEn signal
     const VerilatedVar* forceValueSignalp{nullptr};  // __VforceVal signal
     const VerilatedVar forceReadSignal;  // __VforceRd signal
+    VlForceVec* hdlForceVecp;  // Live procedural RHS values superseded by VPI force/release
 };
 
 inline VerilatedVar::VerilatedVar(const char* namep, void* datap, VerilatedVarType vltype,

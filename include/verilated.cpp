@@ -4673,6 +4673,34 @@ VerilatedVar* VerilatedScope::forceableVarInsert(
     void* forceReadSignalDatap, const char* const forceReadSignalName,
     std::pair<VerilatedVar*, VerilatedVar*> forceControlSignals, int udims, int pdims,
     ...) VL_MT_UNSAFE {
+    va_list bounds;
+    va_start(bounds, pdims);
+    VerilatedVar* const varp = forceableVarInsertV(
+        namep, datap, isParam, vltype, vlflags, forceReadSignalDatap, forceReadSignalName,
+        forceControlSignals, nullptr, udims, pdims, bounds);
+    va_end(bounds);
+    return varp;
+}
+
+VerilatedVar* VerilatedScope::forceableVarInsert(
+    const char* namep, void* datap, bool isParam, VerilatedVarType vltype, int vlflags,
+    void* forceReadSignalDatap, const char* const forceReadSignalName,
+    std::pair<VerilatedVar*, VerilatedVar*> forceControlSignals, VlForceVec* hdlForceVecp,
+    int udims, int pdims, ...) VL_MT_UNSAFE {
+    va_list bounds;
+    va_start(bounds, pdims);
+    VerilatedVar* const varp = forceableVarInsertV(
+        namep, datap, isParam, vltype, vlflags, forceReadSignalDatap, forceReadSignalName,
+        forceControlSignals, hdlForceVecp, udims, pdims, bounds);
+    va_end(bounds);
+    return varp;
+}
+
+VerilatedVar* VerilatedScope::forceableVarInsertV(
+    const char* namep, void* datap, bool isParam, VerilatedVarType vltype, int vlflags,
+    void* forceReadSignalDatap, const char* const forceReadSignalName,
+    std::pair<VerilatedVar*, VerilatedVar*> forceControlSignals, VlForceVec* hdlForceVecp,
+    int udims, int pdims, va_list bounds) VL_MT_UNSAFE {
     if (!m_varsp) m_varsp = new VerilatedVarNameMap;
 
     // TODO: While the force read signal would be *expected* to have the same vltype and vlflags
@@ -4692,40 +4720,27 @@ VerilatedVar* VerilatedScope::forceableVarInsert(
                                  pdims,
                                  isParam};
 
-    va_list ap;
-    va_start(ap, pdims);
     for (int i = 0; i < udims; ++i) {
-        forceReadSignal.m_unpacked[i].m_left = va_arg(ap, int);
-        forceReadSignal.m_unpacked[i].m_right = va_arg(ap, int);
+        forceReadSignal.m_unpacked[i].m_left = va_arg(bounds, int);
+        forceReadSignal.m_unpacked[i].m_right = va_arg(bounds, int);
     }
     for (int i = 0; i < pdims; ++i) {
-        const int msb = va_arg(ap, int);
-        const int lsb = va_arg(ap, int);
+        const int msb = va_arg(bounds, int);
+        const int lsb = va_arg(bounds, int);
         forceReadSignal.m_packed[i].m_left = msb;
         forceReadSignal.m_packed[i].m_right = lsb;
     }
-    va_end(ap);
 
     std::unique_ptr<VerilatedForceControlSignals> verilatedForceControlSignalsp
-        = std::unique_ptr<VerilatedForceControlSignals>(new VerilatedForceControlSignals{
-            forceControlSignals.first, forceControlSignals.second, std::move(forceReadSignal)});
+        = std::unique_ptr<VerilatedForceControlSignals>(
+            new VerilatedForceControlSignals{forceControlSignals.first, forceControlSignals.second,
+                                             std::move(forceReadSignal), hdlForceVecp});
 
     VerilatedVar var(namep, datap, vltype, static_cast<VerilatedVarFlags>(vlflags), udims, pdims,
                      isParam, std::move(verilatedForceControlSignalsp));
-    verilatedForceControlSignalsp = nullptr;
-
-    va_start(ap, pdims);
-    for (int i = 0; i < udims; ++i) {
-        var.m_unpacked[i].m_left = va_arg(ap, int);
-        var.m_unpacked[i].m_right = va_arg(ap, int);
-    }
-    for (int i = 0; i < pdims; ++i) {
-        const int msb = va_arg(ap, int);
-        const int lsb = va_arg(ap, int);
-        var.m_packed[i].m_left = msb;
-        var.m_packed[i].m_right = lsb;
-    }
-    va_end(ap);
+    const VerilatedVar& readSignal = var.forceControlSignals()->forceReadSignal;
+    var.m_unpacked = readSignal.m_unpacked;
+    var.m_packed = readSignal.m_packed;
 
     m_varsp->emplace(namep, std::move(var));
     return &(m_varsp->find(namep)->second);

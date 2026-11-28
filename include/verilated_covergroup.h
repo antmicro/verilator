@@ -748,7 +748,7 @@ public:
     std::pair<double, double> coverageSums(const VlCovMergedItems& other) const;
     /// Coverage of the item 'name', which these items have, merged with that of 'other', in
     /// 0..100.  Without bins, 0, or 100 if its type_option.weight is 0 (IEEE 1800-2023 19.11.1).
-    double coverage(const std::string& name, const VlCovMergedItems& other) const;
+    double coverage(const std::string& name, const VlCovMergedItems& other, IData typeWeight) const;
 };
 
 //=============================================================================
@@ -766,6 +766,7 @@ class VlCovergroupType final {
     VlCovRetiredAvg m_retired;  // Contribution of every instance that has died
     // The bins of every instance that has died, kept only if the type may merge its instances
     VlCovMergedItems m_mergedRetired;
+    std::map<std::string, VlCovRetiredAvg> m_retiredItems;  // Items queried by get_coverage()
     bool m_mayMerge = false;  // type_option.merge_instances is, or may become, true
     IData m_loadedTypeWeight = 1;  // Last type_option.weight loaded by coverage()
     int32_t m_typeWeight = 1;  // type_option.weight in use, never negative
@@ -802,7 +803,8 @@ public:
     /// Coverage of the item 'name' with the instances merged, as a union of their bins, which
     /// is the item's get_coverage() with type_option.merge_instances (IEEE 1800-2023 19.11.3),
     /// in 0..100.  The bins of the instances that have died count if the type may merge them.
-    double mergedCoverage(const std::string& name) const;
+    double mergedCoverage(const std::string& name, IData typeWeight) const;
+    double itemCoverage(const std::string& name, IData typeWeight, bool mergeInstances) const;
 
     // ---- introspection ----
     // Test and debug only; generated code never calls these, and SV reaches them
@@ -856,6 +858,9 @@ public:
     /// mergeInstances its type_option.merge_instances.
     double typeCoverage(const char* typeName, IData typeWeight, bool mergeInstances,
                         VlFileLineDebug fileline);
+
+    double typeItemCoverage(const char* typeName, const char* name, IData typeWeight,
+                            bool mergeInstances);
 
     // ---- introspection (see VlCovergroupType) ----
     // typeName is the obfuscated generated name, so a test using these under

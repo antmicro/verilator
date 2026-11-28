@@ -1021,7 +1021,9 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(COVERGROUP_TRANSITION_SAMPLE,       "transitionSample",       false,  CLEAN,  false,      "rr") \
     macro(COVERGROUP_TRANSITION_SAMPLE_W,     "transitionSampleW",      false,  CLEAN,  false,      "rr") \
     macro(COVERGROUP_TRANSITION_TABLE,        "transitionTable",        false,  CLEAN,  false,      "r") \
+    macro(COVERGROUP_TRACK_TYPE_COVERAGE,     "trackTypeCoverage",           false,  CLEAN,  false,      "") \
     macro(COVERGROUP_TYPE_COVERAGE,           "typeCoverage",           false,  CLEAN,  false,      "rrrr") \
+    macro(COVERGROUP_TYPE_ITEM_COVERAGE,      "typeItemCoverage",           false,  CLEAN,  false,      "rrrr") \
     macro(COVERGROUP_TYPE_WEIGHT,             "typeWeight",             false,  CLEAN,  false,      "r") \
     macro(COVERGROUP_VALUE_EXCLUDED,          "valueExcluded",          PURE,   CLEAN,  false,      "r") \
     macro(COVERGROUP_VALUE_EXCLUDED_W,        "valueExcludedW",         PURE,   CLEAN,  false,      "r") \

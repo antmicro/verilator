@@ -71,14 +71,18 @@ static void resistiveMosStrength(AstNode* listp, const char* primitive) {
     for (AstNode* nodep = listp; nodep; nodep = nodep->nextp()) {
         if (VN_IS(nodep, Implicit)) continue;
         AstAssignW* const assignp = VN_AS(VN_AS(nodep, Always)->stmtsp(), AssignW);
-        const AstNodeExpr* const datap = VN_AS(assignp->rhsp(), BufIf1)->rhsp();
-        const AstConst* const railp = VN_CAST(datap, Const);
-        if (!railp || railp->num().width() != 1 || railp->num().isFourState()) {
-            BBUNSUP(datap->fileline(), "Unsupported: " << primitive << " with a non-literal rail");
+        AstBufIf1* const bufp = VN_AS(assignp->rhsp(), BufIf1);
+        const AstNodeExpr* const datap = bufp->rhsp();
+        if (const AstConst* const railp = VN_CAST(datap, Const)) {
+            if (railp->num().width() != 1 || railp->num().isFourState()) {
+                BBUNSUP(datap->fileline(), "Unsupported: " << primitive << " with a non-binary rail");
+            }
         } else {
-            assignp->strengthSpecp(new AstStrengthSpec{datap->fileline(), VStrength::PULL,
-                                                       VStrength::PULL});
+            // Distinguish supply nets from ordinary data nets after name resolution.
+            bufp->checkSupply(true);
         }
+        assignp->strengthSpecp(new AstStrengthSpec{datap->fileline(), VStrength::PULL,
+                                                   VStrength::PULL});
     }
 }
 //======================================================================

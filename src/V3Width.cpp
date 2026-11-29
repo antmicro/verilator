@@ -551,6 +551,14 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstOr* nodep) override { visit_boolexpr_and_or(nodep); }
     void visit(AstXor* nodep) override { visit_boolexpr_and_or(nodep); }
     void visit(AstBufIf1* nodep) override {
+        if (nodep->checkSupply()) {
+            const AstVarRef* const refp = VN_CAST(nodep->rhsp(), VarRef);
+            if (!refp || (refp->varp()->varType() != VVarType::SUPPLY0
+                          && refp->varp()->varType() != VVarType::SUPPLY1)) {
+                nodep->v3warn(E_UNSUPPORTED, "Unsupported: resistive MOS with a non-supply data net");
+            }
+            nodep->checkSupply(false);
+        }
         visit_boolexpr_and_or(nodep);
     }  // Signed behavior changing in 3.814
     // Width: Max(Lhs,Rhs) sort of.

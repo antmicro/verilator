@@ -8740,6 +8740,32 @@ class WidthVisitor final : public VNVisitor {
                 // Var hasn't been widthed, so make it so.
                 userIterate(nodep->modVarp(), nullptr);
             }
+            AstVar* const portp = nodep->modVarp();
+            if (!nodep->exprp() && portp->valuep() && (portp->isInput() || portp->isInout())
+                && (!nodep->pinNum() || VString::startsWith(nodep->name(), "__pinNumber"))) {
+                // An omitted named or positional input uses its default; .port() stays open.
+                V3Const::constifyParamsEdit(portp->valuep());
+                nodep->exprp(portp->valuep()->cloneTree(false));
+                if (portp->isInout()) nodep->inputExprDriver(true);
+            }
+            // A driven input net can collapse into an external net in one instance and
+            // receive an expression in another (IEEE 1800-2023 23.3.3). The latter drives
+            // a private net; the internal drivers must never flow back into the expression.
+            if (nodep->inputExprDriver()) {
+                FileLine* const flp = nodep->fileline();
+                AstVar* const wirep
+                    = new AstVar{flp, VVarType::WIRE,
+                                 "__Vinput_" + m_cellp->name() + "__" + nodep->modVarp()->name(),
+                                 nodep->modVarp()->dtypep()};
+                AstNodeExpr* const valuep = VN_AS(nodep->exprp()->unlinkFrBack(), NodeExpr);
+                auto* const assignp = new AstAlways{
+                    new AstAssignW{flp, new AstVarRef{flp, wirep, VAccess::WRITE}, valuep}};
+                m_cellp->addNextHere(wirep);
+                wirep->addNextHere(assignp);
+                wirep->isContinuously(true);
+                nodep->exprp(new AstVarRef{flp, wirep, VAccess::WRITE});
+                nodep->inputExprDriver(false);
+            }
             if (!nodep->exprp()) {  // No-connect
                 if (nodep->modVarp()->isIfaceArraySplit()) expandIfaceArrayPin(nodep);
                 return;
@@ -8802,7 +8828,7 @@ class WidthVisitor final : public VNVisitor {
                                    << " data type but connection is "
                                    << conDTypep->prettyDTypeNameQ() << " data type.");
                 } else if (nodep->modVarp()->isTristate()) {
-                    if (modwidth != conwidth && nodep->modVarp()->declDirection().isInput()
+                    if (modwidth != conwidth && portp->declDirection().isInput()
                         && conDTypep->isIntegralOrPacked() && modDTypep->isIntegralOrPacked()) {
                         resizeCoercedInput(nodep, modwidth, conwidth);
                     } else if (modwidth != conwidth) {

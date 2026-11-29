@@ -14,7 +14,7 @@ test.scenarios('vlt_all')
 # A DPI block reads and drives the same resolved net.
 test.compile(verilator_flags2=['--binary', '--timing', '--hierarchical', '-Wno-UNOPTFLAT'])
 
-test.file_grep(test.obj_dir + '/Vblock__hierMkArgs.f', r'^ *--hierarchical-coerced-input pin$')
+test.file_grep(test.obj_dir + '/Vblock__hierMkArgs.f', r'^ *--hierarchical-coerced-input bus$')
 
 test.execute()
 

@@ -12,12 +12,12 @@ interface var_if (
 );
 endinterface
 
-// Case: Assigning to net-type input port from INSIDE (illegal).
-// Internal assign creates a second driver within the port's own scope.
+// Case: Assigning to a variable input port from inside the interface.
+// The port connection already drives the variable (IEEE 1800-2023 23.3.3.2).
 interface internal_if (
-    input wire clk
+    input var logic clk
 );
-  assign clk = 1'b0;  // ASSIGNIN: internal assign to net input
+  assign clk = 1'b0;  // ASSIGNIN: internal assign to variable input
 endinterface
 
 // Case: Driving net-type input port from INSIDE via an instance output.

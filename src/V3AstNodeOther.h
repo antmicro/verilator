@@ -1821,6 +1821,7 @@ class AstPin final : public AstNode {
     string m_name;  // Pin name, or "" for number based interconnect
     string m_paramPath;  // Original defparam cell path, if this pin came from a defparam
     bool m_param = false;  // Pin connects to parameter
+    bool m_inputExprDriver = false;  // Expression drives an internally coerced input net
     bool m_svDotName = false;  // Pin is SystemVerilog .name'ed
     bool m_svImplicit = false;  // Pin is SystemVerilog .name'ed, allow implicit
 public:
@@ -1837,6 +1838,8 @@ public:
     string name() const override VL_MT_STABLE { return m_name; }  // * = Pin name, ""=go by number
     void name(const string& name) override { m_name = name; }
     string prettyOperatorName() const override;
+    bool inputExprDriver() const { return m_inputExprDriver; }
+    void inputExprDriver(bool flag) { m_inputExprDriver = flag; }
     bool dotStar() const { return name() == ".*"; }  // Fake name for .* connections until linked
     int pinNum() const { return m_pinNum; }
     AstVar* modVarp() const { return m_modVarp; }  // [After Link] Pointer to variable

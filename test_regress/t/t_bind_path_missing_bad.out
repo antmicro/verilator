@@ -1,8 +1,12 @@
+%Error: t/t_bind_path_missing_bad.v:23:10: Can't find definition of 'unknown'
+                                         : ... note: In instance 't'
+   23 |   if (1) bind dut.unknown probe enabled_unknown();
+      |          ^~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: t/t_bind_path_missing_bad.v:21:3: Can't find definition of 'nested'
                                         : ... note: In instance 't'
    21 |   bind dut.leaves[3].nested probe invalid();
       |   ^~~~
-        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: t/t_bind_path_missing_bad.v:22:3: Can't find definition of 'inst'
                                         : ... note: In instance 't'
    22 |   bind gen_leaf[3].inst probe p ();

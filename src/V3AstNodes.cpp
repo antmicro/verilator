@@ -870,11 +870,22 @@ void AstBegin::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, assertionLabel);
     dumpJsonGen(str);
 }
+void AstBindOrigin::dump(std::ostream& str) const {
+    Super::dump(str);
+    str << " origin=" << origin();
+    if (!hierKey().empty()) str << " hierKey=" << V3OutFormatter::quoteNameControls(hierKey());
+}
+void AstBindOrigin::dumpJson(std::ostream& str) const {
+    dumpJsonNumFunc(str, origin);
+    dumpJsonStrFunc(str, hierKey);
+    dumpJsonGen(str);
+}
 void AstBindTarget::dump(std::ostream& str) const {
     Super::dump(str);
     for (int effect : effects()) str << " effect=" << effect;
     str << " leaf=" << V3OutFormatter::quoteNameControls(leafName()) << " paths=" << first()
         << ".." << last();
+    if (origin()) str << " origin=" << origin();
 }
 void AstBindTarget::dumpJson(std::ostream& str) const {
     if (!effects().empty()) {
@@ -888,6 +899,7 @@ void AstBindTarget::dumpJson(std::ostream& str) const {
     dumpJsonStrFunc(str, leafName);
     dumpJsonNumFunc(str, first);
     dumpJsonNumFunc(str, last);
+    if (origin()) dumpJsonNumFunc(str, origin);
     dumpJsonGen(str);
 }
 void AstBufIf1::dump(std::ostream& str) const {
@@ -2102,6 +2114,14 @@ void AstGenBlock::dump(std::ostream& str) const {
 void AstGenBlock::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, implied);
     dumpJsonBoolFuncIf(str, unnamed);
+    dumpJsonGen(str);
+}
+void AstGenIf::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (bindOrigin()) str << " bindOrigin=" << bindOrigin();
+}
+void AstGenIf::dumpJson(std::ostream& str) const {
+    if (bindOrigin()) dumpJsonNumFunc(str, bindOrigin);
     dumpJsonGen(str);
 }
 void AstIf::dump(std::ostream& str) const {

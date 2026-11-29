@@ -255,6 +255,7 @@ private:
     DebugLevelMap m_debugLevel; // argument: --debugi-<srcfile/tag> <level>
     DebugLevelMap m_dumpLevel;  // argument: --dumpi-<srcfile/tag> <level>
     std::map<const string, string> m_parameters;  // Parameters
+    VStringSet m_hierBindOrigins;  // Generated bind directives selected by the full design
     std::map<const string, V3HierarchicalBlockOption> m_hierBlocks;  // main switch: --hierarchical-block
     VStringSet m_fDfgPeepholeDisabled; // argument: -f[no-]dfg-peephole-<name>
 
@@ -867,6 +868,8 @@ public:
         return hierChild() ? threads() : std::max(threads(), hierThreads());
     }
     bool hierTop() const VL_MT_SAFE { return !m_hierChild && !m_hierBlocks.empty(); }
+    const VStringSet& hierBindOrigins() const { return m_hierBindOrigins; }
+    void addHierBindOrigin(const string& key) { m_hierBindOrigins.insert(key); }
     const V3HierBlockOptSet& hierBlocks() const { return m_hierBlocks; }
     // Directory to save .tree, .dot, .dat, .vpp for hierarchical block top
     // Returns makeDir() unless top module of hierarchical Verilation.

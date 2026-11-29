@@ -20,4 +20,5 @@ module t;
   bind dut.leaves[1].nested probe valid();
   bind dut.leaves[3].nested probe invalid();
   bind gen_leaf[3].inst probe p ();
+  if (1) bind dut.unknown probe enabled_unknown();
 endmodule

@@ -532,7 +532,10 @@ class ProtectVisitor final : public VNVisitor {
     void handleInput(AstVar* varp) {
         AstVar* const portp = newSvPortVar(varp);
         if (restoreInout(varp)) {
-            portp->direction(VDirection::INOUT);
+            // Preserve the source direction so each caller can adapt expression and width.
+            portp->direction(v3Global.opt.hierCoercedInput(VName::dehash(varp->name()))
+                                 ? VDirection::INPUT
+                                 : VDirection::INOUT);
             portp->varType(VVarType::WIRE);
         }
         m_modPortsp->add(portp);

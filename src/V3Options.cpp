@@ -76,6 +76,7 @@ public:
     std::set<string> m_incDirFallbackSet;  // Include directories (for removing duplicates)
     std::map<const string, V3LangCode> m_langExts;  // Language extension map
     VInsertionSet<std::string> m_libExtVs;  // Library extensions (ordered)
+    std::set<string> m_hierCoercedInputs;  // Input nets coerced at the boundary of this block
     DirMap m_dirMap;  // Directory listing
 
     // ACCESSOR METHODS
@@ -283,6 +284,10 @@ void VTimescale::parseSlashed(FileLine* fl, const char* textp, VTimescale& unitr
 
 //######################################################################
 // V3Options class functions
+
+bool V3Options::hierCoercedInput(const string& name) const {
+    return m_impp->m_hierCoercedInputs.count(name);
+}
 
 void V3Options::addIncDirUser(const string& incdir) { m_impp->addIncDirUser(incdir); }
 void V3Options::addIncDirFallback(const string& incdir) { m_impp->addIncDirFallback(incdir); }
@@ -1628,6 +1633,8 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
         m_hierBlocks.emplace(opt.mangledName(), opt);
     });
     DECL_OPTION("-hierarchical-child", Set, &m_hierChild);
+    DECL_OPTION("-hierarchical-coerced-input", CbVal,
+                [this](const char* namep) { m_impp->m_hierCoercedInputs.emplace(namep); });
     DECL_OPTION("-hierarchical-params-file", CbVal,
                 [this](const char* optp) { m_hierParamsFile.push_back({optp, work()}); });
 

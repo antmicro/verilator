@@ -211,6 +211,14 @@ VStringList V3HierBlock::commandArgs(bool forMkJson) const {
         opts.push_back(" --protect-key " + v3Global.opt.protectKeyDefaulted());
     opts.push_back(" --hierarchical-child " + cvtToStr(v3Global.opt.threads()));
 
+    // The block's standalone elaboration cannot see nets in its parent.
+    for (const AstNode* stmtp = modp()->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+        const AstVar* const varp = VN_CAST(stmtp, Var);
+        if (varp && varp->isInout() && varp->declDirection().isInput()) {
+            opts.push_back(" --hierarchical-coerced-input " + varp->name());
+        }
+    }
+
     const StrGParams gparamsStr = stringifyParams(m_params, true);
     for (const StrGParam& param : gparamsStr) {
         opts.push_back("-G" + param.first + "=" + param.second + "");

@@ -407,8 +407,66 @@ public:
 //######################################################################
 // Link class functions
 
+static bool plainNet(const AstVar* varp) {
+    return varp
+           && (varp->varType() == VVarType::WIRE || varp->varType() == VVarType::TRIWIRE
+               || varp->varType() == VVarType::PORT);
+}
+
+// A local continuous driver or a child inout can drive back through an input port
+// when the port and its external connections are collapsible nets (IEEE 23.3.3.1).
+static void coerceInputNets(AstNetlist* rootp) {
+    if (v3Global.opt.hierChild()) {
+        for (AstNode* stmtp = rootp->topModulep()->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            AstVar* const varp = VN_CAST(stmtp, Var);
+            if (varp && varp->isInput() && v3Global.opt.hierCoercedInput(varp->name())) {
+                varp->direction(VDirection::INOUT);
+            }
+        }
+    }
+    std::unordered_map<AstVar*, std::vector<AstVar*>> parents;
+    std::unordered_set<AstVar*> nonNetActual;
+    std::unordered_set<AstVar*> connectedToNet;
+    std::vector<AstVar*> driven;
+    rootp->foreach([&](AstPin* pinp) {
+        AstVar* const portp = pinp->modVarp();
+        if (!portp || pinp->param()
+            || (!portp->isInput() && !portp->isInout() && !portp->direction().isOutput()))
+            return;
+        const auto* const refp = VN_CAST(pinp->exprp(), VarRef);
+        AstVar* const actualp = refp ? refp->varp() : nullptr;
+        if (portp->isInput()) {
+            if (plainNet(actualp))
+                connectedToNet.insert(portp);
+            else
+                nonNetActual.insert(portp);
+        }
+        if (plainNet(actualp) && actualp->isInput()) {
+            parents[portp].push_back(actualp);
+            if (portp->isInout() || portp->direction().isOutput()) driven.push_back(portp);
+        }
+    });
+    const auto coerce = [&](AstVar* varp) {
+        if (!varp->isInput() || !connectedToNet.count(varp) || nonNetActual.count(varp)) return;
+        varp->direction(VDirection::INOUT);
+        // Keep the declared input direction until width checking has adapted its connections.
+        driven.push_back(varp);
+    };
+    rootp->foreach([&](AstAssignW* assignp) {
+        const AstVarRef* const refp = VN_CAST(assignp->lhsp()->baseFromp(false), VarRef);
+        if (refp && plainNet(refp->varp())) coerce(refp->varp());
+    });
+    while (!driven.empty()) {
+        const auto found = parents.find(driven.back());
+        driven.pop_back();
+        if (found == parents.end()) continue;
+        for (AstVar* const actualp : found->second) coerce(actualp);
+    }
+}
+
 void V3LinkLValue::linkLValue(AstNetlist* nodep) {
     UINFO(4, __FUNCTION__ << ": ");
+    coerceInputNets(nodep);
     { LinkLValueVisitor{nodep, VAccess::NOCHANGE}; }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("linklvalue", 0, dumpTreeEitherLevel() >= 6);
 }

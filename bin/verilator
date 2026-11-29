@@ -489,6 +489,7 @@ detailed descriptions of these arguments.
     --hierarchical              Enable hierarchical Verilation
     --hierarchical-block <block>  Internal use only for --hierarchical
     --hierarchical-child <block>  Internal use only for --hierarchical
+    --hierarchical-coerced-input <port>  Internal use only for --hierarchical
     --hierarchical-params-file <name>  Internal option that specifies parameters file for hier blocks
     --hierarchical-threads <threads>  Number of threads for hierarchical scheduling
      -I<dir>                    Directory to search for includes

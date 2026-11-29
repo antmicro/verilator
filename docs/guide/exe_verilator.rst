@@ -1264,6 +1264,11 @@ Summary:
 
    Internal use only, for :vlopt:`--hierarchical`.
 
+.. option:: --hierarchical-coerced-input <port>
+
+   Internal use only, for :vlopt:`--hierarchical`. Identifies an input net
+   coerced to an inout in the parent design.
+
 .. option:: --hierarchical-params-file <filename>
 
    Internal use only, for :vlopt:`--hierarchical`. Specifies name of

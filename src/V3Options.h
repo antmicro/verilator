@@ -858,6 +858,7 @@ public:
     std::vector<std::string> traceSourceBases() const VL_MT_SAFE;
 
     bool hierarchical() const { return m_hierarchical; }
+    bool hierCoercedInput(const string& name) const;
     int hierChild() const VL_MT_SAFE { return m_hierChild; }
     int hierThreads() const VL_MT_SAFE { return m_hierThreads == 0 ? m_threads : m_hierThreads; }
     int modelThreads() const VL_MT_SAFE {

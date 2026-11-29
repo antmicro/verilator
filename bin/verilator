@@ -106,7 +106,7 @@ if (($opt_gdb || $opt_gdbbt) && !gdb_works()) {
     if (lldb_works()) {
         $lldb_selected = 1;
     } else {
-        warn "-Info: --gdb or --gdbbt ignored: gdb doesn't seem to be working\n" if $Debug;
+        warn "-Info: --gdb or --gdbbt ignored: neither debugger could launch a process\n" if $Debug;
         $opt_gdbbt = 0;
         $opt_gdb = 0;
     }
@@ -248,12 +248,10 @@ sub gdb_works {
 
 sub lldb_works {
     $! = undef;  # Cleanup -x
-    # macOS system integrity stops attach to system binaries like /bin/sh
-    system("lldb --version"
-           . " --batch --source-quietly"
-           . " -o 'settings set term-width 1024'"
-           . " -o 'bt'"
-           . " -o 'quit'");
+    # macOS may restrict launching a debuggee even when lldb is installed.
+    # Probe our binary because system executables have additional restrictions.
+    system("lldb --batch --source-quietly -o run -- "
+           . sh_escape(verilator_bin()) . " --version >/dev/null 2>&1");
     my $status = $?;
     return $status == 0;
 }

@@ -2792,6 +2792,7 @@ public:
     void name(const string& name) override { m_name = name; }
     void tag(const string& text) override { m_tag = text; }
     string tag() const override { return m_tag; }
+    bool isZeroInit(const AstBasicDType* basicp) const;
     bool isAnsi() const { return m_ansi; }
     bool isContinuously() const { return m_isContinuously; }
     bool isDeclTyped() const { return m_declTyped; }
@@ -2819,6 +2820,16 @@ public:
     bool isIfaceParam() const { return m_isIfaceParam; }
     bool isSignal() const { return varType().isSignal(); }
     bool isNet() const { return varType().isNet(); }
+    // A packed output defaults to a wire only with an implicit data type.
+    bool isPlainOutputNet() const {
+        return declDirection().isOutput() && dtypep()->skipRefp()->isIntegralOrPacked()
+               && (varType() == VVarType::WIRE || varType() == VVarType::TRIWIRE
+                   || (varType().isPort() && !isDeclTyped()));
+    }
+    // Tristate splitting may change the current direction of a module inout.
+    bool isNetOrImplicitInout() const {
+        return isNet() || (varType().isPort() && declDirection() == VDirection::INOUT);
+    }
     bool isWor() const { return varType().isWor(); }
     bool isWiredNet() const { return varType().isWiredNet(); }
     bool isTemp() const { return varType().isTemp(); }

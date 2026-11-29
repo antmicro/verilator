@@ -2604,6 +2604,13 @@ void AstNodeArrayDType::dumpSmall(std::ostream& str) const {
 void AstNodeAssign::dump(std::ostream& str) const {
     Super::dump(str);
     if (timingControlp()) str << " [TIMING=" << nodeAddr(timingControlp()) << "]";
+    if (m_writeLiteral == WriteLiteral::ALL_X) str << " [ALL_X]";
+    if (m_writeLiteral == WriteLiteral::WITH_XZ) str << " [WITH_XZ]";
+}
+void AstNodeAssign::dumpJson(std::ostream& str) const {
+    Super::dumpJson(str);
+    if (m_writeLiteral == WriteLiteral::ALL_X) dumpJsonStr(str, "writeLiteral", "ALL_X");
+    if (m_writeLiteral == WriteLiteral::WITH_XZ) dumpJsonStr(str, "writeLiteral", "WITH_XZ");
 }
 const char* AstNodeBiop::broken() const {
     BROKEN_RTN(m_purity.isCached() && m_purity.get() != getPurityRecurse());
@@ -4953,6 +4960,16 @@ bool AstVar::isScUintBool() const {
 bool AstVar::isSigPublic() const {
     return (m_sigPublic || (v3Global.opt.allPublic() && !isTemp() && !isGenVar()))
            && !isIfaceRef();
+}
+bool AstVar::isZeroInit(const AstBasicDType* basicp) const {
+    // The element type may differ from the variable type for aggregate initialization.
+    return attrFileDescr()  // Zero so we don't do file IO if never $fopen
+           || isFuncLocal()  // Randomization too slow
+           || basicp->isZeroInit()
+           || (v3Global.opt.underlineZero() && !name().empty() && name()[0] == '_')
+           || (varType().isTemp() && !isXTemp())
+           || (isXTemp() ? v3Global.opt.xAssign() != "unique"
+                         : v3Global.opt.xInitial() != "unique");
 }
 string AstVar::scType() const {
     if (isScBigUint()) {

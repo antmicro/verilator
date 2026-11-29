@@ -18,9 +18,7 @@ module t (  /*AUTOARG*/
   input clk;
   output x;  // Avoid eliminating x
 
-  reg x;
-  always @* begin
-    x = ~x;
-  end
+  wire x;
+  assign x = ~x;
 
 endmodule

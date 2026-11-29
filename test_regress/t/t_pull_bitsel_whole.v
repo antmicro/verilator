@@ -76,6 +76,7 @@ module t;
   );
 
   initial begin
+    #0;  // Allow the continuous drivers to settle before sampling the pins.
     `checkh(out_value, 16'h55A6);
     `checkh(direct_mask, 8'h55);
     `checkh(direct_pull, 1'b1);

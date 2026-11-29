@@ -30,6 +30,8 @@
 #include "V3Const.h"
 #include "V3MemberMap.h"
 
+#include <unordered_set>
+
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 //######################################################################
@@ -79,6 +81,75 @@ public:
 
 private:
     // METHODS
+    // Sensitivity of 'always @*' (IEEE 1800-2023 9.4.2.2): ET_CHANGED items for the variables
+    // read in the statement, excluding variables declared in it and identifiers only in timing
+    // control expressions. Returns nullptr if there are none.
+    static AstSenItem* comboStarSenItems(AstAlways* nodep) {
+        std::unordered_set<const AstVar*> locals;
+        nodep->foreach([&](const AstVar* varp) { locals.insert(varp); });
+        std::unordered_set<const AstNodeExpr*> excluded;
+        const auto exclude = [&](const AstNode* exprp) {
+            if (exprp) exprp->foreach([&](const AstNodeExpr* nodep) { excluded.insert(nodep); });
+        };
+        nodep->foreach([&](const AstDelay* delayp) {
+            exclude(delayp->lhsp());
+            exclude(delayp->rhsp());
+        });
+        nodep->foreach([&](const AstEventControl* ctrlp) { exclude(ctrlp->sentreep()); });
+        nodep->foreach([&](const AstWait* waitp) { exclude(waitp->condp()); });
+
+        AstSenItem* itemsp = nullptr;
+        std::unordered_set<VNRef<AstNodeExpr>> seen;
+        nodep->stmtsp()->foreachAndNext([&](AstNodeExpr* exprp) {
+            if (excluded.count(exprp)) return;
+            if (AstMemberRef* const memberp = VN_CAST(exprp, MemberRef)) {
+                if (!memberp->access().isReadOrRW() || !memberp->fromp()->isPure()
+                    || memberp->fromp()->exists(
+                        [&](const AstNodeVarRef* refp) { return locals.count(refp->varp()); })) {
+                    return;
+                }
+                // Watch the selected property, including its receiver. A separate read
+                // of the handle elsewhere in the statement remains a separate event.
+                for (AstNodeExpr* fromp = memberp->fromp(); fromp;) {
+                    excluded.insert(fromp);
+                    AstMemberRef* const parentp = VN_CAST(fromp, MemberRef);
+                    fromp = parentp ? parentp->fromp() : nullptr;
+                }
+            } else if (AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef)) {
+                if (!refp->access().isReadOrRW() || locals.count(refp->varp())) return;
+            } else {
+                return;
+            }
+            AstNodeExpr* const newp = exprp->cloneTree(false);
+            // These reads implement the wildcard, so they belong to the @* location.
+            // Keeping their body locations would count conditional lines on every activation.
+            FileLine* const fl = nodep->sentreep()->sensesp()->fileline();
+            newp->foreach([fl](AstNode* childp) { childp->fileline(fl); });
+            newp->foreach([](AstNodeVarRef* refp) { refp->access(VAccess::READ); });
+            newp->foreach([](AstMemberRef* refp) { refp->access(VAccess::READ); });
+            if (seen.emplace(*newp).second) {
+                const VEdgeType edge
+                    = newp->isEvent() ? VEdgeType::ET_EVENT : VEdgeType::ET_CHANGED;
+                itemsp = AstNode::addNext(itemsp, new AstSenItem{fl, edge, newp});
+            } else {
+                newp->deleteTree();
+            }
+        });
+        return itemsp;
+    }
+
+    // Pure wildcard assignments to stored inputs need their sensitivity list in V3Active.
+    static bool preserveStoredSensitivity(AstAlways* nodep) {
+        return !nodep->exists([](AstNode* np) {
+            return np->isTimingControl() || np->isOutputter() || VN_IS(np, NodeFTaskRef);
+        }) && nodep->exists([](const AstNodeVarRef* refp) {
+            const AstVar* const varp = refp->varp();
+            return refp->access().isReadOrRW() && !varp->isNetOrImplicitInout()
+                   && !varp->isPlainOutputNet()
+                   && !(varp->varType().isPort() && varp->declDirection() == VDirection::INPUT);
+        });
+    }
+
     void editDType(AstNode* nodep) {
         // Called by every visitor. Edit dtypes for this node, also check for some warnings
         nodep->dtypep(editOneDType(nodep->dtypep()));
@@ -415,6 +486,12 @@ private:
                                             << "... Suggest use 'always_comb'");
                 VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
                 return;
+            }
+            if (preserveStoredSensitivity(nodep)) {
+                if (AstSenItem* const itemsp = comboStarSenItems(nodep)) {
+                    pushDeletep(nodep->sentreep()->sensesp()->unlinkFrBack());
+                    nodep->sentreep()->addSensesp(itemsp);
+                }
             }
             // Defer the timing-control check until all task bodies have been visited
             m_starAlwaysps.push_back(nodep);

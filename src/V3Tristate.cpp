@@ -2006,9 +2006,105 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
     void visit(AstAssignW* nodep) override { visitAssign(nodep); }
-    void visit(AstAssign* nodep) override { visitAssign(nodep); }
-    void visit(AstAssignDly* nodep) override { visitAssign(nodep); }
+    void visitProceduralAssign(AstNodeAssign* nodep) {
+        if (m_graphing) {
+            // Each branch has its own first-write classification. A two-state
+            // predicate selects just one branch, including when both branches
+            // acquire the same two-state representation later.
+            if (AstCond* const muxp = VN_CAST(nodep->rhsp(), Cond)) {
+                const AstNodeDType* const typep = muxp->condp()->dtypep()->skipRefp();
+                if (VN_IS(nodep->lhsp(), VarRef) && !nodep->timingControlp()
+                    && !typep->isFourstate() && !typep->mimicsFourstate()
+                    && muxp->exists([](const AstConst* p) { return p->num().isFourState(); })) {
+                    AstNodeExpr* const destp = nodep->lhsp()->unlinkFrBack();
+                    AstNodeExpr* const otherp = destp->cloneTree(false);
+                    AstIf* const branchp
+                        = new AstIf{nodep->fileline(), muxp->condp()->unlinkFrBack(),
+                                    nodep->cloneType(destp, muxp->thenp()->unlinkFrBack()),
+                                    nodep->cloneType(otherp, muxp->elsep()->unlinkFrBack())};
+                    nodep->replaceWith(branchp);
+                    pushDeletep(nodep);
+                    iterate(branchp);
+                    return;
+                }
+            }
+            using Literal = AstNodeAssign::WriteLiteral;
+            const AstConst* const cp = VN_CAST(nodep->rhsp(), Const);
+            if (cp && cp->num().isAllX()) {
+                nodep->writeLiteral(Literal::ALL_X);
+            } else if (nodep->rhsp()->exists(
+                           [](const AstConst* p) { return p->num().isFourState(); })) {
+                nodep->writeLiteral(Literal::WITH_XZ);
+            }
+        }
+        visitAssign(nodep);
+    }
+    void visit(AstAssign* nodep) override { visitProceduralAssign(nodep); }
+    void visit(AstAssignDly* nodep) override { visitProceduralAssign(nodep); }
 
+    AstNodeExpr* eventDriveEnablep(AstNodeExpr* exprp) {
+        FileLine* const fl = exprp->fileline();
+        if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+            AstVar* const varp = refp->varp();
+            if (!m_tgraph.isTristate(varp)) return nullptr;
+            const AstNodeDType* const dtp = varp->dtypep()->skipRefp();
+            if (!dtp->isFourstate() && !dtp->mimicsFourstate()) return nullptr;
+            AstVarRef* const enp = newEnVarRefp(refp);
+            if (!m_varAux(varp).pullp && !hasPerBitPulls(varp)) return enp;
+            V3Number pulls{varp, varp->width(), 0};
+            if (m_varAux(varp).pullp) pulls.setAllBits1();
+            for (const auto& bit : m_varAux(varp).bitPulls) pulls.setBit(bit.first, 1);
+            return new AstOr{fl, enp, new AstConst{fl, pulls}};
+        } else if (AstSel* const selp = VN_CAST(exprp, Sel)) {
+            if (!selp->lsbp()->isPure()) return nullptr;
+            if (AstNodeExpr* const enp = eventDriveEnablep(selp->fromp())) {
+                return new AstSel{fl, enp, selp->lsbp()->cloneTree(false), selp->widthConst()};
+            }
+        } else if (VN_IS(exprp, Extend) || VN_IS(exprp, ExtendS)) {
+            if (AstNodeExpr* const enp = eventDriveEnablep(VN_AS(exprp, NodeUniop)->lhsp())) {
+                if (VN_IS(exprp, ExtendS)) return new AstExtendS{fl, enp, exprp->width()};
+                // Zero extension inserts known bits regardless of the source enable.
+                return new AstNot{fl, new AstExtend{fl, new AstNot{fl, enp}, exprp->width()}};
+            }
+        } else if (AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+            AstNodeExpr* const lhsEnp = eventDriveEnablep(concatp->lhsp());
+            AstNodeExpr* const rhsEnp = eventDriveEnablep(concatp->rhsp());
+            if (lhsEnp || rhsEnp) {
+                return new AstConcat{fl,
+                                     lhsEnp ? lhsEnp : newAllZerosOrOnes(concatp->lhsp(), true),
+                                     rhsEnp ? rhsEnp : newAllZerosOrOnes(concatp->rhsp(), true)};
+            }
+        } else if (AstReplicate* const repp = VN_CAST(exprp, Replicate)) {
+            if (AstNodeExpr* const enp = eventDriveEnablep(repp->srcp())) {
+                return new AstReplicate{fl, enp, repp->countp()->cloneTreePure(false)};
+            }
+        } else if (AstCond* const condp = VN_CAST(exprp, Cond)) {
+            if (!condp->condp()->isPure()) return nullptr;
+            AstNodeExpr* const thenp = eventDriveEnablep(condp->thenp());
+            AstNodeExpr* const elsep = eventDriveEnablep(condp->elsep());
+            if (thenp || elsep) {
+                return new AstCond{fl, condp->condp()->cloneTree(false),
+                                   thenp ? thenp : newAllZerosOrOnes(condp->thenp(), true),
+                                   elsep ? elsep : newAllZerosOrOnes(condp->elsep(), true)};
+            }
+        }
+        return nullptr;
+    }
+
+    void visit(AstSenItem* nodep) override {
+        iterateChildren(nodep);
+        AstNodeExpr* const valuep = nodep->sensp();
+        if (!m_graphing && nodep->edgeType() == VEdgeType::ET_CHANGED && valuep
+            && valuep->dtypep()->skipRefp()->isIntegralOrPacked() && valuep->isPure()) {
+            if (AstNodeExpr* const enp = eventDriveEnablep(valuep)) {
+                // A resolved zero and high impedance have the same two-state data bits.
+                // Include the resolved drive mask when observing a value change.
+                nodep->sensp(new AstConcat{nodep->fileline(), enp, valuep->unlinkFrBack()});
+                return;
+            }
+        }
+        checkUnhandled(nodep);
+    }
     void visit(AstNodeProcedure* nodep) override {
         VL_RESTORER(m_procedurep);
         const AstAlways* const alwaysp = VN_CAST(nodep, Always);
@@ -2702,6 +2798,19 @@ public:
 
 //######################################################################
 // Tristate class functions
+
+// A two-state value is always driven. These four-state operators can produce
+// X when an operand floats, but cannot propagate Z to their result.
+bool V3Tristate::isDrivenResult(const AstNodeExpr* exprp) {
+    const AstNodeDType* const typep = exprp->dtypep()->skipRefp();
+    return (!typep->isFourstate() && !typep->mimicsFourstate()) || VN_IS(exprp, NodeBiCom)
+           || VN_IS(exprp, Sub) || VN_IS(exprp, Div) || VN_IS(exprp, DivS) || VN_IS(exprp, ModDiv)
+           || VN_IS(exprp, ModDivS) || VN_IS(exprp, Negate) || VN_IS(exprp, Not)
+           || VN_IS(exprp, LogNot) || VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr)
+           || VN_IS(exprp, RedAnd) || VN_IS(exprp, RedOr) || VN_IS(exprp, RedXor)
+           || VN_IS(exprp, Lt) || VN_IS(exprp, LtS) || VN_IS(exprp, Lte) || VN_IS(exprp, LteS)
+           || VN_IS(exprp, Gt) || VN_IS(exprp, GtS) || VN_IS(exprp, Gte) || VN_IS(exprp, GteS);
+}
 
 void V3Tristate::tristateAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");

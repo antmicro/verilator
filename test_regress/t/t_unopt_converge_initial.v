@@ -18,9 +18,7 @@ module t (  /*AUTOARG*/
   input clk;
   output [31:0] x;  // Avoid eliminating x
 
-  reg [31:0] x;
-  always @* begin
-    x = x ^ $random;
-  end
+  wire [31:0] x;
+  assign x = x ^ $random;
 
 endmodule

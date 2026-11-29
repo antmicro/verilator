@@ -855,6 +855,7 @@ class GateDedupeHash final : public V3DupFinderUserSame {
         AstNodeExpr* condp = nullptr;
         // Parent AstNodeAssign* for this rhsp
         AstNodeAssign* parentp = nullptr;
+        bool zeroInit = false;  // Stored destination has a fixed zero before its first assignment
     };
     VNUser2Allocator<AstNodeExpr, AuxAstNodeExpr> m_auxNodeExpr;
 
@@ -875,7 +876,7 @@ class GateDedupeHash final : public V3DupFinderUserSame {
         UASSERT_OBJ(node1p == m_currRhsp, m_currRhsp, "Comparing to unexpected node");
         const auto& aux2 = m_auxNodeExpr(VN_AS(node2p, NodeExpr));
         return m_auxCurRhsp.parentp->type() == aux2.parentp->type()  //
-               && same(m_auxCurRhsp.condp, aux2.condp);
+               && m_auxCurRhsp.zeroInit == aux2.zeroInit && same(m_auxCurRhsp.condp, aux2.condp);
     }
 
 public:
@@ -883,13 +884,14 @@ public:
     ~GateDedupeHash() override = default;
 
     const AstNodeAssign* hashAndFindDupe(AstNodeAssign* assignp, AstActive* activep,
-                                         AstNodeExpr* condp) {
+                                         AstNodeExpr* condp, bool zeroInit) {
         // Only assignments under the same AstActive can be duplicates, so each has its own
         // finder. A null activep groups assignments without an Active.
         V3DupFinder& dupFinder = m_dupFinders.emplace(activep, m_hasher).first->second;
         m_currRhsp = assignp->rhsp();
         m_auxCurRhsp.condp = condp;
         m_auxCurRhsp.parentp = assignp;
+        m_auxCurRhsp.zeroInit = zeroInit;
 
         // Check for a duplicate, if found return its assignment
         const auto it = dupFinder.findDuplicate(m_currRhsp, this);
@@ -991,8 +993,16 @@ public:
             // A logic vertex may also contain a function argument assignment.
             const AstNodeVarRef* const lRefp = VN_CAST(lhsp, NodeVarRef);
             if (lRefp && lRefp->varScopep() == consumerVscp) {
+                // Clocked and conditional assignments retain their destination until written.
+                // Matching future writes cannot merge fixed-zero and X-initialized storage.
+                bool zeroInit = false;
+                if (m_ifCondp || (activep && activep->hasClocked())) {
+                    const AstBasicDType* const basicp = lRefp->dtypep()->basicp();
+                    if (!basicp) return nullptr;
+                    zeroInit = lRefp->varp()->isZeroInit(basicp);
+                }
                 if (const AstNodeAssign* const dup
-                    = m_ghash.hashAndFindDupe(m_assignp, activep, m_ifCondp)) {
+                    = m_ghash.hashAndFindDupe(m_assignp, activep, m_ifCondp, zeroInit)) {
                     return static_cast<AstNodeVarRef*>(dup->lhsp());
                 }
             }

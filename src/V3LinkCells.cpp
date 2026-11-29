@@ -999,10 +999,105 @@ public:
 //######################################################################
 // Link class functions
 
+// A non-ANSI port expression names one internal port or concatenates port references.
+// Only the bases are driven. The indices are constant expressions in the module's scope.
+static bool collectInputPortRefs(AstNodeExpr* exprp, std::vector<AstParseRef*>& refs) {
+    if (AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+        return collectInputPortRefs(concatp->lhsp(), refs)
+               && collectInputPortRefs(concatp->rhsp(), refs);
+    }
+    while (AstNodePreSel* const selp = VN_CAST(exprp, NodePreSel)) {
+        selp->constantSelect(true);
+        exprp = selp->fromp();
+    }
+    if (AstParseRef* const refp = VN_CAST(exprp, ParseRef)) {
+        refs.push_back(refp);
+        return true;
+    }
+    return false;
+}
+
+static void lowerNamedInputPorts(AstNetlist* rootp) {
+    for (AstNodeModule* const modp : rootp->modulespList()) {
+        std::vector<AstPort*> ports;
+        for (AstNode* const itemp : modp->stmtspList()) {
+            if (AstPort* const portp = VN_CAST(itemp, Port)) {
+                if (portp->exprp()) ports.push_back(portp);
+            }
+        }
+        if (ports.empty()) continue;
+        // Collect declarations before lowering: several ports can select bits of one input.
+        std::unordered_map<string, AstVar*> inputs;
+        std::unordered_set<string> implicitPorts;
+        for (AstNode* const itemp : modp->stmtspList()) {
+            if (AstVar* const varp = VN_CAST(itemp, Var)) {
+                if (varp->isInput()) inputs.emplace(varp->name(), varp);
+            } else if (const AstPort* const portp = VN_CAST(itemp, Port)) {
+                if (!portp->exprp()) implicitPorts.insert(portp->name());
+            }
+        }
+        for (AstPort* const portp : ports) {
+            FileLine* const flp = portp->fileline();
+            AstNodeExpr* targetp = portp->exprp();
+            // The parser represents braces as a one-fold replication around the concatenation.
+            if (AstReplicate* const replp = VN_CAST(targetp, Replicate)) {
+                if (const AstConst* const countp = VN_CAST(replp->countp(), Const)) {
+                    if (countp->isOne()) targetp = replp->srcp();
+                }
+            }
+            std::vector<AstParseRef*> targets;
+            bool valid = collectInputPortRefs(targetp, targets);
+            for (const AstParseRef* const refp : targets) {
+                if (!inputs.count(refp->name()) || implicitPorts.count(refp->name()))
+                    valid = false;
+            }
+            if (!valid) {
+                if (!v3Global.opt.bboxUnsup()) {
+                    portp->v3warn(E_UNSUPPORTED,
+                                  "Unsupported: complex ports (IEEE 1800-2023 23.2.2.1/2)");
+                }
+                portp->exprp()->unlinkFrBack()->deleteTree();
+                continue;
+            }
+            // An explicit port's name is external; its expression resolves in module scope
+            // (IEEE 1800-2023 23.2.2.1). LinkDot binds named pins to this private formal.
+            const string formalName = AstPort::exprName(portp->name());
+            for (AstParseRef* const refp : targets) {
+                AstVar* const varp = inputs.at(refp->name());
+                // Non-ANSI header references precede their declarations in the module body.
+                AstVarRef* const writep = new AstVarRef{refp->fileline(), varp, VAccess::WRITE};
+                if (targetp == refp) targetp = writep;
+                refp->replaceWith(writep);
+                refp->deleteTree();
+                varp->direction(VDirection::NONE);
+                varp->declDirection(VDirection::NONE);
+                if (varp->varType() == VVarType::PORT) varp->varType(VVarType::WIRE);
+            }
+            // The selected element can itself be packed or depend on a parameter.
+            AstNodeExpr* const typeExprp = portp->exprp()->cloneTree(false);
+            typeExprp->foreach([](AstVarRef* refp) { refp->access(VAccess::READ); });
+            AstRefDType* const dtypep
+                = new AstRefDType{flp, AstRefDType::FlagTypeOfExpr{}, typeExprp};
+            AstVar* const formalp
+                = new AstVar{flp, VVarType::WIRE, formalName, VFlagChildDType{}, dtypep};
+            formalp->origName(portp->name());
+            formalp->direction(VDirection::INPUT);
+            formalp->declDirection(VDirection::INPUT);
+            targetp->unlinkFrBack();
+            modp->addStmtsp(formalp);
+            AstVarRef* const readp = new AstVarRef{flp, formalp, VAccess::READ};
+            modp->addStmtsp(new AstAlways{new AstAssignW{flp, targetp, readp}});
+            portp->replaceWith(new AstPort{flp, portp->pinNum(), formalName});
+            portp->deleteTree();
+        }
+    }
+}
+
 void V3LinkCells::link(AstNetlist* nodep, VInFilter* filterp) {
     UINFO(4, __FUNCTION__ << ": ");
     // Configs must be parsed first because they determine the library search order for linking
     LinkCellsState state;
     { LinkConfigsVisitor{nodep, state}; }
     { LinkCellsVisitor{nodep, filterp, state}; }
+    lowerNamedInputPorts(nodep);
 }

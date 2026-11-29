@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 // No simulator supporting this was found
+`ifndef NONANSI_ONLY
 module ansi_rename (
   input .ai_rename(ai),  .bi_rename(b),
   output wire .ao_rename(ao),  .bo_rename(bo)
@@ -12,6 +13,7 @@ module ansi_rename (
   assign ao = ai;
   assign bo = bi;
 endmodule
+`endif
 
 module nansi_rename (
   .ai_rename(ai), .bi_rename(bi),
@@ -26,12 +28,14 @@ module nansi_rename (
 endmodule
 
 // No simulator supporting this was found
+`ifndef NONANSI_ONLY
 module ansi_split (
   input .ci_30(ci[3:0]), .ci_74(ci[7:4]),
   output wire .co_30(co[3:0]),  .co_74(co[7:4])
 );
   assign co = ci;
 endmodule
+`endif
 
 module nansi_split (
   ci[3:0], ci[7:4],

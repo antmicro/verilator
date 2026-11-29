@@ -358,6 +358,7 @@ class AstNodePreSel VL_NOT_FINAL : public AstNodeExpr {
     // @astgen op1 := fromp : AstNodeExpr
     // @astgen op2 := rhsp : AstNodeExpr
     // @astgen op3 := thsp : Optional[AstNodeExpr]
+    bool m_constantSelect = false;  // Indices must be elaboration-time constants
     VIsCached m_purity;  // Pure state
 
 protected:
@@ -371,7 +372,13 @@ protected:
 public:
     ASTGEN_MEMBERS_AstNodePreSel;
     // METHODS
-    bool sameNode(const AstNode*) const override { return true; }
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    bool constantSelect() const { return m_constantSelect; }
+    void constantSelect(bool flag) { m_constantSelect = flag; }
+    bool sameNode(const AstNode* samep) const override {
+        return m_constantSelect == VN_DBG_AS(samep, NodePreSel)->m_constantSelect;
+    }
 
     string emitVerilog() final override { V3ERROR_NA_RETURN(""); }
     string emitC() final override { V3ERROR_NA_RETURN(""); }

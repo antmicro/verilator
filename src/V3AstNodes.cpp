@@ -3510,6 +3510,14 @@ const char* AstNodePreSel::broken() const {
     BROKEN_RTN(m_purity.isCached() && m_purity.get() != getPurityRecurse());
     return nullptr;
 }
+void AstNodePreSel::dump(std::ostream& str) const {
+    this->AstNodeExpr::dump(str);
+    if (constantSelect()) str << " [CONSTSELECT]";
+}
+void AstNodePreSel::dumpJson(std::ostream& str) const {
+    this->AstNodeExpr::dumpJson(str);
+    dumpJsonBoolFuncIf(str, constantSelect);
+}
 bool AstNodePreSel::isPure() {
     if (!m_purity.isCached()) m_purity.set(getPurityRecurse());
     return m_purity.get();
@@ -3783,6 +3791,7 @@ string AstPin::prettyOperatorName() const {
                   + "port connection " + modVarp()->prettyNameQ())
                : "port connection";
 }
+
 void AstPragma::dump(std::ostream& str) const {
     Super::dump(str);
     str << " " << pragType();

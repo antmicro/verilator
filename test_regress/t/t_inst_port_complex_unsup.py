@@ -13,4 +13,9 @@ test.scenarios('vlt')
 
 test.lint(fails=True, expect_filename=test.golden_filename)
 
+# The parser diagnoses ANSI forms first. Exercise the non-ANSI checks at linkage as well.
+test.lint(fails=True,
+          verilator_flags2=['+define+NONANSI_ONLY', '--top-module', 't'],
+          expect_filename=test.golden_filename.replace('.out', '_nonansi.out'))
+
 test.passes()

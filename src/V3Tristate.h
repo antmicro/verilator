@@ -21,11 +21,13 @@
 #include "verilatedos.h"
 
 class AstNetlist;
+class AstNodeExpr;
 
 //============================================================================
 
 class V3Tristate final {
 public:
+    static bool isDrivenResult(const AstNodeExpr* exprp) VL_MT_SAFE;
     static void tristateAll(AstNetlist* nodep) VL_MT_DISABLED;
 };
 

@@ -40,7 +40,7 @@ module generic_driver (
 endmodule
 
 module t;
-  logic [3:0][1:0] src = {2'd3, 2'd2, 2'd1, 2'd3};
+  logic [3:0][1:0] src;
 
   proc_ifc up_if ();
   upward_driver u_upward (src[1]);
@@ -120,6 +120,8 @@ module t;
   end
 
   initial begin
+    #1;
+    src = {2'd3, 2'd2, 2'd1, 2'd3};
     repeat (16) begin
       #1;
       `checkh(observed, src);

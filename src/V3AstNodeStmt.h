@@ -46,6 +46,11 @@ class AstNodeAssign VL_NOT_FINAL : public AstNodeStmt {
     // @astgen op1 := rhsp : AstNodeExpr
     // @astgen op2 := lhsp : AstNodeExpr
     // @astgen op3 := timingControlp : Optional[AstNode]
+public:
+    enum class WriteLiteral : uint8_t { OTHER, ALL_X, WITH_XZ };
+
+private:
+    WriteLiteral m_writeLiteral = WriteLiteral::OTHER;  // Original RHS before X/Z conversion
 protected:
     AstNodeAssign(VNType t, FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp,
                   AstNode* timingControlp = nullptr)
@@ -57,14 +62,20 @@ protected:
     }
 
 public:
+    WriteLiteral writeLiteral() const { return m_writeLiteral; }
+    void writeLiteral(WriteLiteral kind) { m_writeLiteral = kind; }
+    bool sameNode(const AstNode* samep) const override {
+        return m_writeLiteral == VN_AS(samep, NodeAssign)->writeLiteral();
+    }
+
     ASTGEN_MEMBERS_AstNodeAssign;
-    // Clone single node, just get same type back.
     void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    // Clone single node, just get same type back.
     virtual AstNodeAssign* cloneType(AstNodeExpr* lhsp, AstNodeExpr* rhsp) = 0;
     bool hasDType() const override VL_MT_SAFE { return true; }
     virtual bool cleanRhs() const { return true; }
     int instrCount() const override { return widthInstrs(); }
-    bool sameNode(const AstNode*) const override { return true; }
     string verilogKwd() const override { return "="; }
     bool isTimingControl() const override { return timingControlp(); }
 };

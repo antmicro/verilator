@@ -203,6 +203,22 @@ class CoalesceVisitor final : public VNVisitorConst {
         iterateConst(nodep);
         releaseConstPorts();
 
+        // Preserve the first drive of an observed four-state wire. Its two-state
+        // source already has a value before continuous assignments start.
+        nodep->foreach([](const AstSenItem* itemp) {
+            if (itemp->edgeType() != VEdgeType::ET_CHANGED || !itemp->sensp()) return;
+            itemp->sensp()->foreach([](const AstNodeVarRef* refp) {
+                AstVarScope* const vscp = refp->varScopep();
+                if (!vscp || !vscp->varp()->isNet()) return;
+                const AstNodeDType* const destp = vscp->dtypep()->skipRefp();
+                if (!destp->isFourstate() && !destp->mimicsFourstate()) return;
+                const AstVarScope* const sourcep = findEquivalent(vscp);
+                if (!sourcep) return;
+                const AstNodeDType* const typep = sourcep->dtypep()->skipRefp();
+                if (!typep->isFourstate() && !typep->mimicsFourstate()) vscp->user1p(nullptr);
+            });
+        });
+
         // Redirect the references at the signal each chain of copies ends on
         for (AstNodeVarRef* const refp : m_refps) {
             AstVarScope* const vscp = refp->varScopep();

@@ -17,7 +17,9 @@ module t;
   always #5 clk = ~clk;
 
   int cyc = 0;
-  bit [63:0] crc = 64'h5aef0c8d_d70a4497;
+  bit [63:0] crc;
+  // Give the always @* blocks an input transition before the first clock edge.
+  initial #1 crc = 64'h5aef0c8d_d70a4497;
   always @(posedge clk) begin
     cyc <= cyc + 1;
     crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};

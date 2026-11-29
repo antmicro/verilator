@@ -36,7 +36,8 @@ module t (
   ifc intf_1 (.*);
   ifc intf_2 (.*);
 
-  always @(*) begin
+  // The trace golden includes the settled interface values at time zero.
+  always_comb begin
     intf_1.value = cyc + 1;
     intf_2.value = cyc + 2;
   end
@@ -70,7 +71,7 @@ module sub_struct (
     ifc intf_for_struct
 );
 
-  always @(*) begin
+  always_comb begin
     intf_for_struct.the_struct.val100 = intf_for_struct.value + 100;
     intf_for_struct.the_struct.val200 = intf_for_struct.value + 200;
   end

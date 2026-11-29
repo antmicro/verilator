@@ -110,6 +110,16 @@ module t;
   always_comb o_comb = 4'h5;
   always @(posedge clk) `checkh(o_comb, 4'h5);
 
+  // A constant assignment must wait for the first input change.
+  bit gate;
+  bit seen;
+  always @(gate) seen = 1;  // Not converted
+  initial begin
+    #1 `checkh(seen, 1'b0);
+    gate = 1;
+    #1 `checkh(seen, 1'b1);
+  end
+
   // Read variables not in their sensitivity list, directly or through a function. Only
   // changes of the list run them, so changes of 'inc_b' alone leave their outputs unchanged.
   bit inc_a;

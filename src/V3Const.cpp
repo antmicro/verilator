@@ -1858,6 +1858,16 @@ class ConstVisitor final : public VNVisitor {
         if (!thensp || thensp->nextp()) return false;  // Must be SINGLE statement
         if (!elsesp || elsesp->nextp()) return false;
         if (thensp->type() != elsesp->type()) return false;  // Can't mix an assigndly with assign
+        // Merging branches would discard their distinct original X/Z classifications.
+        // An unknown condition also differs between procedural if and a mux.
+        if (thensp->writeLiteral() != AstNodeAssign::WriteLiteral::OTHER
+            || elsesp->writeLiteral() != AstNodeAssign::WriteLiteral::OTHER)
+            return false;
+        if (VN_IS(thensp, AssignDly)
+            && (nodep->condp()->dtypep()->isFourstate()
+                || nodep->condp()->dtypep()->mimicsFourstate())
+            && !operandsSameTree(thensp->rhsp(), elsesp->rhsp()))
+            return false;
         // The merged assignment would keep only the 'then' intra-assignment timing control
         if (!AstNode::sameGateTree(thensp->timingControlp(), elsesp->timingControlp()))
             return false;

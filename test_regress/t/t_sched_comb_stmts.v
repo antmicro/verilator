@@ -17,7 +17,9 @@ module t;
   always #5 clk = ~clk;
 
   int cyc = 0;
-  logic [6:0] a = 7'd5;
+  logic [6:0] a;
+  // Give the always @* blocks an input transition before the first clock edge.
+  initial #1 a = 7'd5;
   always @(posedge clk) begin
     cyc <= cyc + 1;
     a <= a + 7'd13;

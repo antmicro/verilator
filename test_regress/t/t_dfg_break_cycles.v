@@ -269,11 +269,14 @@ module t (
   logic [6:0] array_default[3];  // UNOPTFLAT
   logic [6:0] array_default_in;
   assign array_default[1] = rand_a[6:0];
-  always @* begin
+  // The read uses element 1; the writes use only elements 0 and 2.
+  // verilator lint_off ALWCOMBORDER
+  always_comb begin
     array_default_in = array_default[1];
     array_default[0] = rand_b[6:0] ^ array_default_in;
     array_default[2] = array_default[1];
   end
+  // verilator lint_on ALWCOMBORDER
   `signal(ARRAY_DEFAULT, 21);
   assign ARRAY_DEFAULT = {array_default[2], array_default[1], array_default[0]};
 

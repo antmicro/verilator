@@ -334,9 +334,9 @@
 %000001   state_t state_q;
 %000001   state_t state_d;
         
- 000010   always @* begin
- 000010     state_d = state_q;
-~000010     case (state_q)
+%000005   always @* begin
+%000005     state_d = state_q;
+%000005     case (state_q)
         // [FSM coverage]
 %000001        // [fsm_arc t.plain_always_u.state_q::S0->S1]
 %000000        // [fsm_arc t.plain_always_u.state_q::S1->S0]
@@ -345,7 +345,7 @@
 %000002        // [fsm_state t.plain_always_u.state_q::S0]
 %000001        // [fsm_state t.plain_always_u.state_q::S1]
 %000001        // [fsm_state t.plain_always_u.state_q::S2]
-%000008       S0: if (go) state_d = S1;
+%000003       S0: if (go) state_d = S1;
 %000001       S1: state_d = S2;
 %000001       default: state_d = S0;
             endcase
@@ -368,22 +368,22 @@
             S2 = 2'd2
           } state_t;
         
-%000002   state_t state_q;
+%000003   state_t state_q;
 %000003   state_t state_d;
         
-%000007   always @(state_q or go) begin
-%000007     state_d = state_q;
-%000007     case (state_q)
+%000008   always @(state_q or go) begin
+%000008     state_d = state_q;
+%000008     case (state_q)
         // [FSM coverage]
 %000001        // [fsm_arc t.plain_always_list_u.state_q::S0->S1]
-%000002        // [fsm_arc t.plain_always_list_u.state_q::S0->S2]
+%000003        // [fsm_arc t.plain_always_list_u.state_q::S0->S2]
 %000001        // [fsm_arc t.plain_always_list_u.state_q::S1->S0]
 %000002        // [fsm_arc t.plain_always_list_u.state_q::S2->S0]
 %000004        // [fsm_state t.plain_always_list_u.state_q::S0]
 %000001        // [fsm_state t.plain_always_list_u.state_q::S1]
-%000002        // [fsm_state t.plain_always_list_u.state_q::S2]
+%000003        // [fsm_state t.plain_always_list_u.state_q::S2]
 %000004       S0: state_d = go ? S1 : S2;
-%000003       default: state_d = S0;
+%000004       default: state_d = S0;
             endcase
           end
         
@@ -679,7 +679,7 @@
           fsm_plain_always_list plain_always_list_u (
               .clk(clk),
               .rst(rst),
-              .go(start)
+              .go(cyc == 4)
           );
           fsm_caseassigns_off caseassigns_off_u (
               .clk(clk),

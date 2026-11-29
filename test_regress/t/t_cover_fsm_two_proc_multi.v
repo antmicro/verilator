@@ -580,7 +580,7 @@ module t (
   fsm_plain_always_list plain_always_list_u (
       .clk(clk),
       .rst(rst),
-      .go(start)
+      .go(cyc == 4)
   );
   fsm_caseassigns_off caseassigns_off_u (
       .clk(clk),

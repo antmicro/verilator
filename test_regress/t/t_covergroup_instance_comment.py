@@ -33,8 +33,11 @@ marker = '\x01Ic\x02'
 test.file_grep(database, marker + r'\x01o\x02changed after sampling\x01')
 test.file_grep_not(database, r'\x01o\x02[^\n]*\x01h\x02t\.cg\.q\.')
 # Read records from the legacy writer (o only) and the interim writer (Ic text).
-vintage = {'legacy': records.replace(marker, ''),
-           'interim': records.replace(marker + '\x01o\x02', '\x01Ic\x02').replace(marker + '\x01', '\x01')}
+vintage = {
+    'legacy': records.replace(marker, ''),
+    'interim': records.replace(marker + '\x01o\x02',
+                               '\x01Ic\x02').replace(marker + '\x01', '\x01')
+}
 for name, data in vintage.items():
     older = f'{test.obj_dir}/{name}.dat'
     Path(older).write_text(data)

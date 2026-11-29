@@ -3257,15 +3257,16 @@ bool VerilatedContext::assertScopedUnlocked(
     return !m_ns.m_assertCtlsLocked && !(m_s.m_assertLock.load() & assertOnMask(type, directive));
 }
 uint64_t VerilatedContext::assertScopedOnSet(uint64_t previous, VerilatedAssertType_t type,
-                                           VerilatedAssertDirectiveType_t directive,
-                                           bool on) const VL_MT_SAFE {
+                                             VerilatedAssertDirectiveType_t directive,
+                                             bool on) const VL_MT_SAFE {
     const uint32_t mask = assertOnMask(type, directive);
     if (!assertScopedUnlocked(type, directive)) return previous;
     const uint64_t epoch = m_s.m_assertOnEpoch[VL_CLOG2_I(mask)].load();
     return ((epoch + 1) << 1) | static_cast<uint64_t>(on);
 }
 bool VerilatedContext::assertScopedOnGet(uint64_t value, VerilatedAssertType_t type,
-                                        VerilatedAssertDirectiveType_t directive) const VL_MT_SAFE {
+                                         VerilatedAssertDirectiveType_t directive) const
+    VL_MT_SAFE {
     const uint32_t mask = assertOnMask(type, directive);
     if (value && (value >> 1) == m_s.m_assertOnEpoch[VL_CLOG2_I(mask)].load() + 1) {
         return (value & 1) != 0;

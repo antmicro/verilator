@@ -940,8 +940,15 @@ endfunction()
 function(verilator_link_systemc TARGET)
     _verilator_find_systemc()
     target_link_libraries("${TARGET}" PUBLIC Verilator::systemc)
-    separate_arguments(systemc_env_cxx_flags NATIVE_COMMAND "$ENV{SYSTEMC_CXX_FLAGS}")
-    target_compile_options(${TARGET} PRIVATE ${systemc_env_cxx_flags} ${SYSTEMC_CXX_FLAGS})
+    separate_arguments(
+        systemc_env_cxx_flags
+        NATIVE_COMMAND
+        "$ENV{SYSTEMC_CXX_FLAGS}"
+    )
+    target_compile_options(
+        ${TARGET}
+        PRIVATE ${systemc_env_cxx_flags} ${SYSTEMC_CXX_FLAGS}
+    )
 endfunction()
 
 function(verilator_generate_key OUTPUT_VARIABLE)

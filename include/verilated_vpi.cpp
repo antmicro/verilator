@@ -2679,8 +2679,8 @@ vpiHandle vpi_register_systf(p_vpi_systf_data datap) {
     VerilatedVpiImp::assertOneCheck();
     VL_VPI_ERROR_RESET_();
     if (!datap || (datap->type != vpiSysTask && datap->type != vpiSysFunc)
-        || (datap->type == vpiSysFunc && (datap->sysfunctype < vpiIntFunc
-                                          || datap->sysfunctype > vpiSizedSignedFunc))
+        || (datap->type == vpiSysFunc
+            && (datap->sysfunctype < vpiIntFunc || datap->sysfunctype > vpiSizedSignedFunc))
         || !datap->tfname || datap->tfname[0] != '$' || !datap->tfname[1]
         || std::strspn(datap->tfname + 1,
                        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$")

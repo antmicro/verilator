@@ -2820,16 +2820,16 @@ class TristateVisitor final : public TristateBaseVisitor {
             m_tgraph.didProcess(nodep);
             AstNodeExpr* const maskp = getEnp(nodep->rhsp());
             nodep->rhsp()->user1p(nullptr);
-            nodep->addNextHere(new AstAssignForce{
-                nodep->fileline(), newEnableLhsp(nodep->lhsp(), enp), maskp});
+            nodep->addNextHere(
+                new AstAssignForce{nodep->fileline(), newEnableLhsp(nodep->lhsp(), enp), maskp});
             retargetForceData(nodep->lhsp());
         }
     }
     void visit(AstRelease* nodep) override {
         if (AstVar* const enp = forceEnablep(nodep->lhsp())) {
             if (!m_graphing) {
-                nodep->addNextHere(new AstRelease{
-                    nodep->fileline(), newEnableLhsp(nodep->lhsp(), enp)});
+                nodep->addNextHere(
+                    new AstRelease{nodep->fileline(), newEnableLhsp(nodep->lhsp(), enp)});
                 retargetForceData(nodep->lhsp());
             }
         } else {
@@ -3063,15 +3063,16 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstVar* const actualp = VN_AS(pinp->exprp(), VarRef)->varp();
             AstCell* const cellp = VN_AS(pinp->aboveLoopp(), Cell);
             FileLine* const fl = pinp->fileline();
-            AstAlias* const aliasp = new AstAlias{
-                fl, new AstVarRef{fl, m_forceEnVars.at(actualp), VAccess::WRITE}};
+            AstAlias* const aliasp
+                = new AstAlias{fl, new AstVarRef{fl, m_forceEnVars.at(actualp), VAccess::WRITE}};
             aliasp->addItemsp(newVarXRef(fl, it->second, cellp->name(), VAccess::READ, ""));
             aliases.emplace_back(findParentModule(cellp), aliasp);
             const auto dataIt = m_forceDataVars.find(pinp->modVarp());
             if (dataIt != m_forceDataVars.end()) {
                 AstAlias* const dataAliasp = new AstAlias{
                     fl, newVarXRef(fl, dataIt->second, cellp->name(), VAccess::READ, "")};
-                dataAliasp->addItemsp(new AstVarRef{fl, m_forceDataVars.at(actualp), VAccess::WRITE});
+                dataAliasp->addItemsp(
+                    new AstVarRef{fl, m_forceDataVars.at(actualp), VAccess::WRITE});
                 aliases.emplace_back(findParentModule(cellp), dataAliasp);
             }
         }

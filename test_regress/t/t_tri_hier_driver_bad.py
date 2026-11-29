@@ -12,7 +12,8 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = 't/t_tri_hier_driver.v'
 test.lint(verilator_flags2=['+define+TEST_UPWARD', '--top-module', 'upward_target'], fails=True)
-test.file_grep(test.compile_log_filename,
-               "Unsupported tristate construct: hierarchical driver of non-interface tri signal: 'data'")
+test.file_grep(
+    test.compile_log_filename,
+    "Unsupported tristate construct: hierarchical driver of non-interface tri signal: 'data'")
 
 test.passes()

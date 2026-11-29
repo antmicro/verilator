@@ -58,7 +58,8 @@ class VlCoverpointIf VL_NOT_FINAL {
     const std::string* m_commentp = nullptr;  // Borrowed item and enclosing instance comments
     const std::string* m_groupCommentp = nullptr;  // Borrowed enclosing instance comment
     std::string m_retiredComment;  // Item comment retained after its owner is destroyed
-    std::string m_retiredGroupComment;  // Enclosing instance comment retained after its owner is destroyed
+    std::string
+        m_retiredGroupComment;  // Enclosing instance comment retained after its owner is destroyed
     const IData* m_weightp = nullptr;  // Borrowed option.weight member
     mutable IData m_loadedWeight = 1;  // Last option.weight loaded through m_weightp
     mutable int32_t m_weight = 1;  // option.weight; never negative

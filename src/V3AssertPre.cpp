@@ -954,7 +954,8 @@ private:
             return;
         }
         // Reject sequence delays before synthesizing assignments that sample the operand.
-        if (nodep->exprp()->exists([](const AstDelay* delayp) { return delayp->isCycleDelay(); })) {
+        if (nodep->exprp()->exists(
+                [](const AstDelay* delayp) { return delayp->isCycleDelay(); })) {
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: cycle delay in s_eventually");
             nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalse{}});
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -1591,8 +1592,7 @@ private:
         // Unlink and just keep a pointer to it, convert to sentree as needed
         m_senip = nodep->sensesp();
         iterateNull(nodep->disablep());
-        if (!VN_AS(nodep->backp(), NodeCoverOrAssert)->immediate()
-            && !methodAttempt) {
+        if (!VN_AS(nodep->backp(), NodeCoverOrAssert)->immediate() && !methodAttempt) {
             const AstNodeDType* const propDtp = nodep->propp()->dtypep();
             nodep->propp(new AstSampled{nodep->fileline(), nodep->propp()->unlinkFrBack(),
                                         propDtp->dtypep(), true});

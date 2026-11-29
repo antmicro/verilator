@@ -295,10 +295,10 @@ bool V3FileDependImp::checkTimes(const string& filename, const string& cmdlineIn
 
         // Input size and modification time must match even on filesystems with coarse ctime.
         // Output metadata may lag our writes on NFS.
-        const bool matches = chkDir == 'S'
-                                 ? curStat.st_size == chkSize && curStat.st_mtime == chkMstime
-                                       && VL_STAT_MTIME_NSEC(curStat) == chkMnstime
-                                 : curStat.st_size >= chkSize && curStat.st_mtime <= chkMstime + 20;
+        const bool matches
+            = chkDir == 'S' ? curStat.st_size == chkSize && curStat.st_mtime == chkMstime
+                                  && VL_STAT_MTIME_NSEC(curStat) == chkMnstime
+                            : curStat.st_size >= chkSize && curStat.st_mtime <= chkMstime + 20;
         if (!(matches && curStat.st_ino == chkIno && curStat.st_ctime == chkCstime
               && VL_STAT_CTIME_NSEC(curStat) == chkCnstime)) {
             UINFO(2, "   --check-times: out-of-date "

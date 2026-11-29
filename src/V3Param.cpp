@@ -4498,7 +4498,8 @@ static bool bindTargetExists(AstNodeModule* modp, const std::string& leafName,
             if (varp->name() != leafName && varp->name() != pathName) continue;
             const AstConst* const valuep = VN_CAST(varp->valuep(), Const);
             if (!valuep || valuep->num().isEqZero()) continue;
-            if (varp->name() == leafName || bindTargetExists(childp, leafName, pathName, visited)) {
+            if (varp->name() == leafName
+                || bindTargetExists(childp, leafName, pathName, visited)) {
                 return true;
             }
         }
@@ -4513,7 +4514,8 @@ void ParamTop::checkBindTargets(AstNetlist* rootp) const {
         const auto targets = m_state.m_bindTargets.find(modp);
         if (targets == m_state.m_bindTargets.end()) continue;
         for (const AstVar* const varp : targets->second) {
-            const std::string range = varp->name().substr(std::strlen(V3Param::BIND_TARGET_PREFIX));
+            const std::string range
+                = varp->name().substr(std::strlen(V3Param::BIND_TARGET_PREFIX));
             const size_t globalPos = range.find("_g");
             if (globalPos != string::npos
                 && !m_state.m_globalBindOrigins.count(std::atoi(range.c_str() + globalPos + 2))) {

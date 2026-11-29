@@ -738,8 +738,8 @@ class CoverageVisitor final : public VNVisitor {
                         linesCov(elseState, nodep), 1};
                     setCoverageHier(elseDeclp);
                     m_modp->addStmtsp(elseDeclp);
-                    nodep->prependElsesp(
-                        newCoverInc(nodep->fileline(), elseDeclp, traceNameForLine(nodep, "else")));
+                    nodep->prependElsesp(newCoverInc(nodep->fileline(), elseDeclp,
+                                                     traceNameForLine(nodep, "else")));
                 }
             }
             // Line coverage of each block, whether or not branch coverage also covers it
@@ -752,8 +752,8 @@ class CoverageVisitor final : public VNVisitor {
                     setCoverageHier(elsifDeclp);
                     m_modp->addStmtsp(elsifDeclp);
 
-                    nodep->prependThensp(
-                        newCoverInc(nodep->fileline(), elsifDeclp, traceNameForLine(nodep, "elsif")));
+                    nodep->prependThensp(newCoverInc(nodep->fileline(), elsifDeclp,
+                                                     traceNameForLine(nodep, "elsif")));
                 }
                 // and we don't insert the else as the child if-else will do so
             } else {
@@ -776,8 +776,8 @@ class CoverageVisitor final : public VNVisitor {
                     setCoverageHier(elseDeclp);
                     m_modp->addStmtsp(elseDeclp);
 
-                    nodep->prependElsesp(
-                        newCoverInc(nodep->fileline(), elseDeclp, traceNameForLine(nodep, "else")));
+                    nodep->prependElsesp(newCoverInc(nodep->fileline(), elseDeclp,
+                                                     traceNameForLine(nodep, "else")));
                 }
             }
             m_state = lastState;

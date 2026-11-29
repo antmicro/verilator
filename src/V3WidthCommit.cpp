@@ -81,7 +81,8 @@ public:
 private:
     // METHODS
     // Whether the process itself has a timing control, not counting forked processes
-    static bool hasTimingControl(const AstNode* nodep, std::unordered_set<const AstNodeFTask*>& seen) {
+    static bool hasTimingControl(const AstNode* nodep,
+                                 std::unordered_set<const AstNodeFTask*>& seen) {
         for (; nodep; nodep = nodep->nextp()) {
             if (nodep->isTimingControl()) return true;
             if (VN_IS(nodep, Fork)) continue;
@@ -94,7 +95,8 @@ private:
                 }
             }
             if (hasTimingControl(nodep->op1p(), seen) || hasTimingControl(nodep->op2p(), seen)
-                || hasTimingControl(nodep->op3p(), seen) || hasTimingControl(nodep->op4p(), seen)) {
+                || hasTimingControl(nodep->op3p(), seen)
+                || hasTimingControl(nodep->op4p(), seen)) {
                 return true;
             }
         }
@@ -124,9 +126,8 @@ private:
             if (excluded.count(exprp)) return;
             if (AstMemberRef* const memberp = VN_CAST(exprp, MemberRef)) {
                 if (!memberp->access().isReadOrRW() || !memberp->fromp()->isPure()
-                    || memberp->fromp()->exists([&](const AstNodeVarRef* refp) {
-                           return locals.count(refp->varp());
-                       })) {
+                    || memberp->fromp()->exists(
+                        [&](const AstNodeVarRef* refp) { return locals.count(refp->varp()); })) {
                     return;
                 }
                 // Watch the selected property, including its receiver. A separate read

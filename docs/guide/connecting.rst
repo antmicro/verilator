@@ -443,9 +443,9 @@ VPI is enabled with the Verilator :vlopt:`--vpi` option.
 
 Startup routines may register system tasks and functions with
 ``vpi_register_systf``. Applications can enumerate these registrations with
-``vpi_iterate(vpiUserSystf, nullptr)`` and retrieve their callback information
-with ``vpi_get_systf_info``. HDL calls to user-defined VPI system tasks and
-functions remain unsupported.
+``vpi_iterate(vpiUserSystf, nullptr)`` and retrieve their callback
+information with ``vpi_get_systf_info``. HDL calls to user-defined VPI
+system tasks and functions remain unsupported.
 
 To access signals via the VPI, Verilator must be told exactly which signals
 are to be accessed. This is done using the Verilator public pragmas

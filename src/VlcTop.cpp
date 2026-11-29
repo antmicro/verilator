@@ -444,7 +444,7 @@ void printTypeTally(const TypeTally& tally, size_t indent, bool includeMissingOr
 // Print covergroups, coverpoints, crosses, and bins one per line, so that searching for a name
 // shows its coverage
 void printCovergroupTallies(const std::map<string, Tally>& tallies, const CgComments& comments,
-                           int levels) {
+                            int levels) {
     std::map<string, Tally> shown;
     size_t nameWidth = 0;
     for (const std::pair<const string, Tally>& it : tallies) {

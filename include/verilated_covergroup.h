@@ -751,7 +751,8 @@ public:
     std::pair<double, double> coverageSums(const VlCovMergedItems& other) const;
     /// Coverage of the item 'name', which these items have, merged with that of 'other', in
     /// 0..100.  Without bins, 0, or 100 if its type_option.weight is 0 (IEEE 1800-2023 19.11.1).
-    double coverage(const std::string& name, const VlCovMergedItems& other, IData typeWeight) const;
+    double coverage(const std::string& name, const VlCovMergedItems& other,
+                    IData typeWeight) const;
 };
 
 //=============================================================================

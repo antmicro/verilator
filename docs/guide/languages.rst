@@ -325,15 +325,16 @@ primitives are not supported. User-defined primitive (UDP) tables are
 supported.
 
 
-.. _Specify blocks:
+.. _specify blocks:
 
 Specify blocks
 --------------
 
 Verilator supports specparams and the $period and $width timing checks on
-positive, negative, or both edges of scalar terminals. A violation prints the check name
-and instance and toggles its optional notifier. Explicit edge descriptor
-lists and vector terminals are unsupported. Min:typ:max delays use the typical value.
+positive, negative, or both edges of scalar terminals. A violation prints
+the check name and instance and toggles its optional notifier. Explicit
+edge descriptor lists and vector terminals are unsupported. Min:typ:max
+delays use the typical value.
 
 
 Array Out of Bounds

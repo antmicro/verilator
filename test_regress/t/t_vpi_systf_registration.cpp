@@ -10,6 +10,7 @@
 //*************************************************************************
 
 #include "verilated.h"
+
 #include "vpi_user.h"
 
 #include <cstdio>
@@ -69,11 +70,14 @@ int check_registrations() {
         s_vpi_systf_data data{};
         vpi_get_systf_info(obj, &data);
         if (vpi_get(vpiType, obj) != vpiUserSystf || data.user_data != s_userData
-            || std::strcmp(data.tfname, vpi_get_str(vpiName, obj))) return -1;
+            || std::strcmp(data.tfname, vpi_get_str(vpiName, obj)))
+            return -1;
         if (!std::strcmp(data.tfname, "$readWord") && data.type == vpiSysFunc
-            && data.sysfunctype == vpiSizedSignedFunc && data.sizetf == callback) mask |= 1;
+            && data.sysfunctype == vpiSizedSignedFunc && data.sizetf == callback)
+            mask |= 1;
         if (!std::strcmp(data.tfname, "$observe") && data.type == vpiSysTask
-            && data.calltf == callback && !data.sizetf) mask |= 2;
+            && data.calltf == callback && !data.sizetf)
+            mask |= 2;
         vpi_release_handle(obj);
     }
     return mask;

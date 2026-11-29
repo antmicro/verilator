@@ -352,11 +352,12 @@ AstNodeExpr* V3AssertCommon::assertionOnCond(AstNodeCoverOrAssert* assertp) {
     FileLine* const flp = assertp->fileline();
     if (!v3Global.opt.assertOn()) return new AstConst{flp, AstConst::BitFalse{}};
     if (!assertp->scopedOnp()) {
-        return new AstCExpr{flp, AstCExpr::Pure{},
-                            assertCtlGetCall("ASSERT_CTL_ON", assertp->userType(), assertp->directive()), 1};
+        return new AstCExpr{
+            flp, AstCExpr::Pure{},
+            assertCtlGetCall("ASSERT_CTL_ON", assertp->userType(), assertp->directive()), 1};
     }
-    AstCExpr* const condp = new AstCExpr{flp, AstCExpr::Pure{},
-                                         "vlSymsp->_vm_contextp__->assertScopedOnGet(", 1};
+    AstCExpr* const condp
+        = new AstCExpr{flp, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->assertScopedOnGet(", 1};
     condp->add(new AstVarRef{flp, assertp->scopedOnp(), VAccess::READ});
     condp->add(", " + std::to_string(assertp->userType()) + ", "
                + std::to_string(assertp->directive()) + ")");
@@ -981,8 +982,8 @@ class AssertVisitor final : public VNVisitor {
                 std::unordered_map<AstVar*, AstVar*> captures;
                 bodyp->foreach([&](AstVarRef* refp) {
                     AstVar* const varp = refp->varp();
-                    if (!varp->isFuncLocal() || !varp->lifetime().isAutomatic() || locals.count(varp)
-                        || !refp->access().isReadOnly()) {
+                    if (!varp->isFuncLocal() || !varp->lifetime().isAutomatic()
+                        || locals.count(varp) || !refp->access().isReadOnly()) {
                         return;
                     }
                     AstVar*& tmpp = captures[varp];
@@ -1302,8 +1303,8 @@ class AssertVisitor final : public VNVisitor {
         const auto visitAction = [&](AstNodeStmt* actionp) {
             VL_RESTORER(m_inReactiveAction);
             AstPropSpec* const specp = VN_CAST(nodep->propp(), PropSpec);
-            m_inReactiveAction = m_assertCoverp && VN_IS(nodep, Assert) && specp
-                                 && !VN_IS(specp->propp(), PExpr);
+            m_inReactiveAction
+                = m_assertCoverp && VN_IS(nodep, Assert) && specp && !VN_IS(specp->propp(), PExpr);
             iterateAndNextNull(actionp);
         };
         if (AstAssert* const assertp = VN_CAST(nodep, Assert)) {
@@ -1338,8 +1339,8 @@ class AssertVisitor final : public VNVisitor {
             }
             // A task is not a process, so the assertion gets its own beside the task
             AstPropSpec* const specp = VN_CAST(nodep->propp(), PropSpec);
-            const bool methodAttempt = m_ftaskp && VN_IS(m_modp, Class) && specp
-                                       && VN_IS(specp->propp(), PExpr);
+            const bool methodAttempt
+                = m_ftaskp && VN_IS(m_modp, Class) && specp && VN_IS(specp->propp(), PExpr);
             if (m_ftaskp && !methodAttempt) {
                 m_ftaskp->addNextHere(
                     new AstAlways{flp, VAlwaysKwd::ASSERT_COVER, nullptr, nodep->unlinkFrBack()});
@@ -1433,7 +1434,8 @@ class AssertVisitor final : public VNVisitor {
         // nonvacuous matches and failures finishing on this clock.
         AstNodeStmt* vacuousPassp = nullptr;
         if (specp && specp->hasVacuousPass()) {
-            UASSERT_OBJ(passsp && passsp->nextp(), nodep, "Expected split implication pass actions");
+            UASSERT_OBJ(passsp && passsp->nextp(), nodep,
+                        "Expected split implication pass actions");
             vacuousPassp = passsp;
             passsp = VN_AS(passsp->nextp()->unlinkFrBackWithNext(), NodeStmt);
         }
@@ -1476,8 +1478,8 @@ class AssertVisitor final : public VNVisitor {
         }
         // Replay all resolved attempts using the same action and its runtime controls.
         const auto repeatActions = [&](AstNodeExpr* countp, AstNodeStmt* actionsp) {
-            AstVar* const remainingp = newModuleTemp(flp, m_actionCountNames.get(""),
-                                                     countp->dtypep(), m_modp);
+            AstVar* const remainingp
+                = newModuleTemp(flp, m_actionCountNames.get(""), countp->dtypep(), m_modp);
             AstNodeStmt* const replayp
                 = new AstAssign{flp, new AstVarRef{flp, remainingp, VAccess::WRITE}, countp};
             AstLoop* const loopp = new AstLoop{flp};
@@ -2085,28 +2087,27 @@ class AssertVisitor final : public VNVisitor {
         }
         AstSenItem* const edgep = nodep->eventp()->unlinkFrBack();
         const bool width = nodep->isWidth();
-        AstVar* const stampp = newModuleTemp(fl, m_timingCheckNames.get("Stamp"),
-                                             nodep->findUInt64DType(), m_modp);
-        AstVar* const validp = newModuleTemp(fl, m_timingCheckNames.get("Valid"),
-                                             nodep->findBitDType(), m_modp);
+        AstVar* const stampp
+            = newModuleTemp(fl, m_timingCheckNames.get("Stamp"), nodep->findUInt64DType(), m_modp);
+        AstVar* const validp
+            = newModuleTemp(fl, m_timingCheckNames.get("Valid"), nodep->findBitDType(), m_modp);
         const auto now = [&]() { return new AstTime{fl, v3Global.rootp()->timeprecision()}; };
-        const auto elapsed = [&]() {
-            return new AstSub{fl, now(), new AstVarRef{fl, stampp, VAccess::READ}};
-        };
+        const auto elapsed
+            = [&]() { return new AstSub{fl, now(), new AstVarRef{fl, stampp, VAccess::READ}}; };
         AstNodeExpr* const limitp
             = V3Timing::delayToTicks(nodep->limitp()->unlinkFrBack(), m_modp->timeunit());
         AstNodeExpr* condp = new AstLt{fl, elapsed(), limitp};
         if (width) {
             AstNodeExpr* const thresholdp
-                = nodep->thresholdp()
-                      ? V3Timing::delayToTicks(nodep->thresholdp()->unlinkFrBack(), m_modp->timeunit())
-                      : new AstConst{fl, AstConst::Unsized64{}, 0};
+                = nodep->thresholdp() ? V3Timing::delayToTicks(nodep->thresholdp()->unlinkFrBack(),
+                                                               m_modp->timeunit())
+                                      : new AstConst{fl, AstConst::Unsized64{}, 0};
             condp = new AstLogAnd{fl, new AstLt{fl, thresholdp, elapsed()}, condp};
         }
-        AstDisplay* const reportp = new AstDisplay{
-            fl, VDisplayType::DT_DISPLAY,
-            width ? "%m: $width timing violation" : "%m: $period timing violation",
-            nullptr, nullptr};
+        AstDisplay* const reportp = new AstDisplay{fl, VDisplayType::DT_DISPLAY,
+                                                   width ? "%m: $width timing violation"
+                                                         : "%m: $period timing violation",
+                                                   nullptr, nullptr};
         reportp->fmtp()->scopeNamep(new AstScopeName{fl, true});
         reportp->fmtp()->timeunit(m_modp->timeunit());
         if (nodep->notifierp()) {
@@ -2122,24 +2123,25 @@ class AssertVisitor final : public VNVisitor {
         AstNodeStmt* const recordp
             = new AstAssign{fl, new AstVarRef{fl, stampp, VAccess::WRITE}, now()};
         recordp->addNext(new AstAssign{fl, new AstVarRef{fl, validp, VAccess::WRITE},
-                                      new AstConst{fl, AstConst::BitTrue{}}});
+                                       new AstConst{fl, AstConst::BitTrue{}}});
         AstNodeStmt* firstp = checkp;
         if (width && edgep->edgeType() != VEdgeType::ET_BOTHEDGE) {
             // A width check ends on the edge opposite its timestamp.
-            AstSenItem* const oppositep = new AstSenItem{
-                fl, edgep->edgeType().invert(), edgep->sensp()->cloneTree(false)};
+            AstSenItem* const oppositep
+                = new AstSenItem{fl, edgep->edgeType().invert(), edgep->sensp()->cloneTree(false)};
             // Only the reference edge starts a pulse. Consume its timestamp at the next
             // opposite edge, including when the reference condition has since changed.
             AstNode::addNext<AstNodeStmt>(
                 checkp, new AstAssign{fl, new AstVarRef{fl, validp, VAccess::WRITE},
                                       new AstConst{fl, AstConst::BitFalse{}}});
-            nodep->addNextHere(new AstAlways{fl, VAlwaysKwd::ALWAYS,
-                                             new AstSenTree{fl, oppositep}, checkp});
+            nodep->addNextHere(
+                new AstAlways{fl, VAlwaysKwd::ALWAYS, new AstSenTree{fl, oppositep}, checkp});
             firstp = recordp;
         } else {
             AstNode::addNext<AstNodeStmt>(checkp, recordp);
         }
-        nodep->replaceWith(new AstAlways{fl, VAlwaysKwd::ALWAYS, new AstSenTree{fl, edgep}, firstp});
+        nodep->replaceWith(
+            new AstAlways{fl, VAlwaysKwd::ALWAYS, new AstSenTree{fl, edgep}, firstp});
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
     void visit(AstMonitorOff* nodep) override {

@@ -94,7 +94,8 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         const AstVar* const m_varp;  // Public variable
         const AstNodeModule* const m_modp;  // Module containing the variable
         const AstScope* const m_scopep;  // Scope containing the variable
-        const AstForceAliasInfo* m_forceAliasp = nullptr;  // Force controls for an alias of this variable
+        const AstForceAliasInfo* m_forceAliasp
+            = nullptr;  // Force controls for an alias of this variable
         bool m_isForceControl = false;  // Registered as part of a forceable variable
         ScopeVarData(const std::string& scopeName, const std::string& varBasePretty,
                      const AstVar* varp, const AstNodeModule* modp, const AstScope* scopep)
@@ -635,8 +636,9 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         stmt += varp->vlEnumDir();  // VLVD_IN etc
         stmt += ", &(";
         // The child's input already carries the resolved value of a collapsed public net.
-        stmt += svd.m_forceAliasp ? varExpr
-                                  : "vlSymsp->" + instName(scopep) + "." + varName(varp->forceRdVarp());
+        stmt += svd.m_forceAliasp
+                    ? varExpr
+                    : "vlSymsp->" + instName(scopep) + "." + varName(varp->forceRdVarp());
         stmt += "), \"" + V3OutFormatter::quoteNameControls(protect(svd.m_varBasePretty))
                 + "__VforceRd" + '"';
         stmt += ", {";
@@ -647,15 +649,15 @@ class EmitCSyms final : EmitCBaseVisitorConst {
             = svd.m_forceAliasp ? svd.m_forceAliasp->targetScopep() : scopep;
         const AstVar* const ctrlEnp
             = svd.m_forceAliasp ? svd.m_forceAliasp->enablep() : varp->forceEnVarp();
-        stmt += insertVarStatement(enable, ctrlScopep, ctrlEnp, enableDims.udim,
-                                   enableDims.pdim, boundsString(enableDims));
+        stmt += insertVarStatement(enable, ctrlScopep, ctrlEnp, enableDims.udim, enableDims.pdim,
+                                   boundsString(enableDims));
         stmt += ",";
         const ScopeVarData& value = forceControlScopeVar(scopep, varp, varp->forceValVarp());
         const VarDims valueDims = dimsFor(value);
         const AstVar* const ctrlValp
             = svd.m_forceAliasp ? svd.m_forceAliasp->valuep() : varp->forceValVarp();
-        stmt += insertVarStatement(value, ctrlScopep, ctrlValp, valueDims.udim,
-                                   valueDims.pdim, boundsString(valueDims));
+        stmt += insertVarStatement(value, ctrlScopep, ctrlValp, valueDims.udim, valueDims.pdim,
+                                   boundsString(valueDims));
 
         stmt += "}, ";
         const AstVar* const vecp = ctrlEnp->hdlForceVecp();

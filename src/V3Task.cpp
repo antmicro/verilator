@@ -947,7 +947,8 @@ class TaskVisitor final : public VNVisitor {
         const auto captures = m_captures.find(cfuncp);
         if (captures != m_captures.end()) {
             for (const auto& capture : captures->second) {
-                const VAccess access = capture.second->isRef() ? VAccess::READWRITE : VAccess::READ;
+                const VAccess access
+                    = capture.second->isRef() ? VAccess::READWRITE : VAccess::READ;
                 ccallp->addArgsp(new AstVarRef{refp->fileline(), capture.first, access});
             }
         }
@@ -1695,11 +1696,13 @@ class TaskVisitor final : public VNVisitor {
         funcp->foreach([&](AstVarRef* refp) {
             AstVarScope* const actualp = refp->varScopep();
             if (!actualp || actualp->varp()->isFuncLocal() || actualp->varp()->isParam()
-                || actualp->varp()->constPoolEntry()) return;
+                || actualp->varp()->constPoolEntry())
+                return;
             AstVarScope*& formalp = formals[actualp];
             if (!formalp) {
                 AstVar* const varp = new AstVar{refp->fileline(), VVarType::BLOCKTEMP,
-                    "__Vcapture" + std::to_string(captures.size()), actualp->dtypep()};
+                                                "__Vcapture" + std::to_string(captures.size()),
+                                                actualp->dtypep()};
                 varp->funcLocal(true);
                 varp->direction(VDirection::CONSTREF);
                 funcp->addArgsp(varp);
@@ -2325,8 +2328,8 @@ class TaskVisitor final : public VNVisitor {
             // or interface-local member access, which is not truly external).
             // Will likely not schedule correctly.
             // TODO: Why not if recursive? It will not work ...
-            const bool captureRefs = m_statep->ftaskRefActual(nodep) && m_statep->checkImpure(nodep)
-                                     && nodep->verilogFunction()
+            const bool captureRefs = m_statep->ftaskRefActual(nodep)
+                                     && m_statep->checkImpure(nodep) && nodep->verilogFunction()
                                      && !nodep->classMethod() && !nodep->recursive()
                                      && !nodep->taskPublic() && !nodep->dpiExport()
                                      && !nodep->dpiImport() && !needsNonInlineCFunc;
@@ -2972,7 +2975,8 @@ void V3Task::ctorDefaultsToFlags(AstFunc* funcp) {
 class TaskFinish final {
     std::unordered_map<AstNode*, AstJumpBlock*> m_exits;
     std::set<AstFork*> m_checkedForks;  // Forks already checked for illegal timing controls
-    std::set<AstWait*> m_checkedWaits;  // Wait statements already checked for illegal timing controls
+    std::set<AstWait*>
+        m_checkedWaits;  // Wait statements already checked for illegal timing controls
 
     static AstNodeExpr* requested(FileLine* fl) {
         return new AstCExpr{
@@ -3027,6 +3031,7 @@ class TaskFinish final {
         if (!direct) exitp = new AstIf{fl, requested(fl), exitp};
         stmtp->addNextHere(exitp);
     }
+
 public:
     explicit TaskFinish(AstNetlist* rootp) {
         std::vector<AstNodeStmt*> finishes;

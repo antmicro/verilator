@@ -1804,18 +1804,19 @@ void VlRandomizer::soft(std::string constraint, const char* /*filename*/, uint32
 
 void VlRandomizer::disable_soft(const std::string& varName) {
     // IEEE 1800-2023 18.5.13: Remove all soft constraints referencing the variable
-    m_softConstraints.erase(
-        std::remove_if(m_softConstraints.begin(), m_softConstraints.end(),
-                       [&](const std::string& c) {
-                           if (c.find(varName) != std::string::npos) return true;
-                           if (m_functionArgs.empty()) return false;
-                           VarLevels levels;
-                           functionVarLevels(c, 0, levels, false);
-                           return std::any_of(levels.begin(), levels.end(), [&](const auto& vars) {
-                               return vars.count(varName);
-                           });
-                       }),
-        m_softConstraints.end());
+    m_softConstraints.erase(std::remove_if(m_softConstraints.begin(), m_softConstraints.end(),
+                                           [&](const std::string& c) {
+                                               if (c.find(varName) != std::string::npos)
+                                                   return true;
+                                               if (m_functionArgs.empty()) return false;
+                                               VarLevels levels;
+                                               functionVarLevels(c, 0, levels, false);
+                                               return std::any_of(levels.begin(), levels.end(),
+                                                                  [&](const auto& vars) {
+                                                                      return vars.count(varName);
+                                                                  });
+                                           }),
+                            m_softConstraints.end());
 }
 
 void VlRandomizer::recordObjectFields(const std::string& name) {
@@ -1891,8 +1892,8 @@ std::string VlRandomizer::functionTerm(const std::string& result, unsigned width
 }
 
 // Solver variable names and the reserved function names are complete SMT atoms.
-void VlRandomizer::functionVarLevels(const std::string& term, size_t depth,
-                                     VarLevels& levelsr, bool activeOnly) const {
+void VlRandomizer::functionVarLevels(const std::string& term, size_t depth, VarLevels& levelsr,
+                                     bool activeOnly) const {
     const char* const delimiters = "() \t\n\r";
     for (size_t i = term.find_first_not_of(delimiters); i != std::string::npos;) {
         const size_t end = term.find_first_of(delimiters, i);
@@ -1957,7 +1958,8 @@ size_t VlRandomizer::functionLayers(const std::vector<std::string>& extra,
             }
         }
         if (ready.empty()) {
-            VL_FATAL_MT("", 0, "randomize", "Circular dependency in constraint function arguments");
+            VL_FATAL_MT("", 0, "randomize",
+                        "Circular dependency in constraint function arguments");
             return 0;
         }
         for (const auto& name : ready) {
@@ -1973,7 +1975,8 @@ size_t VlRandomizer::functionLayers(const std::vector<std::string>& extra,
         for (size_t d = 0; d < entry.second.size(); ++d) {
             for (const auto& name : entry.second[d]) {
                 const auto it = phase.find(name);
-                const size_t available = it == phase.end() ? layersr.size() : it->second + (d != 0);
+                const size_t available
+                    = it == phase.end() ? layersr.size() : it->second + (d != 0);
                 first = std::max(first, available);
             }
         }

@@ -1979,8 +1979,8 @@ public:
         // Resolve overloads such as the C math functions before template argument deduction.
         const bool typed = funcp->dpiImportPrototype() && !funcp->dpiCDeclOverride();
         if (typed) {
-            putns(nodep, "static_cast<" + funcp->rtnTypeVoid() + "(*)(" + cFuncArgs(funcp)
-                             + ")>(");
+            putns(nodep,
+                  "static_cast<" + funcp->rtnTypeVoid() + "(*)(" + cFuncArgs(funcp) + ")>(");
         }
         putns(nodep, "&");
         puts(funcNameProtect(funcp));

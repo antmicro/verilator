@@ -166,7 +166,8 @@ class VlDelayScheduler final {
 
     // MEMBERS
     VerilatedContext& m_context;  // Context to get current time from
-    std::vector<VlCoroutineHandle> m_reactive;  // Program coroutines waiting for the Reactive region
+    std::vector<VlCoroutineHandle>
+        m_reactive;  // Program coroutines waiting for the Reactive region
     std::vector<VlCoroutineHandle> m_reInactive;  // Program coroutines waiting after a zero delay
     std::map<const IData*, std::vector<VlProcessRef>> m_programRoots;
     uint32_t m_liveProgramInitials = 0;  // Number of unfinished program initial blocks

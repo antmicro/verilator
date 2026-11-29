@@ -264,8 +264,7 @@ public:
     bool sameNode(const AstNode* samep) const override {
         const AstAssertCtl* const sp = VN_DBG_AS(samep, AssertCtl);
         return ctlType() == sp->ctlType() && assertTypes() == sp->assertTypes()
-               && directiveTypes() == sp->directiveTypes()
-               && m_scopeItems == sp->m_scopeItems;
+               && directiveTypes() == sp->directiveTypes() && m_scopeItems == sp->m_scopeItems;
     }
     AstNodeExpr* levelp() const { return argsp(); }
     bool hasScopeItems() const { return !m_scopeItems.empty(); }

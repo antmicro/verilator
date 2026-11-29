@@ -3185,7 +3185,8 @@ public:
         // The target of each public inout is now known for this instance of the module.
         for (const auto& entry : m_forceAliasPorts) {
             AstVarScope* const vscp = entry.first;
-            const VSymEnt* const symp = entry.second->findIdFlat(vscp->varp()->forceTargetp()->name());
+            const VSymEnt* const symp
+                = entry.second->findIdFlat(vscp->varp()->forceTargetp()->name());
             AstVarScope* targetp = symp ? VN_CAST(symp->nodep(), VarScope) : nullptr;
             UASSERT_OBJ(targetp, vscp, "Missing collapsed inout force target");
             targetp = getAlias(targetp);
@@ -5399,8 +5400,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
                               ? ifaceArrayElemXRef(lastArrayRefp, cellDotText)
                               : nullptr;
                     const size_t cellDotPos = cellDotText.rfind('.');
-                    if (!isPin && !xrefp && !m_ds.m_unlinkedScopep && cellDotPos != std::string::npos
-                        && lastStates.m_dotPos == DP_FINAL) {
+                    if (!isPin && !xrefp && !m_ds.m_unlinkedScopep
+                        && cellDotPos != std::string::npos && lastStates.m_dotPos == DP_FINAL) {
                         // Interface instance in another module
                         UINFO(9, indent() << "Hierarchical modport " << cellDotText);
                         VL_DO_DANGLING(pushDeletep(newp), newp);
@@ -6243,7 +6244,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 // which may find std::randomize and overwrite classOrPackagep
                 return;
             }
-            VSymEnt* foundp = m_statep->findSymPrefixed(dotSymp, nodep->name(), baddot, first, !first);
+            VSymEnt* foundp
+                = m_statep->findSymPrefixed(dotSymp, nodep->name(), baddot, first, !first);
             bool foundUpward = false;
             // IEEE 1800-2023 23.8.1 A simple task/function name uses upward
             // hierarchical name resolution.

@@ -74,8 +74,8 @@ AstNodeStmt* RandModeVars::wrapIfMode(const RandomizeMode mode, AstVar* modeVarp
                                       AstNodeStmt* stmtp) {
     if (!mode.usesMode) return stmtp;
     AstNodeModule* const modp = VN_AS(modeVarp->user2p(), NodeModule);
-    return newModeGuard(new AstVarRef{stmtp->fileline(), modp, modeVarp, VAccess::READ}, mode.index,
-                        stmtp);
+    return newModeGuard(new AstVarRef{stmtp->fileline(), modp, modeVarp, VAccess::READ},
+                        mode.index, stmtp);
 }
 
 void RandModeVars::addConstraintOrigin(AstConstraint* copyp, AstConstraint* declp, AstVar* rootp,
@@ -88,10 +88,9 @@ void RandModeVars::addConstraintOrigin(AstConstraint* copyp, AstConstraint* decl
         origin.declp = it->second.declp;
         origin.path.insert(origin.path.end(), it->second.path.begin(), it->second.path.end());
     }
-    if (typeGuardp
-        && std::all_of(origin.path.begin(), origin.path.end(), [](const AstVar* varp) {
-               return VN_IS(varp->dtypep()->skipRefp(), ClassRefDType);
-           })) {
+    if (typeGuardp && std::all_of(origin.path.begin(), origin.path.end(), [](const AstVar* varp) {
+            return VN_IS(varp->dtypep()->skipRefp(), ClassRefDType);
+        })) {
         // Registration and resize helpers also execute outside the inline constraint body.
         AstEq* const eqp = VN_AS(typeGuardp->condp(), Eq);
         origin.scalarTagp = VN_AS(VN_AS(eqp->lhsp(), MethodCall)->taskp(), Func);
@@ -144,7 +143,7 @@ AstNodeStmt* RandModeVars::wrapIfOwner(VMemberMap& memberMap, const AstConstrain
 }
 
 AstNodeStmt* RandModeVars::wrapConstraintMode(AstClass* classp, AstConstraint* constrp,
-                                               AstNodeStmt* stmtp) const {
+                                              AstNodeStmt* stmtp) const {
     const auto it = m_constraintOrigins.find(constrp);
     const bool nested = it != m_constraintOrigins.end();
     if (nested) {
@@ -179,8 +178,8 @@ AstNodeStmt* RandModeVars::wrapConstraintMode(AstClass* classp, AstConstraint* c
     if (nested) {
         classp = VN_AS(it->second.path.back()->dtypep()->skipRefp(), ClassRefDType)->classp();
     }
-    AstVar* const modeVarp = constrp->isStatic() ? staticConstraintModeVarp(classp)
-                                                 : constraintModeVarp(classp);
+    AstVar* const modeVarp
+        = constrp->isStatic() ? staticConstraintModeVarp(classp) : constraintModeVarp(classp);
     if (!nested || constrp->isStatic()) return wrapIfMode(mode, modeVarp, stmtp);
 
     FileLine* const fl = stmtp->fileline();

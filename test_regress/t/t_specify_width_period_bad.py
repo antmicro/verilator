@@ -22,10 +22,12 @@ test.lint(verilator_flags2=flags, fails=True)
 test.file_grep(test.compile_log_filename, r'Timing check limit and threshold must be nonnegative')
 
 test.file_cache_clear()
-test.lint(verilator_flags2=['--top-module', 'unsupported_checks', '+define+TEST_UNSUPPORTED',
-                            '-Wwarn-SPECIFYIGN'],
+test.lint(verilator_flags2=[
+    '--top-module', 'unsupported_checks', '+define+TEST_UNSUPPORTED', '-Wwarn-SPECIFYIGN'
+],
           fails=True)
 test.file_grep_count(test.compile_log_filename, 'Ignoring timing check on a vector terminal', 1)
-test.file_grep_count(test.compile_log_filename, 'Ignoring timing check with explicit edge descriptors', 2)
+test.file_grep_count(test.compile_log_filename,
+                     'Ignoring timing check with explicit edge descriptors', 2)
 
 test.passes()

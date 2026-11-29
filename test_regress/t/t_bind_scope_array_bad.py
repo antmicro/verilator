@@ -15,6 +15,7 @@ test.file_grep(test.compile_log_filename, 'Unsupported: Bind with instance list 
 test.file_cache_clear()
 test.lint(fails=True)
 test.file_grep(test.compile_log_filename, 'Unsupported: bind target')
-test.file_grep(test.compile_log_filename, 'Unsupported: bind to an element of a multidimensional instance array')
+test.file_grep(test.compile_log_filename,
+               'Unsupported: bind to an element of a multidimensional instance array')
 
 test.passes()

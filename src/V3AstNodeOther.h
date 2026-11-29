@@ -1973,6 +1973,7 @@ class AstPulseTimingCheck final : public AstNode {
     // @astgen op3 := thresholdp : Optional[AstNodeExpr]
     // @astgen op4 := notifierp : Optional[AstNodeExpr]
     const bool m_isWidth;
+
 public:
     AstPulseTimingCheck(FileLine* fl, bool isWidth, AstSenItem* eventp, AstNodeExpr* limitp,
                         AstNodeExpr* thresholdp, AstNodeExpr* notifierp)
@@ -2486,7 +2487,8 @@ class AstVar final : public AstNode {
     // @astgen ptr := m_sensIfacep : Optional[AstNodeModule]  // Interface or module type to which
     //                                                      reads from this var are sensitive
     // @astgen ptr := m_forceRdVarp : Optional[AstVar]  // [AfterForce] Generated force read signal
-    // @astgen ptr := m_forceTargetp : Optional[AstVar] // [Tristate->linkDotScope] Collapsed force target
+    // @astgen ptr := m_forceTargetp : Optional[AstVar] // [Tristate->linkDotScope] Collapsed force
+    // target
     // @astgen ptr := m_forceEnVarp : Optional[AstVar]  // [AfterForce] Generated force enable
     // @astgen ptr := m_hdlForceVecp : Optional[AstVar] // [AfterForce] HDL forces on public data
     // @astgen ptr := m_forceValVarp : Optional[AstVar]  // [AfterForce] Generated force value

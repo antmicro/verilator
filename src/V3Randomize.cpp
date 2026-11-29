@@ -247,8 +247,7 @@ AstNodeExpr* V3Randomize::narrowReceiver(VMemberMap& memberMap, AstNodeExpr* fro
         funcp = new AstFunc{fl, name, dtypep};
         funcp->classMethod(true);
         AstCastDynamic* const castp = new AstCastDynamic{
-            fl,
-            new AstThisRef{fl, VN_AS(fromp->dtypep()->skipRefp(), ClassRefDType)},
+            fl, new AstThisRef{fl, VN_AS(fromp->dtypep()->skipRefp(), ClassRefDType)},
             new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE}};
         funcp->addStmtsp(castp->makeStmt());
         basep->addMembersp(funcp);
@@ -2375,8 +2374,8 @@ class RandomizeVisitor final : public VNVisitor {
                 AstForeachHeader* headerp = nullptr;
                 if (!VN_IS(receiverp->dtypep()->skipRefp(), ClassRefDType)) {
                     AstNodeExpr* elementp = nullptr;
-                    headerp = newArrayHeader(fl, receiverp->dtypep()->skipRefp(), receiverp,
-                                             elementp);
+                    headerp
+                        = newArrayHeader(fl, receiverp->dtypep()->skipRefp(), receiverp, elementp);
                     receiverp = elementp;
                 }
                 AstMethodCall* const callp = new AstMethodCall{
@@ -2903,7 +2902,8 @@ class RandomizeVisitor final : public VNVisitor {
         AstVar* const fvarp = randomizep->fvarp();
         AstVar* const randModeVarp = RandModeVars::randModeVarp(nodep);
         // An independent child solve may be part of an enclosing randomization.
-        // The enclosing traversal invokes the callbacks on enabled members (IEEE 1800-2023 18.6.2).
+        // The enclosing traversal invokes the callbacks on enabled members (IEEE
+        // 1800-2023 18.6.2).
         AstVar* const callbacksp
             = new AstVar{fl, VVarType::MEMBER, "__VrunCallbacks", VFlagBitPacked{}, 1};
         // A class without callbacks still implements the same virtual signature.
@@ -3053,8 +3053,7 @@ class RandomizeVisitor final : public VNVisitor {
             if (isClassLevel && nodep->argsp()) {
                 if (AstVar* const sVarp = getStaticRandModeVar(randModeTarget.classp)) {
                     FileLine* const fl = nodep->fileline();
-                    AstNodeExpr* const staticLhsp
-                        = makeModeAssignLhs(fl, nullptr, sVarp);
+                    AstNodeExpr* const staticLhsp = makeModeAssignLhs(fl, nullptr, sVarp);
                     AstNodeExpr* const argClonep = nodep->argsp()->exprp()->cloneTreePure(false);
                     classLevelStaticLoopp = makeModeSetLoop(fl, staticLhsp, argClonep, m_ftaskp);
                 }
@@ -3111,7 +3110,7 @@ class RandomizeVisitor final : public VNVisitor {
                 return;
             }
             AstVar* const modeVarp = constrp->isStatic() ? getStaticConstraintModeVar(classp)
-                                                        : getConstraintModeVar(classp);
+                                                         : getConstraintModeVar(classp);
             AstNodeExpr* const lhsp = makeModeAssignLhs(fl, fromp, modeVarp);
             replaceWithModeAssign(nodep, constrp, lhsp);
             return;
@@ -3249,7 +3248,8 @@ class RandomizeVisitor final : public VNVisitor {
             UINFOTREE(9, randomizeFuncp, "", "std::rnd-func");
             return;
         }
-        // Child calls in the generated basic method already have their callback flag and null guard.
+        // Child calls in the generated basic method already have their callback flag and null
+        // guard.
         if (m_ftaskp && m_ftaskp->name() == BASIC_RANDOMIZE_FUNC_NAME) return;
         handleRandomizeArgs(nodep);
 

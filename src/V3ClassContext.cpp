@@ -437,9 +437,9 @@ class ClassContextCtorVisitor final : public VNVisitor {
                 = VN_CAST(selp->fromp()->dtypep()->skipRefp(), IfaceRefDType);
             if (dtypep && dtypep->ifaceViaCellp() == instModp) {
                 FileLine* const fl = nodep->fileline();
-                AstVar* const varp = new AstVar{fl, VVarType::BLOCKTEMP,
-                                                "__VctorReceiver" + cvtToStr(m_receiverTemps.size()),
-                                                selp->fromp()->dtypep()};
+                AstVar* const varp = new AstVar{
+                    fl, VVarType::BLOCKTEMP, "__VctorReceiver" + cvtToStr(m_receiverTemps.size()),
+                    selp->fromp()->dtypep()};
                 varp->lifetime(VLifetime::AUTOMATIC_IMPLICIT);
                 if (m_ftaskp) {
                     varp->funcLocal(true);

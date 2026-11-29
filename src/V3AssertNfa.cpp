@@ -575,8 +575,8 @@ class SvaNfaBuilder final {
             // `##[M:$]`: wait M cycles, then retain every matured attempt in a
             // one-slot ring while also exposing the first eligible tick.
             currentp = addDelayChain(currentp, minDelay, flp);
-            const bool retireOnMatch = lastStep && !m_isCoverSeq && !m_inSequencePrefix
-                                       && !rhsExprp->isMultiCycleSva();
+            const bool retireOnMatch
+                = lastStep && !m_isCoverSeq && !m_inSequencePrefix && !rhsExprp->isMultiCycleSva();
             if (retireOnMatch) m_retiringRange = true;
             SvaStateVertex* const waitRingp
                 = addDelayChain(currentp, 1, flp, false, retireOnMatch ? rhsExprp : nullptr);
@@ -1165,8 +1165,7 @@ private:
         int end;
     };
     // Collect fixed-delay leaves and, for a ranged suffix, guard intervals.
-    static bool flattenFixedSeq(AstNodeExpr* nodep, int baseOffset,
-                                FixedChecks& out,
+    static bool flattenFixedSeq(AstNodeExpr* nodep, int baseOffset, FixedChecks& out,
                                 std::vector<FixedGuard>* guardsp = nullptr) {
         if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
             AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
@@ -1180,12 +1179,14 @@ private:
                 preLen = fixedLength(prep);
                 if (preLen < 0) return false;
             }
-            return flattenFixedSeq(sexprp->exprp(), baseOffset + preLen + delayCycles, out, guardsp);
+            return flattenFixedSeq(sexprp->exprp(), baseOffset + preLen + delayCycles, out,
+                                   guardsp);
         }
         if (AstSThroughout* const throughp = VN_CAST(nodep, SThroughout)) {
             const int length = fixedLength(throughp->rhsp());
             if (!guardsp || length < 0
-                || !flattenFixedSeq(throughp->rhsp(), baseOffset, out, guardsp)) return false;
+                || !flattenFixedSeq(throughp->rhsp(), baseOffset, out, guardsp))
+                return false;
             guardsp->push_back({throughp->lhsp(), length, baseOffset + length});
             return true;
         }
@@ -1214,12 +1215,12 @@ private:
         FileLine* const flp = condp->fileline();
         const int width = V3Number::log2b(guard.length) + 1;
         AstNodeDType* const dtypep = m_modp->findBitDType(width, width, VSigning::UNSIGNED);
-        AstVar* const countp = new AstVar{flp, VVarType::MODULETEMP, m_propTempNames.get("Guard"),
-                                          dtypep};
+        AstVar* const countp
+            = new AstVar{flp, VVarType::MODULETEMP, m_propTempNames.get("Guard"), dtypep};
         countp->lifetime(VLifetime::STATIC_EXPLICIT);
         m_modp->addStmtsp(countp);
         AstNodeExpr* const enoughp = new AstGte{flp, new AstVarRef{flp, countp, VAccess::READ},
-                                               newTypedConstp(flp, dtypep, guard.length)};
+                                                newTypedConstp(flp, dtypep, guard.length)};
         AstNodeExpr* const incp = new AstAdd{flp, new AstVarRef{flp, countp, VAccess::READ},
                                              newTypedConstp(flp, dtypep, 1)};
         AstNodeExpr* const satp = new AstCond{flp, enoughp->cloneTreePure(false),
@@ -1264,19 +1265,19 @@ private:
         const int length = fixedLength(rhsp);
         if (length <= 0) return nullptr;
         AstDelay* const delayp = VN_AS(sexprp->delayp(), Delay);
-        const uint32_t last = getConstUInt(delayp->isUnbounded() ? delayp->lhsp() : delayp->rhsp());
+        const uint32_t last
+            = getConstUInt(delayp->isUnbounded() ? delayp->lhsp() : delayp->rhsp());
         if (last > std::numeric_limits<uint32_t>::max() - static_cast<uint32_t>(length)) {
             return nullptr;
         }
         FileLine* const flp = sexprp->fileline();
         AstNodeExpr* const condp = fixedEndMatchp(rhsp, length);
         if (!condp) return nullptr;
-        AstDelay* const shiftedp = new AstDelay{
-            flp, new AstConst{flp, getConstUInt(delayp->lhsp()) + length}, true};
-        shiftedp->rhsp(delayp->isUnbounded()
-                           ? delayp->rhsp()->cloneTree(false)
-                           : static_cast<AstNodeExpr*>(
-                                 new AstConst{flp, getConstUInt(delayp->rhsp()) + length}));
+        AstDelay* const shiftedp
+            = new AstDelay{flp, new AstConst{flp, getConstUInt(delayp->lhsp()) + length}, true};
+        shiftedp->rhsp(delayp->isUnbounded() ? delayp->rhsp()->cloneTree(false)
+                                             : static_cast<AstNodeExpr*>(new AstConst{
+                                                   flp, getConstUInt(delayp->rhsp()) + length}));
         AstSExpr* const endp = new AstSExpr{
             flp, sexprp->preExprp() ? sexprp->preExprp()->cloneTree(false) : nullptr, shiftedp,
             condp};
@@ -2397,9 +2398,9 @@ class SvaNfaLowering final {
             // any new write has filled the cache after this reset.
             if (!vtxp->m_isFixedDelayRing && size == 1) {
                 AstVar* const headp = vtxp->datap()->delayRingHeadVarp;
-                clearCountp->addNext(new AstAssignDly{
-                    c.flp, new AstVarRef{c.flp, headp, VAccess::WRITE},
-                    newTypedConstp(c.flp, headp->dtypep(), 0)});
+                clearCountp->addNext(new AstAssignDly{c.flp,
+                                                      new AstVarRef{c.flp, headp, VAccess::WRITE},
+                                                      newTypedConstp(c.flp, headp->dtypep(), 0)});
             }
             updateBodyp = new AstIf{c.flp, clearCondp, clearCountp, updateBodyp};
 
@@ -2744,8 +2745,9 @@ class SvaNfaLowering final {
             // AssertPre samples the property predicate, while disable iff uses its
             // current value in Observed (IEEE 1800-2023 16.12). A compiler temporary
             // keeps that value outside the sampling of the original property operands.
-            AstVar* const disabledp = new AstVar{
-                c.flp, VVarType::MODULETEMP, m_obsClockNames.get("Disabled"), m_modp->findBitDType()};
+            AstVar* const disabledp
+                = new AstVar{c.flp, VVarType::MODULETEMP, m_obsClockNames.get("Disabled"),
+                             m_modp->findBitDType()};
             disabledp->lifetime(VLifetime::STATIC_EXPLICIT);
             m_modp->addStmtsp(disabledp);
             m_modp->addStmtsp(newAssertAlways(
@@ -2764,15 +2766,16 @@ class SvaNfaLowering final {
                 sigs.throughoutRejectp = new AstLogAnd{c.flp, sigs.throughoutRejectp, enabledp()};
             }
             if (sigs.requiredStepRejectp) {
-                sigs.requiredStepRejectp = new AstLogAnd{c.flp, sigs.requiredStepRejectp, enabledp()};
+                sigs.requiredStepRejectp
+                    = new AstLogAnd{c.flp, sigs.requiredStepRejectp, enabledp()};
             }
             if (sigs.threadFailCountp) {
-                sigs.threadFailCountp = addCountp(c.flp, nullptr, sigs.threadFailCountp, enabledp());
+                sigs.threadFailCountp
+                    = addCountp(c.flp, nullptr, sigs.threadFailCountp, enabledp());
             }
             if (sigs.matchCountp) {
-                sigs.matchCountp = gateCheckedCountp(
-                    c.flp, sigs.matchCountp, sigs.matchCountOverflowp,
-                    enabledp());
+                sigs.matchCountp = gateCheckedCountp(c.flp, sigs.matchCountp,
+                                                     sigs.matchCountOverflowp, enabledp());
             }
         }
 
@@ -2913,9 +2916,9 @@ public:
             tickp->lifetime(VLifetime::STATIC_EXPLICIT);
             m_modp->addStmtsp(tickp);
             m_observedClocks.emplace(*senTreep, tickp);
-            AstAssign* const togglep = new AstAssign{
-                flp, new AstVarRef{flp, tickp, VAccess::WRITE},
-                new AstNot{flp, new AstVarRef{flp, tickp, VAccess::READ}}};
+            AstAssign* const togglep
+                = new AstAssign{flp, new AstVarRef{flp, tickp, VAccess::WRITE},
+                                new AstNot{flp, new AstVarRef{flp, tickp, VAccess::READ}}};
             m_modp->addStmtsp(new AstAlwaysObserved{flp, senTreep, togglep});
         } else {
             tickp = it->second;
@@ -3213,9 +3216,8 @@ public:
                    directiveType, scopedValidp, killVarp,     graph};
 
         // Phase 1: Resolve combinational Links.
-        AstNodeExpr* const triggerExprp
-            = isSeqEvent ? new AstConst{flp, AstConst::BitTrue{}}
-                         : V3AssertCommon::assertionOnCond(assertp);
+        AstNodeExpr* const triggerExprp = isSeqEvent ? new AstConst{flp, AstConst::BitTrue{}}
+                                                     : V3AssertCommon::assertionOnCond(assertp);
         resolveLinks(c, triggerExprp, countMatches);
         VL_DO_DANGLING(triggerExprp->deleteTree(), triggerExprp);
 
@@ -3296,7 +3298,8 @@ class AssertNfaVisitor final : public VNVisitor {
     SvaNfaLowering* m_loweringp = nullptr;  // NFA-to-hardware lowering engine
     AstSenTree* m_sampledValueClockp = nullptr;  // Inherited clock during scoped attachment
     V3UniqueNames m_propTempNames{"__VnfaSampled"};  // Hoisted $sampled(propp) temps
-    V3UniqueNames m_failCountNames{"__VnfaFailCount"};  // Rejected attempts at the evaluation clock
+    V3UniqueNames m_failCountNames{
+        "__VnfaFailCount"};  // Rejected attempts at the evaluation clock
 
     template <typename T_Node>
     void visitSampledValue(T_Node* const nodep) {
@@ -3493,9 +3496,7 @@ class AssertNfaVisitor final : public VNVisitor {
         if (splitsImplicationPasssp(assertp, parts)) {
             // A simple antecedent can pass vacuously while older attempts pass or fail.
             // Match counts belong only to the nonvacuous part of the pass action.
-            if (!matchCountp) {
-                propp->matchCountp(new AstConst{flp, AstConst::BitFalse{}});
-            }
+            if (!matchCountp) { propp->matchCountp(new AstConst{flp, AstConst::BitFalse{}}); }
             splitImplicationPassActions(assertAssertp, parts);
         }
         if (threadFailCountp) {
@@ -3676,8 +3677,7 @@ class AssertNfaVisitor final : public VNVisitor {
         exprp->foreach([&](AstMemberRef* memberp) {
             const AstVarRef* const fromp = VN_CAST(memberp->fromp(), VarRef);
             if (fromp && fromp->varp() == instp) {
-                statics.emplace_back(memberp, new AstVarRef{
-                    flp, memberp->varp(), VAccess::READ});
+                statics.emplace_back(memberp, new AstVarRef{flp, memberp->varp(), VAccess::READ});
             }
         });
         exprp->foreach([&](AstNodeVarRef* refp) {
@@ -3687,8 +3687,8 @@ class AssertNfaVisitor final : public VNVisitor {
         });
         for (const auto& pair : statics) {
             AstNodeExpr* const refp = pair.first;
-            AstVar* const sampledVarp = new AstVar{
-                flp, VVarType::MODULETEMP, m_attemptNames.get("Sample"), refp->dtypep()};
+            AstVar* const sampledVarp = new AstVar{flp, VVarType::MODULETEMP,
+                                                   m_attemptNames.get("Sample"), refp->dtypep()};
             sampledVarp->lifetime(VLifetime::STATIC_EXPLICIT);
             m_staticModp->addStmtsp(sampledVarp);
             AstNodeExpr* const replacementp = methodScopeRef(flp, sampledVarp);
@@ -3700,9 +3700,8 @@ class AssertNfaVisitor final : public VNVisitor {
             pushDeletep(refp);
             m_staticModp->addStmtsp(new AstAlways{
                 flp, VAlwaysKwd::ALWAYS, clockp->cloneTree(false),
-                new AstAssignDly{
-                    flp, new AstVarRef{flp, sampledVarp, VAccess::WRITE},
-                    new AstSampled{flp, pair.second, pair.second->dtypep(), true}}});
+                new AstAssignDly{flp, new AstVarRef{flp, sampledVarp, VAccess::WRITE},
+                                 new AstSampled{flp, pair.second, pair.second->dtypep(), true}}});
         }
         return exprp;
     }
@@ -3716,8 +3715,9 @@ class AssertNfaVisitor final : public VNVisitor {
         AstImplication* const implp = VN_CAST(propBodyp, Implication);
         SvaNfaBuilder::FixedChecks antecedent, consequent;
         AstSenItem* const sensesp = specp->sensesp() ? specp->sensesp()
-                                  : m_defaultClockingp ? m_defaultClockingp->sentreep()->sensesp()
-                                                      : nullptr;
+                                    : m_defaultClockingp
+                                        ? m_defaultClockingp->sentreep()->sensesp()
+                                        : nullptr;
         if (!sensesp) return;  // V3AssertPre diagnoses the missing clock.
         if ((implp && !SvaNfaBuilder::methodChecks(implp->lhsp(), antecedent))
             || !SvaNfaBuilder::methodChecks(implp ? implp->rhsp() : propBodyp, consequent)) {
@@ -3748,7 +3748,9 @@ class AssertNfaVisitor final : public VNVisitor {
             new AstFireEvent{flp, new AstVarRef{flp, eventp, VAccess::WRITE}, false}});
         const auto wait = [&](unsigned ticks) -> AstNodeStmt* {
             AstEventControl* const waitp = new AstEventControl{
-                flp, new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_EVENT, methodScopeRef(flp, eventp)}},
+                flp,
+                new AstSenTree{
+                    flp, new AstSenItem{flp, VEdgeType::ET_EVENT, methodScopeRef(flp, eventp)}},
                 nullptr};
             if (ticks > 1) waitp->countp(new AstConst{flp, ticks});
             return waitp;
@@ -3780,8 +3782,9 @@ class AssertNfaVisitor final : public VNVisitor {
         AstBegin* const bodyp = new AstBegin{flp, m_attemptNames.get(""), nullptr, true};
         bodyp->addStmtsp(new AstIf{flp, new AstNot{flp, triggeredp}, wait(1)});
         AstNodeExpr* const disablep = specp->disablep() ? specp->disablep()->unlinkFrBack()
-                                      : m_defaultDisablep ? m_defaultDisablep->condp()->cloneTreePure(false)
-                                                          : nullptr;
+                                      : m_defaultDisablep
+                                          ? m_defaultDisablep->condp()->cloneTreePure(false)
+                                          : nullptr;
         if (disablep) {
             if (stmtp->exists([](const AstEventControl*) { return true; })) {
                 // Cancel throughout the evaluation interval, even between property clocks.
@@ -3870,7 +3873,7 @@ class AssertNfaVisitor final : public VNVisitor {
         // previous sample when the remaining suffix operands are evaluated.
         if (deferClock) senTreep = m_loweringp->observedClockp(senTreep);
         SvaGraph graph;
-        SvaNfaBuilder builder{graph, m_modp, senTreep, m_propTempNames,
+        SvaNfaBuilder builder{graph,      m_modp,     senTreep,         m_propTempNames,
                               isCoverSeq, isSeqEvent, coverp != nullptr};
 
         if (AstNodeExpr* const normalizedp = builder.fixedCompoundPropertyp(seqBodyp)) {
@@ -3902,7 +3905,8 @@ class AssertNfaVisitor final : public VNVisitor {
             return;
         }
         AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
-        const bool countsActions = coverp || (assertAssertp && (assertAssertp->passsp() || negated));
+        const bool countsActions
+            = coverp || (assertAssertp && (assertAssertp->passsp() || negated));
         const bool splitImplicationPasssp = splitsImplicationPasssp(assertp, parts);
         const bool simpleAntecedent
             = !parts.hasImplication || canSplitImplicationPassActions(parts);
@@ -3931,7 +3935,8 @@ class AssertNfaVisitor final : public VNVisitor {
 
         // A terminal expiration and an earlier required step can reject different
         // starts on the same clock, including when only a failure action is present.
-        const bool linearFailures = simpleAntecedent && builder.countLinearAttempts(seqBodyp, true);
+        const bool linearFailures
+            = simpleAntecedent && builder.countLinearAttempts(seqBodyp, true);
         const bool needsThreadFailReplay
             = (hasFailAction && (!parts.hasImplication || (!negated && linearFailures)))
               || (countAttempts && negated);
@@ -3940,10 +3945,9 @@ class AssertNfaVisitor final : public VNVisitor {
             propp->sensesp()->unlinkFrBackWithNext()->deleteTree();
             propp->addSensesp(senTreep->sensesp()->cloneTree(true));
         }
-        auto signals
-            = m_loweringp->lower(assertp, graph, senTreep, result.finalCondp, disableExprp,
-                                 needsThreadFailReplay, needsThreadFailReplay && (!negated || countAttempts),
-                                 countMatches, countTerminalFail);
+        auto signals = m_loweringp->lower(
+            assertp, graph, senTreep, result.finalCondp, disableExprp, needsThreadFailReplay,
+            needsThreadFailReplay && (!negated || countAttempts), countMatches, countTerminalFail);
         AstNodeExpr* matchExprp = nullptr;
         AstNodeExpr* const outputExprp = m_loweringp->assembleResult(
             assertp, negated, result.finalCondp, signals, needMatch ? &matchExprp : nullptr);

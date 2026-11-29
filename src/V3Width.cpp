@@ -833,7 +833,8 @@ class WidthVisitor final : public VNVisitor {
             AstNodeExpr* const secondp = elseFirst ? nodep->thenp() : nodep->elsep();
             userIterateAndNext(secondp, WidthVP{VN_IS(secondp, EmptyQueue) ? firstp->dtypep()
                                                                            : m_vup->dtypeNullp(),
-                                               PRELIM}.p());
+                                                PRELIM}
+                                            .p());
             // Calculate width of this expression.
             // First call (prelim()) m_vup->width() is probably zero, so we'll return
             //  the size of this subexpression only.
@@ -2257,8 +2258,9 @@ class WidthVisitor final : public VNVisitor {
             V3Const::constifyParamsEdit(limitp);
             const AstConst* const valuep
                 = VN_CAST(isLimit ? nodep->limitp() : nodep->thresholdp(), Const);
-            if (valuep && (valuep->isDouble() ? valuep->num().toDouble() < 0
-                                              : valuep->isSigned() && valuep->num().isNegative())) {
+            if (valuep
+                && (valuep->isDouble() ? valuep->num().toDouble() < 0
+                                       : valuep->isSigned() && valuep->num().isNegative())) {
                 valuep->v3error("Timing check limit and threshold must be nonnegative");
             }
         }
@@ -5506,7 +5508,8 @@ class WidthVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return true;
         }
-        if (member == "start" || member == "stop" || member == "option" || member == "type_option") {
+        if (member == "start" || member == "stop" || member == "option"
+            || member == "type_option") {
             // Continuing as the covergroup's member of the same name avoids another error
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: " << AstNode::prettyNameQ(member)
                                                          << " of coverpoint or cross "
@@ -5517,10 +5520,10 @@ class WidthVisitor final : public VNVisitor {
             const bool coverageQuery = member == "get_inst_coverage" || member == "get_coverage";
             if (coverageQuery && callp && callp->argsp()) {
                 // The covered and total bins (19.8), which the copy would never assign
-                callp->argsp()->v3warn(E_UNSUPPORTED,
-                                       "Unsupported: arguments of " << AstNode::prettyNameQ(member)
-                                                                   << " of coverpoint or cross "
-                                                                   << nodep->prettyNameQ());
+                callp->argsp()->v3warn(E_UNSUPPORTED, "Unsupported: arguments of "
+                                                          << AstNode::prettyNameQ(member)
+                                                          << " of coverpoint or cross "
+                                                          << nodep->prettyNameQ());
             }
             if (coverageQuery && !m_memberMap.findMember(classp, methodName)) {
                 AstFunc* const funcp
@@ -6459,7 +6462,8 @@ class WidthVisitor final : public VNVisitor {
         userIterate(argp->exprp(), WidthVP{SELF, BOTH}.p());
         AstNodeDType* const dtypep = argp->exprp()->dtypep()->skipRefToEnump();
         if (dtypep->isAggregateType()) {
-            argp->v3error("Generic mailbox message must have a singular type (IEEE 1800-2023 15.4)");
+            argp->v3error(
+                "Generic mailbox message must have a singular type (IEEE 1800-2023 15.4)");
             return prototypep;
         }
         size_t tag = 0;
@@ -6468,7 +6472,8 @@ class WidthVisitor final : public VNVisitor {
             if (dtypep->matchingDType(otherp)) break;
             if (!VN_IS(dtypep, EnumDType) && !VN_IS(otherp, EnumDType)
                 && dtypep->isIntegralOrPacked() && otherp->isIntegralOrPacked()
-                && isEquivalentDType(dtypep, otherp)) break;
+                && isEquivalentDType(dtypep, otherp))
+                break;
         }
         AstVar* const payloadsp = VN_AS(m_memberMap.findMember(classp, "m_payloads"), Var);
         if (tag == m_mailboxQueues.size()) {
@@ -6482,7 +6487,8 @@ class WidthVisitor final : public VNVisitor {
         // Keep ref formals exact even when the FIFO stores an equivalent packed type.
         const auto id = m_mailboxMethodTypes.emplace(dtypep, m_mailboxMethodTypes.size());
         const string name = prototypep->name() + "__Vmessage" + cvtToStr(id.first->second);
-        if (AstNodeFTask* const foundp = VN_CAST(m_memberMap.findMember(classp, name), NodeFTask)) {
+        if (AstNodeFTask* const foundp
+            = VN_CAST(m_memberMap.findMember(classp, name), NodeFTask)) {
             return foundp;
         }
         AstNodeFTask* const newp = prototypep->cloneTree(false);
@@ -9287,9 +9293,8 @@ class WidthVisitor final : public VNVisitor {
                 // 7.7, 35.6). The element type must still match the fixed-size formal.
                 if (!actualp->subDTypep()->skipRefp()->similarDType(
                         portDtypep->subDTypep()->skipRefp())) {
-                    pinp->v3error(
-                        "Incompatible element types in DPI array argument"
-                        << warnDTypes(pinp, actualp, portDtypep, "Argument", "Parameter"));
+                    pinp->v3error("Incompatible element types in DPI array argument" << warnDTypes(
+                                      pinp, actualp, portDtypep, "Argument", "Parameter"));
                 }
             } else {
                 pinp->v3warn(E_UNSUPPORTED, "Argument is not an unpacked array while parameter "
@@ -9313,7 +9318,8 @@ class WidthVisitor final : public VNVisitor {
             AstClass* const classp = m_containingClassFinder.find(nodep->taskp());
             if (classp && classp->name() == "mailbox_generic"
                 && getItemPackage(classp) == v3Global.rootp()->stdPackagep()) {
-                AstNodeFTask* const ftaskp = specializeMailboxMethod(classp, nodep, nodep->taskp());
+                AstNodeFTask* const ftaskp
+                    = specializeMailboxMethod(classp, nodep, nodep->taskp());
                 nodep->taskp(ftaskp);
                 nodep->name(ftaskp->name());
             }

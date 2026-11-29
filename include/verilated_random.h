@@ -1034,7 +1034,8 @@ public:
     template <typename T, size_t N>
     std::string rowSizeTerm(const char* name, int32_t index, VlQueue<T, N>& row, bool enabled) {
         if (!m_rowPhase || !enabled) return "(_ bv" + std::to_string(row.size()) + " 32)";
-        const std::string& key = m_rowNames.emplace(&row, name + std::to_string(index)).first->second;
+        const std::string& key
+            = m_rowNames.emplace(&row, name + std::to_string(index)).first->second;
         auto& state = m_rowSizes[key];
         if (!state) {
             state = std::make_shared<RowSize>(

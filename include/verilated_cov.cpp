@@ -373,9 +373,8 @@ public:
             bool hasWeight = false;
             const VlCoverpointIf* const cgp = itemp->m_coverItemp;
             const std::string dynamicWeight
-                = itemp->m_weightFuncp
-                      ? std::to_string(itemp->m_weightFuncp(itemp->m_coverItemp))
-                      : std::string{};
+                = itemp->m_weightFuncp ? std::to_string(itemp->m_weightFuncp(itemp->m_coverItemp))
+                                       : std::string{};
             if (m_forcePerInstance) per_instance = true;
 
             for (int i = 0; i < VerilatedCovConst::MAX_KEYS; ++i) {

@@ -471,7 +471,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
 
     // Lend live instance options for coverage computation and database metadata.
     void lendItemOptions(FileLine* fl, AstNodeFuncCovItem* itemp, AstVar* itemVarp,
-                        AstNode* optionsp) {
+                         AstNode* optionsp) {
         FileLine* weightFl = fl;
         for (AstNode* const nodep : VNList<AstNode>{optionsp}) {
             const AstCoverOption* const optp = VN_AS(nodep, CoverOption);
@@ -496,18 +496,18 @@ class FunctionalCoverageVisitor final : public VNVisitor {
     }
 
     void generateItemOptions(FileLine* fl, AstNodeFuncCovItem* itemp, AstVar* itemVarp,
-                            AstNode* optionsp) {
+                             AstNode* optionsp) {
         for (AstNode* const nodep : VNList<AstNode>{optionsp}) {
             const AstCoverOption* const optp = VN_AS(nodep, CoverOption);
             const bool comment
                 = optp->optType() == VCoverOptionType::COMMENT && !optp->typeOption();
             if (!comment && !(optp->optType() == VCoverOptionType::WEIGHT)) continue;
             if (!optp->typeOption()) {
-                m_constructorp->addStmtsp(new AstAssign{
-                    fl,
-                    newOptionSel(fl, itemp->optionVarp(), comment ? "comment" : "weight",
-                                 VAccess::WRITE),
-                    optp->valuep()->cloneTree(false)});
+                m_constructorp->addStmtsp(
+                    new AstAssign{fl,
+                                  newOptionSel(fl, itemp->optionVarp(),
+                                               comment ? "comment" : "weight", VAccess::WRITE),
+                                  optp->valuep()->cloneTree(false)});
             } else if (m_cgMayMerge) {
                 // V3Width left type_option.weight a non-negative constant
                 m_constructorp->addStmtsp(itemCall(fl, itemVarp, VCMethod::COVERGROUP_TYPE_WEIGHT,
@@ -796,9 +796,9 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             const bool single
                 = isSizedArray(binp) && !binp->binsType().binIsNormal() && !binWith(binp);
             binp->v3warn(COVERIGN,
-                         "Unsupported: " << (binWith(binp) ? "'with' filter of wildcard '"
-                                            : binp->user1() ? "constructor-dependent wildcard '"
-                                                            : "sized wildcard array '")
+                         "Unsupported: " << (binWith(binp)   ? "'with' filter of wildcard '"
+                                             : binp->user1() ? "constructor-dependent wildcard '"
+                                                             : "sized wildcard array '")
                                          << binp->binsType().verilogKwd()
                                          << "' of more than --coverage-max-bins of "
                                          << v3Global.opt.coverageMaxBins()
@@ -2004,7 +2004,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             = m_sizedNames.get(sanitizeGeneratedName(coverpointp->name() + "__" + binp->name()));
         // The count, and whether it is positive; one of a filter's scalar bin, or bin per value
         std::vector<AstNodeExpr*> args{ctext(fl, binp->binsType().binSetEnum())};
-        const VCMethod finishMethod = binp->user1() ? VCMethod::COVERGROUP_UNFILTERED_FINISH
+        const VCMethod finishMethod = binp->user1()   ? VCMethod::COVERGROUP_UNFILTERED_FINISH
                                       : binWith(binp) ? VCMethod::COVERGROUP_WITH_FINISH
                                                       : VCMethod::COVERGROUP_SIZED_FINISH;
         if (binp->user1()) {
@@ -2267,8 +2267,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         const auto ref = [&](AstVar* varp, VAccess access = VAccess::READ) {
             return new AstVarRef{fl, varp, access};
         };
-        blockp->addStmtsp(
-            new AstAssign{fl, ref(lop, VAccess::WRITE), bound(lowp, domain.lo)});
+        blockp->addStmtsp(new AstAssign{fl, ref(lop, VAccess::WRITE), bound(lowp, domain.lo)});
         blockp->addStmtsp(
             new AstAssign{fl, ref(hip, VAccess::WRITE), irp ? bound(highp, domain.hi) : ref(lop)});
         AstConst* const minp = new AstConst{fl, domain.lo};
@@ -2747,9 +2746,8 @@ class FunctionalCoverageVisitor final : public VNVisitor {
 
         for (AstNode* const valp : itemp->valuespList()) {
             const AstInsideRange* const rangep = VN_CAST(valp, InsideRange);
-            const auto validBound = [](AstNode* boundp) {
-                return VN_IS(boundp, Const) || VN_IS(boundp, Unbounded);
-            };
+            const auto validBound
+                = [](AstNode* boundp) { return VN_IS(boundp, Const) || VN_IS(boundp, Unbounded); };
             if (rangep ? !validBound(rangep->lhsp()) || !validBound(rangep->rhsp())
                        : !VN_IS(valp, Const)) {
                 valp->v3error("Non-constant expression in transition bin; "
@@ -2971,8 +2969,8 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             bool holds = false;
             for (AstNode* const valuep : itemp->valuespList()) {
                 CrossValueRange range{valuep, resolveWidth(valuep, exprp)};
-                holds
-                    = !resolveValue(valuep, exprp, true, wildcard, range) || !crossRangeEmpty(range);
+                holds = !resolveValue(valuep, exprp, true, wildcard, range)
+                        || !crossRangeEmpty(range);
                 if (holds) break;
             }
             if (!holds) {
@@ -2990,7 +2988,8 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         if (bin.binp->transp()) {
             // IEEE 1800-2023 19.6.1: binsof uses the last value of each transition that can match.
             for (AstNode* const setp : bin.binp->transpList()) {
-                if (!transitionPossible(VN_AS(setp, CoverTransSet), exprp, bin.binp->isWildcard())) continue;
+                if (!transitionPossible(VN_AS(setp, CoverTransSet), exprp, bin.binp->isWildcard()))
+                    continue;
                 AstCoverTransItem* lastp = VN_AS(setp, CoverTransSet)->itemsp();
                 while (lastp->nextp()) lastp = VN_AS(lastp->nextp(), CoverTransItem);
                 for (AstNode* const valuep : lastp->valuespList()) { values.push_back(valuep); }
@@ -4042,13 +4041,14 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             const std::string page
                 = VIdProtect::protectIf("v_covergroup/" + m_covergroupName, prot);
             m_constructorp->addStmtsp(
-                itemCall(
-                    fl, cxVarp, VCMethod::COVERGROUP_REGISTER_BINS,
-                    {ctext(fl, "vlSymsp->_vm_contextp__->coveragep()"), ctext(fl, quoted(page)),
-                     cnum(fl, itemWeight(crossp->optionsp(), m_cgMergeInstances)), cnum(fl, m_cgTypeWeight),
-                     m_cgMergeInstances
-                         ? static_cast<AstNodeExpr*>(new AstConst{fl, AstConst::BitTrue{}})
-                         : static_cast<AstNodeExpr*>(new AstConst{fl, AstConst::BitFalse{}})})
+                itemCall(fl, cxVarp, VCMethod::COVERGROUP_REGISTER_BINS,
+                         {ctext(fl, "vlSymsp->_vm_contextp__->coveragep()"),
+                          ctext(fl, quoted(page)),
+                          cnum(fl, itemWeight(crossp->optionsp(), m_cgMergeInstances)),
+                          cnum(fl, m_cgTypeWeight),
+                          m_cgMergeInstances
+                              ? static_cast<AstNodeExpr*>(new AstConst{fl, AstConst::BitTrue{}})
+                              : static_cast<AstNodeExpr*>(new AstConst{fl, AstConst::BitFalse{}})})
                     ->makeStmt());
         }
 
@@ -4295,18 +4295,19 @@ class FunctionalCoverageVisitor final : public VNVisitor {
     // Generate the requested coverpoint and cross queries. Type coverage uses the registry
     // across instances, while instance coverage uses the item runtime when present.
     void generateItemCoverage(const AstNodeFuncCovItem* itemp, AstVar* varp, AstNode* optionsp) {
-        if (AstFunc* const typeFuncp = VN_CAST(
-                m_memberMap.findMember(m_covergroupp, itemp->name() + "__DOT__get_coverage"), Func)) {
+        if (AstFunc* const typeFuncp
+            = VN_CAST(m_memberMap.findMember(m_covergroupp, itemp->name() + "__DOT__get_coverage"),
+                      Func)) {
             FileLine* const fl = typeFuncp->fileline();
             const string hier = VIdProtect::protectWordsIf(m_covergroupName + "." + itemp->name(),
-                                                          v3Global.opt.protectIds());
+                                                           v3Global.opt.protectIds());
             AstCMethodHard* const callp
                 = registryCoverageCall(fl, VCMethod::COVERGROUP_TYPE_ITEM_COVERAGE);
             callp->addPinsp(ctext(fl, quoted(hier)));
             callp->addPinsp(cnum(fl, itemWeight(optionsp, true)));
             callp->addPinsp(newOptionSel(fl, optionVar(true), "merge_instances", VAccess::READ));
-            typeFuncp->addStmtsp(new AstAssign{
-                fl, new AstVarRef{fl, typeFuncp->fvarp(), VAccess::WRITE}, callp});
+            typeFuncp->addStmtsp(
+                new AstAssign{fl, new AstVarRef{fl, typeFuncp->fvarp(), VAccess::WRITE}, callp});
             if (varp) {
                 m_constructorp->addStmtsp(
                     itemCall(fl, varp, VCMethod::COVERGROUP_TRACK_TYPE_COVERAGE)->makeStmt());

@@ -1779,9 +1779,9 @@ void V3Force::forceAndAssignAll(AstNetlist* nodep) {
                 AstVar* const varp = targetp->varp();
                 UASSERT_OBJ(varp->forceEnVarp() && varp->forceValVarp(), varp,
                             "Missing force controls");
-                vscp->scopep()->addForceAliasp(new AstForceAliasInfo{
-                    vscp->fileline(), vscp->varp(), varp->forceEnVarp(), varp->forceValVarp(),
-                    targetp->scopep()});
+                vscp->scopep()->addForceAliasp(
+                    new AstForceAliasInfo{vscp->fileline(), vscp->varp(), varp->forceEnVarp(),
+                                          varp->forceValVarp(), targetp->scopep()});
             }
             vscp->forceTargetp(nullptr);
         }

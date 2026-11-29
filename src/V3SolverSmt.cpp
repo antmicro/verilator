@@ -1136,8 +1136,9 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         if (!randModeArrayp && useCurrent) {
             UASSERT_OBJ(m_randModeVarp, varp, "No rand_mode array for current class");
-            randModeArrayp = new AstVarRef{varp->fileline(), VN_AS(m_randModeVarp->user2p(), NodeModule),
-                                          m_randModeVarp, VAccess::READ};
+            randModeArrayp
+                = new AstVarRef{varp->fileline(), VN_AS(m_randModeVarp->user2p(), NodeModule),
+                                m_randModeVarp, VAccess::READ};
         }
         if (randModeArrayp) {
             AstDynArraySel* const atp = new AstDynArraySel{
@@ -1197,9 +1198,9 @@ class ConstraintExprVisitor final : public VNVisitor {
     void setRandMode(AstVar* const varp, AstMemberRef* const memberRefp,
                      const std::string& smtName, const RandomizeMode& randMode,
                      AstBegin* const initp) {
-        AstNodeExpr* const namep = m_nestedAccessp
-                                       ? m_nestedAccessp->cloneName()
-                                       : new AstSFormatF{varp->fileline(), smtName, false, nullptr};
+        AstNodeExpr* const namep
+            = m_nestedAccessp ? m_nestedAccessp->cloneName()
+                              : new AstSFormatF{varp->fileline(), smtName, false, nullptr};
         if (AstIf* const ifp = newRandModeUpdate(varp, memberRefp, namep, randMode)) {
             addRegistrationStmt(ifp, initp);
         }
@@ -1270,7 +1271,8 @@ class ConstraintExprVisitor final : public VNVisitor {
 
     void createWriteVarForClassFields(AstClass* const elemClassp, AstNodeExpr* const objectp,
                                       AstSFormatF* const objectNamep, AstVar* const varp,
-                                      AstMemberRef* const arrayMemberp, AstIf* const ifNonNullp) const {
+                                      AstMemberRef* const arrayMemberp,
+                                      AstIf* const ifNonNullp) const {
         FileLine* const fl = varp->fileline();
         for (const AstClass* cp = elemClassp; cp;
              cp = cp->extendsp() ? cp->extendsp()->classp() : nullptr) {
@@ -1300,8 +1302,8 @@ class ConstraintExprVisitor final : public VNVisitor {
                 writeVarp->addPinsp(memberRefp);
                 writeVarp->addPinsp(
                     new AstConst{fl, AstConst::Unsized64{}, static_cast<uint64_t>(memberWidth)});
-                AstSFormatF* const namep = new AstSFormatF{
-                    fl, "%s." + memberVarp->name(), false, objectNamep->cloneTree(false)};
+                AstSFormatF* const namep = new AstSFormatF{fl, "%s." + memberVarp->name(), false,
+                                                           objectNamep->cloneTree(false)};
                 writeVarp->addPinsp(namep);
                 writeVarp->addPinsp(
                     new AstConst{fl, AstConst::Unsized64{}, static_cast<uint64_t>(dimensions)});
@@ -1321,8 +1323,8 @@ class ConstraintExprVisitor final : public VNVisitor {
                 }
                 if (randMode.usesMode && arrayMemberp) {
                     // The array's mode belongs to the owning sub-object, not this generator.
-                    ifNonNullp->addThensp(newRandModeUpdate(
-                        varp, arrayMemberp, namep->cloneTree(false), randMode));
+                    ifNonNullp->addThensp(
+                        newRandModeUpdate(varp, arrayMemberp, namep->cloneTree(false), randMode));
                 }
             }
         }
@@ -1388,8 +1390,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             FileLine* const fl = memberRefp->fileline();
             AstNodeExpr* presentp = nullptr;
             for (AstNodeExpr* p = memberRefp->fromp(); p;) {
-                AstNodeExpr* const checkp = new AstNeq{
-                    fl, p->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+                AstNodeExpr* const checkp
+                    = new AstNeq{fl, p->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
                 presentp = presentp ? new AstLogAnd{fl, checkp, presentp} : checkp;
                 const AstMemberRef* const parentp = VN_CAST(p, MemberRef);
                 p = parentp ? parentp->fromp() : nullptr;
@@ -1583,18 +1585,17 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstNodeExpr* const eqp = new AstEq{fl, newIndex32p(nodep->bitp()->unlinkFrBack()),
                                                new AstVarRef{fl, loopVarp, VAccess::READ}};
             eqp->user1(true);
-            AstNodeExpr* const elemp
-                = newSel(fl, nodep->fromp()->unlinkFrBack(), new AstVarRef{fl, loopVarp, VAccess::READ});
+            AstNodeExpr* const elemp = newSel(fl, nodep->fromp()->unlinkFrBack(),
+                                              new AstVarRef{fl, loopVarp, VAccess::READ});
             AstNodeExpr* const termp = new AstCond{
                 fl, eqp, elemp, new AstConst{fl, AstConst::WidthedValue{}, nodep->width(), 0}};
             termp->user1(true);
             AstVar* const textVarp = newTextVarp(nodep);
-            AstStmtExpr* const appendp = newTermAppendp(
-                fl, textVarp, VN_AS(iterateSubtreeReturnEdits(termp), NodeExpr));
-            nodep->replaceWith(
-                newTextBuildp(fl, textVarp, "", new AstForeach{fl, headerp, appendp},
-                              newTextApplyp(fl, textVarp, "bvor",
-                                            "(_ bv0 " + cvtToStr(nodep->width()) + ")")));
+            AstStmtExpr* const appendp
+                = newTermAppendp(fl, textVarp, VN_AS(iterateSubtreeReturnEdits(termp), NodeExpr));
+            nodep->replaceWith(newTextBuildp(
+                fl, textVarp, "", new AstForeach{fl, headerp, appendp},
+                newTextApplyp(fl, textVarp, "bvor", "(_ bv0 " + cvtToStr(nodep->width()) + ")")));
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
         } else if (indexIsRand) {
             nodep->v3warn(E_UNSUPPORTED,
@@ -1773,7 +1774,8 @@ class ConstraintExprVisitor final : public VNVisitor {
                 // If randc, also emit markRandc() for cyclic tracking
                 if (varp->isRandC()) markRandc(varp, smtName, initp);
             } else if (isClassRefArray) {
-                createSolverArrayHandle(varp, elemClassRefDtp, classOrPackagep, smtName, memberRefp);
+                createSolverArrayHandle(varp, elemClassRefDtp, classOrPackagep, smtName,
+                                        memberRefp);
             } else {
                 createSolverVarHandle(varp, structSelOrCMeth, isGlobalConstrained, foreignStatic,
                                       randMode, memberRefp, smtName, classOrPackagep, classp,
@@ -2415,9 +2417,9 @@ class ConstraintExprVisitor final : public VNVisitor {
             // array's native default when a state index selects a missing entry.
             AstNodeSel* const readp = origp->cloneTreePure(false);
             castDerivedMembers(readp);
-            AstCMethodHard* const existsp = new AstCMethodHard{
-                fl, readp->fromp()->cloneTreePure(false), VCMethod::ASSOC_EXISTS,
-                readp->bitp()->cloneTreePure(false)};
+            AstCMethodHard* const existsp
+                = new AstCMethodHard{fl, readp->fromp()->cloneTreePure(false),
+                                     VCMethod::ASSOC_EXISTS, readp->bitp()->cloneTreePure(false)};
             existsp->dtypeSetBit();
             VNRelinker relinker;
             newp->unlinkFrBack(&relinker);
@@ -2616,8 +2618,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             m_deferRandModeHoist = true;
             iterateChildren(nodep);
         }
-        AstSFormatF* const newp = new AstSFormatF{
-            nodep->fileline(), "%s." + nodep->name(), false, nodep->fromp()->unlinkFrBack()};
+        AstSFormatF* const newp = new AstSFormatF{nodep->fileline(), "%s." + nodep->name(), false,
+                                                  nodep->fromp()->unlinkFrBack()};
         const bool derived = castDerivedReceiver(origp);
         castDerivedMembers(origp->fromp());
         unsigned selections = 0;
@@ -3377,8 +3379,9 @@ class ConstraintExprVisitor final : public VNVisitor {
             callp->add(new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp,
                                      VAccess::READWRITE});
             AstMemberRef* const memberp = VN_CAST(basep, MemberRef);
-            const std::string rowName = memberp ? SmtUtil::sizeVarName(memberp)
-                                                : SmtUtil::sizeVarName(VN_AS(basep, VarRef)->varp());
+            const std::string rowName = memberp
+                                            ? SmtUtil::sizeVarName(memberp)
+                                            : SmtUtil::sizeVarName(VN_AS(basep, VarRef)->varp());
             callp->add(".rowSize(\"" + rowName + "_row_\", ");
             AstNodeExpr* const parentp = basep->cloneTree(false);
             if (AstVarRef* const refp = VN_CAST(parentp, VarRef)) refp->access(VAccess::READWRITE);
@@ -3460,8 +3463,8 @@ class ConstraintExprVisitor final : public VNVisitor {
 
             // IEEE 1800-2023 18.5.7.2 orders a reduction after the size of its own array.
             const AstNodeDType* const arrayDtp = nodep->fromp()->dtypep()->skipRefp();
-            if (nodep->fromp()->user1() && (VN_IS(arrayDtp, DynArrayDType)
-                                            || VN_IS(arrayDtp, QueueDType))) {
+            if (nodep->fromp()->user1()
+                && (VN_IS(arrayDtp, DynArrayDType) || VN_IS(arrayDtp, QueueDType))) {
                 const AstNodeExpr* basep = nodep->fromp();
                 while (SmtUtil::isFrontElementSel(basep)) basep = VN_AS(basep, NodeSel)->fromp();
                 std::string name;
@@ -3531,9 +3534,12 @@ class ConstraintExprVisitor final : public VNVisitor {
                 smtOp = "bvand";
                 identity = "#b" + std::string(width, '1');
             } else {
-                if (nodep->method() == VCMethod::ARRAY_R_SUM) smtOp = "bvadd";
-                else if (nodep->method() == VCMethod::ARRAY_R_OR) smtOp = "bvor";
-                else smtOp = "bvxor";
+                if (nodep->method() == VCMethod::ARRAY_R_SUM)
+                    smtOp = "bvadd";
+                else if (nodep->method() == VCMethod::ARRAY_R_OR)
+                    smtOp = "bvor";
+                else
+                    smtOp = "bvxor";
                 identity = "#b" + std::string(width, '0');
             }
 
@@ -3609,8 +3615,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             } else {
                 // Lower each term as an indexed access so the ordinary constraint visitor
                 // registers the array under the correct object path and honors rand_mode.
-                AstNodeExpr* const selp
-                    = newSel(fl, nodep->fromp()->unlinkFrBack(), new AstVarRef{fl, loopVarp, VAccess::READ});
+                AstNodeExpr* const selp = newSel(fl, nodep->fromp()->unlinkFrBack(),
+                                                 new AstVarRef{fl, loopVarp, VAccess::READ});
                 selp->user1(true);
                 bodyp = newTermAppendp(fl, textVarp,
                                        VN_AS(iterateSubtreeReturnEdits(selp), NodeExpr));
@@ -3683,8 +3689,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         for (const auto& connection : tconnects) {
             AstArg* const argp = connection.second;
             if (!argp || !argp->exprp() || !argp->exprp()->user1()) continue;
-            inputs.push_back(VN_AS(iterateSubtreeReturnEdits(argp->exprp()->cloneTree(false)),
-                                   NodeExpr));
+            inputs.push_back(
+                VN_AS(iterateSubtreeReturnEdits(argp->exprp()->cloneTree(false)), NodeExpr));
         }
 
         // Substitute params with args in the return expression.
@@ -3722,8 +3728,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         FileLine* const fl = nodep->fileline();
         AstCExpr* const termp = new AstCExpr{fl};
         termp->dtypep(nodep->findStringDType());
-        termp->add(new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp,
-                                 VAccess::READWRITE});
+        termp->add(
+            new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE});
         termp->add(".functionTerm(");
         termp->add(VN_AS(iterateSubtreeReturnEdits(inlinedp), NodeExpr));
         termp->add(", " + cvtToStr(nodep->width()) + ", {");
@@ -4059,7 +4065,8 @@ class SolverSmtLowering final : public V3SolverLowering {
         const std::string name = SmtUtil::sizeVarName(memberp);
         if (name.empty()) return nullptr;
         for (AstClass* cp = classp; cp; cp = cp->extendsp() ? cp->extendsp()->classp() : nullptr) {
-            if (AstNode* const foundp = m_memberMap.findMember(cp, name)) return VN_AS(foundp, Var);
+            if (AstNode* const foundp = m_memberMap.findMember(cp, name))
+                return VN_AS(foundp, Var);
         }
         AstVar* const sizep
             = new AstVar{memberp->fileline(), VVarType::MEMBER, name, memberp->findIntDType()};
@@ -4088,8 +4095,8 @@ class SolverSmtLowering final : public V3SolverLowering {
         return m_nestedSizeTargets.count(keyp) ? keyp : VN_AS(keyp->user4p(), Var);
     }
     static AstVarRef* newSizeRef(FileLine* fl, AstVar* sizep, bool sourceUse = false) {
-        AstVarRef* const refp = new AstVarRef{fl, VN_AS(sizep->user2p(), NodeModule), sizep,
-                                              VAccess::READ};
+        AstVarRef* const refp
+            = new AstVarRef{fl, VN_AS(sizep->user2p(), NodeModule), sizep, VAccess::READ};
         refp->user1(true);
         refp->user4(sourceUse);
         return refp;
@@ -4707,8 +4714,9 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstMemberRef* const targetp = it != m_nestedSizeTargets.end() ? it->second : nullptr;
         AstVar* const arrVarp = targetp ? targetp->varp() : keyp;
         AstNodeModule* const arrClassp = VN_AS(arrVarp->user2p(), NodeModule);
-        AstNodeExpr* const arrRefp = targetp ? static_cast<AstNodeExpr*>(targetp->cloneTree(false))
-                                             : new AstVarRef{fl, arrClassp, arrVarp, VAccess::READ};
+        AstNodeExpr* const arrRefp = targetp
+                                         ? static_cast<AstNodeExpr*>(targetp->cloneTree(false))
+                                         : new AstVarRef{fl, arrClassp, arrVarp, VAccess::READ};
         AstNodeExpr* modep = newAccessGate(arrRefp, false, randModeVarp, fl);
         if (m_backrefSizeVars.count(phaseSizeVar(keyp))) {
             AstCExpr* const usedp = new AstCExpr{fl};
@@ -5313,14 +5321,15 @@ public:
                 bool wasCreated = false;
                 AstMemberRef* const memberp = VN_CAST(rootExprp, MemberRef);
                 AstVar* const sizeVarp
-                    = memberp ? nestedSizeVar(classp, memberp, wasCreated)
-                              : createOrGetSizeVar(arrVarp, fl, methodp->findIntDType(), wasCreated);
+                    = memberp
+                          ? nestedSizeVar(classp, memberp, wasCreated)
+                          : createOrGetSizeVar(arrVarp, fl, methodp->findIntDType(), wasCreated);
                 if (!sizeVarp) continue;
                 if (resizedArrays.insert(memberp ? sizeVarp : arrVarp)) {
                     capturedTreep->addNext(createSizeGteZeroConstraint(fl, sizeVarp));
-                    AstCMethodHard* const resizep = new AstCMethodHard{
-                        fl, rootExprp->unlinkFrBack(), VCMethod::DYN_RESIZE,
-                        newSizeRef(fl, sizeVarp)};
+                    AstCMethodHard* const resizep
+                        = new AstCMethodHard{fl, rootExprp->unlinkFrBack(), VCMethod::DYN_RESIZE,
+                                             newSizeRef(fl, sizeVarp)};
                     resizep->dtypep(methodp->findVoidDType());
                     resizeStmtsp = AstNode::addNext(resizeStmtsp, new AstStmtExpr{fl, resizep});
                 }
@@ -5597,7 +5606,8 @@ public:
             pushDeletep(methodp);
         }
 
-        lowerDistConstraints(randomizeFuncp, VN_AS(holderp->declsp(), NodeConstraintItem), nullptr);
+        lowerDistConstraints(randomizeFuncp, VN_AS(holderp->declsp(), NodeConstraintItem),
+                             nullptr);
         AstBegin* const setupBlockp = new AstBegin{fl, "__Vsetup_constraints", holderp, true};
         randomizeFuncp->addStmtsp(implementConstraintsClearAll(fl, stdrandp));
         if (!arrays.empty()) {
@@ -5607,9 +5617,10 @@ public:
         }
         randomizeFuncp->addStmtsp(setupBlockp);
         expandUniqueElementList(holderp->declsp());
-        ConstraintExprVisitor{m_hiddenFunctions, m_backrefSizeVars, nullptr, m_memberMap, holderp->declsp(),
-                              setupBlockp, stdrandp, nullptr, m_writtenVars,
-                              &m_uniqueConstraintId, m_uniqueNames, nullptr, &arrays};
+        ConstraintExprVisitor{
+            m_hiddenFunctions, m_backrefSizeVars, nullptr, m_memberMap, holderp->declsp(),
+            setupBlockp, stdrandp, nullptr, m_writtenVars, &m_uniqueConstraintId, m_uniqueNames,
+            nullptr, &arrays};
         SmtUtil::replaceWithLowered(holderp);
 
         AstCExpr* const solverCallp = new AstCExpr{fl};

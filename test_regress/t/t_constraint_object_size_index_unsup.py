@@ -11,7 +11,9 @@ import vltest_bootstrap
 
 test.scenarios('vlt')
 
-test.lint(verilator_flags2=['+define+RANDOM_INDEX'], fails=True, expect_filename=test.golden_filename)
+test.lint(verilator_flags2=['+define+RANDOM_INDEX'],
+          fails=True,
+          expect_filename=test.golden_filename)
 
 if not test.have_solver:
     test.skip("No constraint solver installed")

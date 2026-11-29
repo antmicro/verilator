@@ -729,9 +729,9 @@ class LinkCellsVisitor final : public VNVisitor {
                                     int globalOrigin = 0) {
         const string range = cvtToStr(first) + "_" + cvtToStr(last);
         const string suffix = globalOrigin ? "_g" + cvtToStr(globalOrigin) : "";
-        AstVar* const varp = new AstVar{
-            fl, VVarType::LPARAM, V3Param::BIND_TARGET_PREFIX + range + suffix, VFlagChildDType{},
-            new AstBasicDType{fl, VBasicDTypeKwd::STRING}};
+        AstVar* const varp
+            = new AstVar{fl, VVarType::LPARAM, V3Param::BIND_TARGET_PREFIX + range + suffix,
+                         VFlagChildDType{}, new AstBasicDType{fl, VBasicDTypeKwd::STRING}};
         varp->valuep(new AstConst{fl, AstConst::String{}, name});
         return varp;
     }
@@ -853,9 +853,9 @@ class LinkCellsVisitor final : public VNVisitor {
         if (!walks.empty() || !moduleTarget) {
             if (!walks.empty()) {
                 // V3Param checks that an instance is the target after the generates
-                AstVar* const varp = bindTargetMarker(nodep->fileline(), comps.back().name,
-                                                      m_bindNum + 1, m_bindNum + walks.size(),
-                                                      globalOrigin);
+                AstVar* const varp
+                    = bindTargetMarker(nodep->fileline(), comps.back().name, m_bindNum + 1,
+                                       m_bindNum + walks.size(), globalOrigin);
                 // Keep the validation marker beside the directive when a generate decides
                 // whether it exists. Its first target pin is enabled in that source flavor only.
                 const int origin = generated && !globalOrigin ? m_bindNum + 1 : 0;

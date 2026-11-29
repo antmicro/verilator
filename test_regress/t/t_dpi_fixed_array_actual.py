@@ -14,7 +14,8 @@ test.scenarios('vlt')
 test.compile(verilator_flags2=['--binary'], v_flags2=['t/' + test.name + '.cpp'])
 test.execute()
 test.execute(all_run_flags=['+SHORT'], fails=True, check_finished=False)
-test.file_grep(test.run_log_filename, r'Dynamic array or queue size does not match unpacked array size')
+test.file_grep(test.run_log_filename,
+               r'Dynamic array or queue size does not match unpacked array size')
 
 if test.vlt:
     test.lint(verilator_flags2=['--timing', '+define+BAD_ELEMENT'], fails=True)

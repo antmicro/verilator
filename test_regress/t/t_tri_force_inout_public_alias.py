@@ -11,7 +11,8 @@ import vltest_bootstrap
 
 test.scenarios("vlt")
 
-test.compile(v_flags2=["t/" + test.name + ".cpp"], verilator_flags2=["--binary", "--vpi", "--assert"])
+test.compile(v_flags2=["t/" + test.name + ".cpp"],
+             verilator_flags2=["--binary", "--vpi", "--assert"])
 
 test.execute()
 

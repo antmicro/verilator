@@ -11,7 +11,8 @@ import vltest_bootstrap
 
 test.scenarios('vlt_all')
 
-test.compile(verilator_flags2=['--binary --coverage-line --coverage-branch --trace-vcd --trace-coverage'])
+test.compile(
+    verilator_flags2=['--binary --coverage-line --coverage-branch --trace-vcd --trace-coverage'])
 test.execute(all_run_flags=['+TAKEN', '+verilator+coverage+file+' + test.coverage_filename])
 test.inline_checks()
 

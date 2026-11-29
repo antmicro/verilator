@@ -19,6 +19,7 @@ test.execute(all_run_flags=['+verilator+wno+unsatconstr+1'])
 
 if test.vlt:
     test.lint(verilator_flags2=['--timing', '+define+BAD_HANDLE_INDEX'], fails=True)
-    test.file_grep(test.compile_log_filename, 'Unsupported: Randomization of an index to a non-random variable')
+    test.file_grep(test.compile_log_filename,
+                   'Unsupported: Randomization of an index to a non-random variable')
 
 test.passes()

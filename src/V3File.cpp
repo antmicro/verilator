@@ -39,6 +39,9 @@
 #ifdef HAVE_STAT_NSEC  // i.e. Linux 2.6, from configure
 # define VL_STAT_CTIME_NSEC(stat) ((stat).st_ctim.tv_nsec)  // Nanoseconds
 # define VL_STAT_MTIME_NSEC(stat) ((stat).st_mtim.tv_nsec)  // Nanoseconds
+#elif defined(__APPLE__)
+# define VL_STAT_CTIME_NSEC(stat) ((stat).st_ctimespec.tv_nsec)
+# define VL_STAT_MTIME_NSEC(stat) ((stat).st_mtimespec.tv_nsec)
 #else
 # define VL_STAT_CTIME_NSEC(stat) (0)
 # define VL_STAT_MTIME_NSEC(stat) (0)
@@ -64,6 +67,11 @@ constexpr off_t FILE_HASH_SIZE_MAX = 1 * 1024 * 1024;  // Maxium size file to ha
 
 //######################################################################
 // V3File Internal state
+
+// With whole-second timestamps an in-place edit can leave every stat field unchanged.
+static bool hasCoarseTimes(const struct stat& st) {
+    return VL_STAT_CTIME_NSEC(st) == 0 && VL_STAT_MTIME_NSEC(st) == 0;
+}
 
 class V3FileDependImp final {
     // TYPES
@@ -108,8 +116,10 @@ class V3FileDependImp final {
                     // Not an error... This can occur due to `line directives in the .vpp files
                     UINFO(1, "-Info: File not statable: " << filename());
                 } else {
-                    // For speed, don't hash large files (e.g. verilator_bin)
-                    if (!target() && size() <= FILE_HASH_SIZE_MAX) m_hash.insertFile(filename());
+                    // Large files (e.g. verilator_bin) normally use the metadata fast path.
+                    if (!target() && (size() <= FILE_HASH_SIZE_MAX || hasCoarseTimes(m_stat))) {
+                        m_hash.insertFile(filename());
+                    }
                 }
             }
         }
@@ -290,25 +300,25 @@ bool V3FileDependImp::checkTimes(const string& filename, const string& cmdlineIn
         UINFO(9, " nowSt  s=" << curStat.st_size << " mt=" << curStat.st_mtime
                               << " ct=" << curStat.st_ctime);
 
-        // We'd like this rule:
-        // if (!(curStat.st_size == chkSize
-        //      && curStat.st_mtime == chkMstime) {
-        // However NFS messes us up, as there might be some data outstanding when
-        // we determined the original size.  For safety, we know the creation time
-        // must be within a few second window... call it 20 sec.
-        if (!(curStat.st_size >= chkSize && curStat.st_ino == chkIno
-              && curStat.st_ctime == chkCstime && VL_STAT_CTIME_NSEC(curStat) == chkCnstime
-              && curStat.st_mtime <= (chkMstime + 20)
-              // Not comparing chkMnstime
-              )) {
+        // Input size and modification time must match even on filesystems with coarse ctime.
+        // Output metadata may lag our writes on NFS.
+        const bool matches
+            = chkDir == 'S' ? curStat.st_size == chkSize && curStat.st_mtime == chkMstime
+                                  && VL_STAT_MTIME_NSEC(curStat) == chkMnstime
+                            : curStat.st_size >= chkSize && curStat.st_mtime <= chkMstime + 20;
+        // A metadata-only hit is insufficient for whole-second input timestamps. The
+        // debug switch exercises the metadata path in isolation for skip-identical tests.
+        const bool verifyContents = chkDir == 'S' && !skipHashing && hasCoarseTimes(curStat);
+        if (verifyContents
+            || !(matches && curStat.st_ino == chkIno && curStat.st_ctime == chkCstime
+                 && VL_STAT_CTIME_NSEC(curStat) == chkCnstime)) {
             UINFO(2, "   --check-times: out-of-date "
                          << chkFilename << "; " << curStat.st_size << "=?" << chkSize << " "
                          << curStat.st_ctime << "." << VL_STAT_CTIME_NSEC(curStat) << "=?"
                          << chkCstime << "." << chkCnstime << " " << curStat.st_mtime << "."
                          << VL_STAT_MTIME_NSEC(curStat) << "=?" << chkMstime << "." << chkMnstime);
             if (skipHashing) return false;
-            // We didn't hash target output files, nor large files,
-            // as unlikely to find a match and can be large
+            // Generated outputs and large inputs with precise timestamps have no saved digest.
             if (chkHash == "unhashed") return false;
 
             VHashSha512 curHash;

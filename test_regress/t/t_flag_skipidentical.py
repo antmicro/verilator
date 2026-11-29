@@ -56,4 +56,26 @@ test.setenv('VERILATOR_DEBUG_SKIP_HASH', "")
 test.compile(verilator_flags2=['--stats'])
 check_times()
 
+# Only generate the model here, so successive writes can land in one filesystem tick.
+test.setenv('VERILATOR_DEBUG_SKIP_IDENTICAL', "")
+test.top_filename = test.obj_dir + "/edited.sv"
+
+
+def translate_source(value):
+    with open(test.top_filename, "w", encoding="utf-8") as src:
+        src.write(f"module t(output int value); assign value = {value}; endmodule\n")
+    test.compile(verilator_flags2=['--skip-identical'],
+                 make_main=False,
+                 verilator_make_gmake=False)
+    with open(test.obj_dir + "/" + test.vm_prefix + "__verFiles.dat", encoding="utf-8") as deps:
+        for record in deps:
+            if record.startswith("S ") and record.rstrip().endswith('/edited.sv"'):
+                return record.split('"')[1]
+    test.error("No translation record for edited.sv")
+    return None
+
+
+if translate_source(1) == translate_source(2):
+    test.error("Same-length source edit reused the previous translation")
+
 test.passes()

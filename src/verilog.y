@@ -66,6 +66,21 @@ static void STRENGTH_LIST(AstNode* listp, AstStrengthSpec* specp) {
         assignp->strengthSpecp(specp->backp() ? specp->cloneTree(false) : specp);
     }
 }
+// A literal rail is a strong driver. A resistive MOS switch reduces it to pull.
+static void resistiveMosStrength(AstNode* listp, const char* primitive) {
+    for (AstNode* nodep = listp; nodep; nodep = nodep->nextp()) {
+        if (VN_IS(nodep, Implicit)) continue;
+        AstAssignW* const assignp = VN_AS(VN_AS(nodep, Always)->stmtsp(), AssignW);
+        const AstNodeExpr* const datap = VN_AS(assignp->rhsp(), BufIf1)->rhsp();
+        const AstConst* const railp = VN_CAST(datap, Const);
+        if (!railp || railp->num().width() != 1 || railp->num().isFourState()) {
+            BBUNSUP(datap->fileline(), "Unsupported: " << primitive << " with a non-literal rail");
+        } else {
+            assignp->strengthSpecp(new AstStrengthSpec{datap->fileline(), VStrength::PULL,
+                                                       VStrength::PULL});
+        }
+    }
+}
 //======================================================================
 // Statics (for here only)
 
@@ -5702,8 +5717,8 @@ gateDecl<nodep>:
         |       yTRAN delay_controlE gateUnsupList ';'          { $$ = $3; GATEUNSUP($3, "tran"); }
         |       yRCMOS delay_controlE gateUnsupList ';'         { $$ = $3; GATEUNSUP($3, "rcmos"); }
         |       yCMOS delay_controlE gateUnsupList ';'          { $$ = $3; GATEUNSUP($3, "cmos"); }
-        |       yRNMOS delay_controlE gateUnsupList ';'         { $$ = $3; GATEUNSUP($3, "rmos"); }
-        |       yRPMOS delay_controlE gateUnsupList ';'         { $$ = $3; GATEUNSUP($3, "pmos"); }
+        |       yRNMOS delay_controlE gateBufif1List ';'       { $$ = $3; resistiveMosStrength($3, "rnmos"); DELAY_LIST($3, $2); }
+        |       yRPMOS delay_controlE gateBufif0List ';'       { $$ = $3; resistiveMosStrength($3, "rpmos"); DELAY_LIST($3, $2); }
         |       yRTRAN delay_controlE gateUnsupList ';'         { $$ = $3; GATEUNSUP($3, "rtran"); }
         |       yRTRANIF0 delay_controlE gateUnsupList ';'      { $$ = $3; GATEUNSUP($3, "rtranif0"); }
         |       yRTRANIF1 delay_controlE gateUnsupList ';'      { $$ = $3; GATEUNSUP($3, "rtranif1"); }

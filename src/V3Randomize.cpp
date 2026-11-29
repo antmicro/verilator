@@ -231,7 +231,7 @@ AstNodeExpr* V3Randomize::normalizedArrayIndex(AstNodeExpr* arrayp, AstNodeExpr*
 
 // Rebind a receiver whose concrete type was selected by a virtual constraint.
 AstNodeExpr* V3Randomize::narrowReceiver(VMemberMap& memberMap, AstNodeExpr* fromp,
-                                         AstClass* declarerp) {
+                                         AstClass* declarerp, bool cloneReceiver) {
     if (!declarerp || !fromp || !fromp->dtypep()) return nullptr;
     const AstClassRefDType* const receiverp = VN_CAST(fromp->dtypep()->skipRefp(), ClassRefDType);
     if (!receiverp || receiverp->classp() == declarerp
@@ -249,11 +249,16 @@ AstNodeExpr* V3Randomize::narrowReceiver(VMemberMap& memberMap, AstNodeExpr* fro
         AstCastDynamic* const castp = new AstCastDynamic{
             fl, new AstThisRef{fl, VN_AS(fromp->dtypep()->skipRefp(), ClassRefDType)},
             new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE}};
+        // A failed $cast leaves its destination unchanged. Repeated calls can reuse
+        // the return slot when testing consecutive elements of a handle array.
+        funcp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE},
+                                       new AstConst{fl, AstConst::Null{}}});
         funcp->addStmtsp(castp->makeStmt());
         basep->addMembersp(funcp);
         memberMap.insert(basep, funcp);
     }
-    AstMethodCall* const callp = new AstMethodCall{fl, fromp->unlinkFrBack(), name};
+    AstMethodCall* const callp = new AstMethodCall{
+        fl, cloneReceiver ? fromp->cloneTree(false) : fromp->unlinkFrBack(), name};
     callp->taskp(funcp);
     callp->dtypeFrom(funcp);
     return callp;

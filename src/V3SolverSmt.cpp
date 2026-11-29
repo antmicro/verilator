@@ -2349,7 +2349,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (editFormat(nodep)) return;
         FileLine* const fl = nodep->fileline();
         // Keep a pre-edit clone for the rand_mode hoist below.
-        AstNodeExpr* const origp = nodep->cloneTree(false);
+        AstNodeSel* const origp = nodep->cloneTree(false);
         AstNodeExpr* const bitp = nodep->bitp();
         const AstNodeDType* const keyDtp = bitp->dtypep()->skipRefp();
         const bool keyIsPackedString = VN_IS(bitp, CvtPackString);
@@ -2409,6 +2409,20 @@ class ConstraintExprVisitor final : public VNVisitor {
             }
         }
         if (newp && m_structSel && newp->name() == "(select %s %s)") { newp->name("%s.%s"); }
+        if (newp && origp->dtypep()->skipRefp()->isIntegralOrPacked() && !m_structSel
+            && !m_deferRandModeHoist && !V3Randomize::isRandomIndex(origp->bitp())) {
+            // Only existing keys are randomized (IEEE 1800-2023 18.4). Read the
+            // array's native default when a state index selects a missing entry.
+            AstNodeSel* const readp = origp->cloneTreePure(false);
+            castDerivedMembers(readp);
+            AstCMethodHard* const existsp = new AstCMethodHard{
+                fl, readp->fromp()->cloneTreePure(false), VCMethod::ASSOC_EXISTS,
+                readp->bitp()->cloneTreePure(false)};
+            existsp->dtypeSetBit();
+            VNRelinker relinker;
+            newp->unlinkFrBack(&relinker);
+            relinker.relink(new AstCond{fl, existsp, newp, getConstFormat(readp)});
+        }
         if (!newp || !hoistRandModeOverSelectAndMember(newp, origp)) {
             VL_DO_DANGLING(origp->deleteTree(), origp);
         }

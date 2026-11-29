@@ -480,11 +480,14 @@ class TristateVisitor final : public TristateBaseVisitor {
     VNUser3Allocator<AstVar, AuxAstVar> m_varAux;
 
     struct HierRead final {
+        bool written = false;
         AstVar* disabledp = nullptr;  // Released bits of a hierarchically assigned variable
         AstVar* driveEnp = nullptr;  // Enable produced when resolving a tristate source
         AstVar* senseEnp = nullptr;  // Driven bits observed by a hierarchical reader
     };
     std::map<AstVar*, HierRead> m_hierReads;
+    // Parent wires of a net lifted through inout ports, keyed by its child declaration.
+    std::map<AstVar*, std::vector<std::pair<AstCell*, AstVar*>>> m_liftedParents;
 
     // TYPES
     struct RefStrength final {
@@ -708,6 +711,10 @@ class TristateVisitor final : public TristateBaseVisitor {
             sensep = new AstVar{varp->fileline(), VVarType::MODULETEMP,
                                 varp->name() + "__VhierReadEn", varp->dtypep()};
             findParentModule(varp)->addStmtsp(sensep);
+            const auto it = m_liftedParents.find(varp);
+            if (it != m_liftedParents.end()) {
+                for (const auto& parent : it->second) hierSenseEnablep(parent.second);
+            }
         }
         return sensep;
     }
@@ -3169,6 +3176,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                                                        new AstVarRef{fl, wirep, VAccess::WRITE}};
                         newp->modVarp(varp);
                         instp->addPinsp(newp);
+                        m_liftedParents[varp].emplace_back(instp, wirep);
+                        m_hierReads.emplace(varp, HierRead{});
+                        m_hierReads.emplace(wirep, HierRead{});
                     }
                 }
                 AstVar* actualp = nullptr;
@@ -3317,11 +3327,25 @@ class TristateVisitor final : public TristateBaseVisitor {
             const HierRead& read = entry.second;
             if (!read.senseEnp) continue;
             FileLine* const fl = varp->fileline();
+            const auto it = m_liftedParents.find(varp);
+            if (it != m_liftedParents.end()) {
+                // The split port's own enable only describes the child's drivers.
+                // Read the full resolved mask from the actual at each instance.
+                for (const auto& parent : it->second) {
+                    AstCell* const cellp = parent.first;
+                    AstVar* const parentEnp = m_hierReads.at(parent.second).senseEnp;
+                    findParentModule(cellp)->addStmtsp(new AstAlways{new AstAssignW{
+                        fl, newVarXRef(fl, read.senseEnp, cellp->name(), VAccess::WRITE, ""),
+                        new AstVarRef{fl, parentEnp, VAccess::READ}}});
+                }
+                continue;
+            }
             AstNodeExpr* maskp;
             if (read.disabledp) {
                 maskp = new AstNot{fl, new AstVarRef{fl, read.disabledp, VAccess::READ}};
             } else if (!read.driveEnp) {
-                maskp = newAllZerosOrOnes(varp, true);
+                maskp = newAllZerosOrOnes(varp, !varp->isNet() || read.written || varp->valuep()
+                                                    || varp->isSigUserRWPublic());
             } else if (m_varAux(varp).pullp) {
                 maskp = newAllZerosOrOnes(varp, true);
             } else {
@@ -3332,8 +3356,8 @@ class TristateVisitor final : public TristateBaseVisitor {
                     maskp = new AstOr{fl, maskp, new AstConst{fl, pulls}};
                 }
             }
-            findParentModule(varp)->addStmtsp(new AstAlways{new AstAssignW{
-                fl, new AstVarRef{fl, read.senseEnp, VAccess::WRITE}, maskp}});
+            findParentModule(varp)->addStmtsp(new AstAlways{
+                new AstAssignW{fl, new AstVarRef{fl, read.senseEnp, VAccess::WRITE}, maskp}});
         }
     }
 
@@ -3404,6 +3428,18 @@ public:
     // CONSTRUCTORS
     explicit TristateVisitor(AstNetlist* netlistp) {
         m_tgraph.clearAndCheck();
+        lowerHierInoutPins(netlistp);
+        netlistp->foreach([&](AstVarXRef* refp) {
+            AstVar* const varp = refp->varp();
+            if (refp->access().isReadOnly() && varp && !varp->isIO()
+                && varp->dtypep()->skipRefp()->isIntegralOrPacked()
+                && (varp->isNet()
+                    || (varp->varType() == VVarType::VAR
+                        && (varp->dtypep()->isFourstate() || varp->dtypep()->mimicsFourstate())))
+                && VN_IS(findParentModule(varp), Module)) {
+                m_hierReads.emplace(varp, HierRead{});
+            }
+        });
         // An undriven output net contributes Z to the parent's resolved wire.
         // The per-module driver graph does not see writes in tasks or across hierarchy.
         netlistp->foreach([&](AstNodeVarRef* refp) {
@@ -3411,19 +3447,12 @@ public:
                 && refp->varp()->direction().isOutput()) {
                 m_varAux(refp->varp()).outputWritten = true;
             }
-        });
-        std::vector<std::pair<AstNodeModule*, AstAlways*>> transfers;
-        lowerHierInoutPins(netlistp);
-        netlistp->foreach([&](AstVarXRef* refp) {
-            AstVar* const varp = refp->varp();
-            if (refp->access().isReadOnly() && varp && !varp->isIO()
-                && varp->dtypep()->skipRefp()->isIntegralOrPacked()
-                && varp->varType() == VVarType::VAR
-                && (varp->dtypep()->isFourstate() || varp->dtypep()->mimicsFourstate())
-                && VN_IS(findParentModule(varp), Module)) {
-                m_hierReads.emplace(varp, HierRead{});
+            if (refp->access().isWriteOrRW()) {
+                const auto it = m_hierReads.find(refp->varp());
+                if (it != m_hierReads.end()) it->second.written = true;
             }
         });
+        std::vector<std::pair<AstNodeModule*, AstAlways*>> transfers;
         lowerHierPulls(netlistp);
         lowerHierDrivers(netlistp, transfers);
         std::vector<std::pair<AstNodeModule*, AstAlias*>> aliases;

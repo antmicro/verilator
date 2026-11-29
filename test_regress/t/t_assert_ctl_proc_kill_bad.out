@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_assert_ctl_proc_kill_bad.v:7:31: Unsupported: scoped assertion Kill of queued procedural concurrent attempts
+                                                       : ... note: In instance 't.target'
+    7 |     if (enabled) check_value: assert property (0) else ++reports;
+      |                               ^~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

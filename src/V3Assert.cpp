@@ -110,24 +110,24 @@ static const char* actionQuery(VAssertAction action) {
     VL_UNREACHABLE;
 }
 
+// The lexical path of an assertion or control relative to its enclosing module.
+static std::pair<AstNodeModule*, string> assertionScope(AstNode* nodep, string name,
+                                                        const char* separator) {
+    while ((nodep = nodep->aboveLoopp())) {
+        if (AstNodeModule* const modp = VN_CAST(nodep, NodeModule)) return {modp, name};
+        if (VN_IS(nodep, NodeBlock) || VN_IS(nodep, GenBlock) || VN_IS(nodep, NodeFTask)) {
+            name = VString::dot(nodep->name(), separator, name);
+        }
+    }
+    return {nullptr, name};
+}
+
 // Lower the declarations and instance paths bound by the linker before assertion lowering.
 class AssertScopeResolver final {
     using Target = std::pair<string, AstNodeCoverOrAssert*>;
     std::unordered_map<uint32_t, AstNodeCoverOrAssert*> m_declarations;
     V3UniqueNames m_names{"__VassertScoped"};  // Unique names for scoped assertion controls
 
-    static bool supportsKill(AstNodeCoverOrAssert* assertp) {
-        if (assertp->userType() == VAssertType::SIMPLE_IMMEDIATE) return true;
-        if (assertp->userType() != VAssertType::CONCURRENT) return false;
-        // Procedural concurrent attempts and deferred reports have separate queues.
-        for (AstNode* nodep = assertp; nodep; nodep = nodep->aboveLoopp()) {
-            if (const AstAlways* const alwaysp = VN_CAST(nodep, Always)) {
-                return alwaysp->keyword() == VAlwaysKwd::ASSERT_COVER;
-            }
-            if (VN_IS(nodep, NodeProcedure) || VN_IS(nodep, NodeFTask)) return false;
-        }
-        return false;
-    }
     void lower(AstAssertCtl* ctlp) {
         const AstConst* const opp = VN_CAST(ctlp->controlTypep(), Const);
         const AstConst* const typesp = VN_CAST(ctlp->assertTypesp(), Const);
@@ -148,11 +148,6 @@ class AssertScopeResolver final {
             return (!typesp || (typesp->toUInt() & static_cast<uint32_t>(assertp->userType())))
                    && (!dirsp || (dirsp->toUInt() & static_cast<uint32_t>(assertp->directive())));
         };
-        if (op == VAssertCtlType::KILL) {
-            for (const auto& target : targets) {
-                if (selected(target.second) && !supportsKill(target.second)) return;
-            }
-        }
         FileLine* const flp = ctlp->fileline();
         for (const auto& target : targets) {
             AstNodeCoverOrAssert* const assertp = target.second;
@@ -204,7 +199,8 @@ class AssertScopeResolver final {
             valuep->add(", " + args + (op == VAssertCtlType::ON ? ", true)" : ", false)"));
             ctlp->addHereThisAsNext(new AstAssign{flp, ref(onp, VAccess::WRITE), valuep});
 
-            if (op == VAssertCtlType::KILL && assertp->userType() == VAssertType::CONCURRENT) {
+            if (op == VAssertCtlType::KILL
+                && assertp->userType() != VAssertType::SIMPLE_IMMEDIATE) {
                 AstVar* killp = assertp->scopedKillp();
                 if (!killp) {
                     killp = new AstVar{flp, VVarType::MODULETEMP, m_names.get("Kill"),
@@ -811,7 +807,17 @@ class AssertVisitor final : public VNVisitor {
         callp->dtypeFrom(elemDTypep);
         return callp;
     }
-    void snapshotObservedExpr(AstNodeExpr* exprp, AstNodeStmt*& queuesp) {
+    struct DeferredCall final {
+        AstNodeCoverOrAssert* assertp;
+        AstNodeStmt* queuep = nullptr;  // Capture arguments when evaluated
+        AstNodeStmt* flushp = nullptr;  // Discard pending reports and arguments
+        AstNodeStmt* maturep = nullptr;  // Transfer captured values to Reactive
+        bool isFinal() const {
+            return assertp->userType() == VAssertType::FINAL_DEFERRED_IMMEDIATE;
+        }
+        bool maturesInObserved() const { return assertp->scopedKillp() && !isFinal(); }
+    };
+    void snapshotDeferredExpr(AstNodeExpr* exprp, DeferredCall& call) {
         // Constants and, within the time step of the call, the time cannot change
         if (VN_IS(exprp, Const) || VN_IS(exprp, Time)) return;
         FileLine* const flp = exprp->fileline();
@@ -821,17 +827,25 @@ class AssertVisitor final : public VNVisitor {
         queuep->setIgnoreSchedWrite();
         VNRelinker handle;
         AstNodeExpr* const oldp = exprp->unlinkFrBack(&handle);
-        handle.relink(newQueuePop(flp, queuep, dtypep));
-        queuesp = AstNode::addNext(queuesp, newQueuePush(flp, queuep, oldp));
+        AstVar* readp = queuep;
+        if (call.maturesInObserved()) {
+            readp = newModuleTemp(flp, m_obsNames.get("ReadyValues"), queuep->dtypep(), m_modp);
+            readp->setIgnoreSchedWrite();
+            call.maturep = AstNode::addNext(
+                call.maturep, new AstAssign{flp, new AstVarRef{flp, readp, VAccess::WRITE},
+                                            new AstVarRef{flp, queuep, VAccess::READ}});
+        }
+        handle.relink(newQueuePop(flp, readp, dtypep));
+        call.queuep = AstNode::addNext(call.queuep, newQueuePush(flp, queuep, oldp));
         AstCMethodHard* const clearp = new AstCMethodHard{
             flp, new AstVarRef{flp, queuep, VAccess::WRITE}, VCMethod::DYN_CLEAR};
         clearp->dtypeSetVoid();
-        m_obsFlushp = AstNode::addNext(m_obsFlushp, clearp->makeStmt());
+        call.flushp = AstNode::addNext(call.flushp, clearp->makeStmt());
     }
-    void snapshotObservedSFormatArgs(AstSFormatF* fmtp, AstNodeStmt*& queuesp) {
+    void snapshotDeferredSFormatArgs(AstSFormatF* fmtp, DeferredCall& call) {
         for (AstNodeExpr* const exprp : fmtp->exprspList()) {
             AstSFormatArg* const argp = VN_CAST(exprp, SFormatArg);
-            snapshotObservedExpr(argp ? argp->exprp() : exprp, queuesp);
+            snapshotDeferredExpr(argp ? argp->exprp() : exprp, call);
         }
     }
     static AstIf* newIfAssertOn(AstNodeStmt* bodyp, VAssertDirectiveType directiveType,
@@ -1018,13 +1032,13 @@ class AssertVisitor final : public VNVisitor {
         return varpr;
     }
 
-    // Lower observed deferred action into a pending call with its input arguments snapshotted.
-    // Pending calls run in the Reactive region unless a flush of their process clears them
-    // (IEEE 1800-2023 16.4.1).
-    AstNodeStmt* newObservedDeferredAction(FileLine* flp, AstNodeStmt* actionsp) {
+    // Snapshot a pending action's input arguments at assertion evaluation (IEEE 1800-2023 16.4.1).
+    AstNodeStmt* newDeferredAction(AstNodeCoverOrAssert* assertp, AstNodeStmt* actionsp) {
+        const char* const kind
+            = assertp->userType() == VAssertType::FINAL_DEFERRED_IMMEDIATE ? "Final" : "Observed";
         if (!(actionsp->isOutputter() || VN_IS(actionsp, SFormat) || VN_IS(actionsp, StmtExpr))) {
-            actionsp->v3error("Observed deferred immediate assertion action block must be a "
-                              "single subroutine call (IEEE 1800-2023 16.4).");
+            actionsp->v3error(kind << " deferred immediate assertion action block must be a "
+                                      "single subroutine call (IEEE 1800-2023 16.4).");
             VL_DO_DANGLING(pushDeletep(actionsp), actionsp);
             return nullptr;
         }
@@ -1034,18 +1048,18 @@ class AssertVisitor final : public VNVisitor {
         if (!(VN_IS(actionsp, Display) || VN_IS(actionsp, SFormat) || VN_IS(actionsp, SystemT)
               || VN_IS(actionsp, Stop) || VN_IS(actionsp, Finish) || refp)) {
             actionsp->v3warn(E_UNSUPPORTED,
-                             "Unsupported: Observed deferred immediate assertion action.");
+                             "Unsupported: " << kind << " deferred immediate assertion action.");
             VL_DO_DANGLING(pushDeletep(actionsp), actionsp);
             return nullptr;
         }
-        AstNodeStmt* queuesp = nullptr;
+        DeferredCall call{assertp};
         if (AstDisplay* const displayp = VN_CAST(actionsp, Display)) {
-            if (displayp->filep()) snapshotObservedExpr(displayp->filep(), queuesp);
-            snapshotObservedSFormatArgs(displayp->fmtp(), queuesp);
+            if (displayp->filep()) snapshotDeferredExpr(displayp->filep(), call);
+            snapshotDeferredSFormatArgs(displayp->fmtp(), call);
         } else if (AstSFormat* const sformatp = VN_CAST(actionsp, SFormat)) {
-            snapshotObservedSFormatArgs(sformatp->fmtp(), queuesp);
+            snapshotDeferredSFormatArgs(sformatp->fmtp(), call);
         } else if (AstSystemT* const systemp = VN_CAST(actionsp, SystemT)) {
-            snapshotObservedExpr(systemp->lhsp(), queuesp);
+            snapshotDeferredExpr(systemp->lhsp(), call);
         } else if (refp) {
             // Match actuals to formal ports, including named/default arguments
             const V3TaskConnects tconnects
@@ -1059,69 +1073,111 @@ class AssertVisitor final : public VNVisitor {
                                    || varrefp->varp()->dtypep()->skipRefp()->isDynamicallySized();
                         })) {
                         argp->exprp()->v3error(
-                            "Observed deferred immediate assertion ref action argument cannot "
-                            "have automatic or dynamic storage (IEEE 1800-2023 16.4).");
+                            kind << " deferred immediate assertion ref action argument cannot "
+                                    "have automatic or dynamic storage (IEEE 1800-2023 16.4).");
                     }
                 } else if (portp->isNonOutput()) {
-                    snapshotObservedExpr(argp->exprp(), queuesp);
+                    snapshotDeferredExpr(argp->exprp(), call);
                 } else {
-                    argp->exprp()->v3error("Observed deferred immediate assertion action "
-                                           "argument must be input, ref, or const ref "
-                                           "(IEEE 1800-2023 16.4).");
+                    argp->exprp()->v3error(kind << " deferred immediate assertion action "
+                                                   "argument must be input, ref, or const ref "
+                                                   "(IEEE 1800-2023 16.4).");
                 }
             }
         }
-        return newObservedDeferredCall(flp, actionsp, queuesp);
+        return newDeferredCall(call, actionsp);
     }
-    // Make statements pending, appending what queues them to queuesp
-    AstNodeStmt* newObservedDeferredCall(FileLine* flp, AstNodeStmt* callsp,
-                                         AstNodeStmt* queuesp) {
+    // IEEE 1800-2023 16.4.1 and 20.11. Kill discards pending reports. After maturity,
+    // a report and its captured argument values are independent of subsequent controls.
+    AstNodeStmt* newDeferredCall(DeferredCall call, AstNodeStmt* callsp) {
+        // The report moves to a module-level process before V3Begin records lexical scope.
+        // Arguments already captured at the assertion site retain their original scope there.
+        callsp->foreachAndNext([&](AstScopeName* scopep) {
+            const string path = assertionScope(call.assertp, "", "__DOT__").second;
+            if (!path.empty()) scopep->scopeAttr("__DOT__" + path + scopep->scopeAttr());
+        });
+        FileLine* const flp = call.assertp->fileline();
         AstVar* const pendingp
             = newModuleTemp(flp, m_obsNames.get("Pending"), m_modp->findUInt32DType(), m_modp);
         pendingp->setIgnoreSchedWrite();
-        m_obsFlushp = AstNode::addNext(
-            m_obsFlushp, new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
-                                       new AstConst{flp, 0}});
-        if (!m_obsEventp) {
-            m_obsEventp = newModuleTemp(flp, m_obsNames.get("Event"),
-                                        m_modp->findBasicDType(VBasicDTypeKwd::EVENT), m_modp);
-            v3Global.setHasEvents();
-            v3Global.setUsesTiming();
-            m_obsReactivep = new AstAlwaysReactive{
-                flp,
-                new AstSenTree{flp,
-                               new AstSenItem{flp, VEdgeType::ET_EVENT,
-                                              new AstVarRef{flp, m_obsEventp, VAccess::READ}}},
-                nullptr};
-            m_modp->addStmtsp(m_obsReactivep);
+        const auto assign = [flp](AstVar* varp, AstNodeExpr* valuep) {
+            return new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, valuep};
+        };
+        call.flushp = AstNode::addNext(call.flushp, assign(pendingp, new AstConst{flp, 0}));
+        AstNodeStmt* killFlushp = nullptr;
+        if (AstVar* const epochp = call.assertp->scopedKillp()) {
+            AstVar* const seenp
+                = newModuleTemp(flp, m_obsNames.get("SeenKill"), epochp->dtypep(), m_modp);
+            seenp->setIgnoreSchedWrite();
+            AstNodeStmt* const flushp = call.flushp->cloneTree(true);
+            flushp->addNext(assign(seenp, new AstVarRef{flp, epochp, VAccess::READ}));
+            killFlushp = new AstIf{flp,
+                                   new AstNeq{flp, new AstVarRef{flp, epochp, VAccess::READ},
+                                              new AstVarRef{flp, seenp, VAccess::READ}},
+                                   flushp};
+            call.queuep = AstNode::addNext(killFlushp->cloneTree(false), call.queuep);
         }
-        queuesp = AstNode::addNext(
-            queuesp, new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
-                                   new AstAdd{flp, new AstVarRef{flp, pendingp, VAccess::READ},
-                                              new AstConst{flp, 1}}});
-        queuesp = AstNode::addNext(
-            queuesp,
-            new AstFireEvent{flp, new AstVarRef{flp, m_obsEventp, VAccess::WRITE}, false});
-
-        AstLoop* const reactLoopp = new AstLoop{flp};
-        reactLoopp->addStmtsp(
-            new AstLoopTest{flp, reactLoopp, new AstVarRef{flp, pendingp, VAccess::READ}});
-        reactLoopp->addStmtsp(new AstAssign{
-            flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
-            new AstSub{flp, new AstVarRef{flp, pendingp, VAccess::READ}, new AstConst{flp, 1}}});
-        reactLoopp->addStmtsp(callsp);
-        m_obsReactivep->addStmtsp(reactLoopp);
-        return queuesp;
+        m_obsFlushp = AstNode::addNext(m_obsFlushp, call.flushp);
+        call.queuep = AstNode::addNext(
+            call.queuep,
+            assign(pendingp, new AstAdd{flp, new AstVarRef{flp, pendingp, VAccess::READ},
+                                        new AstConst{flp, 1}}));
+        AstVar* countp = pendingp;
+        if (!call.isFinal()) {
+            if (!m_obsEventp) {
+                m_obsEventp = newModuleTemp(flp, m_obsNames.get("Event"),
+                                            m_modp->findBasicDType(VBasicDTypeKwd::EVENT), m_modp);
+                v3Global.setHasEvents();
+                v3Global.setUsesTiming();
+                m_obsReactivep = new AstAlwaysReactive{
+                    flp,
+                    new AstSenTree{flp,
+                                   new AstSenItem{flp, VEdgeType::ET_EVENT,
+                                                  new AstVarRef{flp, m_obsEventp, VAccess::READ}}},
+                    nullptr};
+                m_modp->addStmtsp(m_obsReactivep);
+            }
+            call.queuep = AstNode::addNext(
+                call.queuep,
+                new AstFireEvent{flp, new AstVarRef{flp, m_obsEventp, VAccess::WRITE}, false});
+            if (call.maturesInObserved()) {
+                countp = newModuleTemp(flp, m_obsNames.get("Ready"), pendingp->dtypep(), m_modp);
+                countp->setIgnoreSchedWrite();
+                call.maturep = AstNode::addNext(
+                    call.maturep, assign(countp, new AstVarRef{flp, pendingp, VAccess::READ}));
+                call.maturep->addNext(call.flushp->cloneTree(true));
+                killFlushp->addNext(
+                    new AstIf{flp, new AstVarRef{flp, pendingp, VAccess::READ}, call.maturep});
+                m_modp->addStmtsp(new AstAlwaysObserved{
+                    flp, m_obsReactivep->sentreep()->cloneTree(false), killFlushp});
+            }
+        }
+        AstLoop* const loopp = new AstLoop{flp};
+        loopp->addStmtsp(new AstLoopTest{flp, loopp, new AstVarRef{flp, countp, VAccess::READ}});
+        loopp->addStmtsp(assign(countp, new AstSub{flp, new AstVarRef{flp, countp, VAccess::READ},
+                                                   new AstConst{flp, 1}}));
+        loopp->addStmtsp(callsp);
+        if (call.isFinal()) {
+            m_modp->addStmtsp(new AstAlwaysPostponed{flp, AstNode::addNext(killFlushp, loopp)});
+        } else {
+            m_obsReactivep->addStmtsp(loopp);
+        }
+        return call.queuep;
     }
 
     void visitAssertionIterate(AstNodeCoverOrAssert* nodep, AstNodeStmt* failsp) {
         FileLine* const flp = nodep->fileline();
         const bool obsDeferred = nodep->userType() == VAssertType::OBSERVED_DEFERRED_IMMEDIATE;
-        if (obsDeferred && (!v3Global.opt.timing().isSetTrue() || m_ftaskp || m_inSpawnedFork)) {
-            if (v3Global.opt.timing().isSetFalse()) {
+        const bool deferred = obsDeferred
+                              || (nodep->scopedKillp()
+                                  && nodep->userType() == VAssertType::FINAL_DEFERRED_IMMEDIATE);
+        if (deferred
+            && ((obsDeferred && !v3Global.opt.timing().isSetTrue()) || m_ftaskp
+                || m_inSpawnedFork)) {
+            if (obsDeferred && v3Global.opt.timing().isSetFalse()) {
                 nodep->v3warn(E_NOTIMING,
                               "Observed deferred immediate assertion requires --timing");
-            } else if (!v3Global.opt.timing().isSetTrue()) {
+            } else if (obsDeferred && !v3Global.opt.timing().isSetTrue()) {
                 nodep->v3warn(E_NEEDTIMINGOPT,
                               "Use --timing or --no-timing to specify how observed deferred "
                               "immediate assertions should be handled");
@@ -1129,9 +1185,11 @@ class AssertVisitor final : public VNVisitor {
                 // Under fork...join_any/join_none, instances of a branch may run at once, but
                 // would share one queue
                 nodep->v3warn(E_UNSUPPORTED,
-                              "Unsupported: Observed deferred immediate assertion in "
-                                  << (m_ftaskp ? "a task or function."
-                                               : "fork...join_any or fork...join_none."));
+                              "Unsupported: " << (obsDeferred ? "Observed" : "Final")
+                                              << " deferred immediate assertion in "
+                                              << (m_ftaskp
+                                                      ? "a task or function."
+                                                      : "fork...join_any or fork...join_none."));
             }
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
             return;
@@ -1230,6 +1288,11 @@ class AssertVisitor final : public VNVisitor {
             UASSERT_OBJ(sentreep, nodep, "Concurrent assertions must have sensitivity");
             // Explicit inline clock differs from the enclosing always: hoist
             // and warn. To support this need queue of asserts to activate.
+            if (nodep->scopedKillp() && (m_procedurep || m_ftaskp)) {
+                nodep->v3warn(
+                    E_UNSUPPORTED,
+                    "Unsupported: scoped assertion Kill of queued procedural concurrent attempts");
+            }
             if (m_procedurep && !pendingp && !nodep->senFromAlways()) {
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: Procedural concurrent assertion with"
@@ -1279,9 +1342,9 @@ class AssertVisitor final : public VNVisitor {
                 if (message != "") covincp->declp()->comment(AstNode::prettyName(message));
                 // IEEE 1800-2023 16.4.2: Deferred coverage is flushed like a pending report
                 AstNodeStmt* creditsp = covincp;
-                if (obsDeferred) {
-                    creditsp = newObservedDeferredCall(flp, covincp, nullptr);
-                    if (passsp) passsp = newObservedDeferredAction(flp, passsp);
+                if (deferred) {
+                    creditsp = newDeferredCall(DeferredCall{nodep}, covincp);
+                    if (passsp) passsp = newDeferredAction(nodep, passsp);
                 }
                 if (passsp) {
                     passsp = newIfAssertPassOn(passsp, nodep,
@@ -1301,9 +1364,9 @@ class AssertVisitor final : public VNVisitor {
             if (!passsp && !failsp)
                 failsp = newFireAssertUnchecked(
                     nodep, VN_IS(nodep, AssertIntrinsic) ? "'$cast' failed." : "'assert' failed.");
-            if (obsDeferred) {
-                if (passsp) passsp = newObservedDeferredAction(flp, passsp);
-                if (failsp) failsp = newObservedDeferredAction(flp, failsp);
+            if (deferred) {
+                if (passsp) passsp = newDeferredAction(nodep, passsp);
+                if (failsp) failsp = newDeferredAction(nodep, failsp);
             }
         } else {
             nodep->v3fatalSrc("Unknown node type");
@@ -1428,12 +1491,7 @@ class AssertVisitor final : public VNVisitor {
             if (sentreep) VL_DO_DANGLING(sentreep->deleteTree(), sentreep);
             nodep->unlinkFrBack();
         } else if (reactive && pendingp) {
-            string path;
-            for (AstNode* parentp = nodep->aboveLoopp(); parentp && !VN_IS(parentp, NodeModule);
-                 parentp = parentp->aboveLoopp()) {
-                if (VN_IS(parentp, NodeBlock) || VN_IS(parentp, GenBlock))
-                    path = VString::dot(parentp->name(), "__DOT__", path);
-            }
+            const string path = assertionScope(nodep, "", "__DOT__").second;
             bodysp->foreachAndNext([&](AstScopeName* scopep) {
                 if (!path.empty()) scopep->scopeAttr("__DOT__" + path + scopep->scopeAttr());
             });

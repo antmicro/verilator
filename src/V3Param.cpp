@@ -3562,6 +3562,19 @@ class ParamVisitor final : public VNVisitor {
             return;
         }
 
+        // A shared module can be instantiated with different parameters under different tops.
+        // Queue the module roots together so their children are specialized in hierarchy order.
+        if (nodep->isTop() && VN_IS(nodep, Module)) {
+            if (nodep->user2()) return;
+            for (AstNodeModule* const top : v3Global.rootp()->modulespList()) {
+                if (VN_IS(top, Module) && top->isTop() && !top->dead() && !top->recursiveClone()) {
+                    m_state.m_workQueueNext.emplace(ParamState::WQKey{true, top->level()}, top);
+                }
+            }
+            processWorkQ();
+            return;
+        }
+
         // Start traversal at root-like things
         if (nodep->isTop()  // Tops
             || VN_IS(nodep, Class)  //  Moved classes

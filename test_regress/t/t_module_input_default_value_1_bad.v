@@ -10,7 +10,7 @@
 
 module dut_should_fail_compile1
   (
-   input logic  i = 1'b1,
+   input var logic i = 1'b1,
    output logic o
    );
   assign i = 1'b0; // bad, should fail post link in V3Width

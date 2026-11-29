@@ -70,7 +70,7 @@ module t
 
   // 1800-2009, a few flavors to test:
   // 1. Port omitted from port list on instance (uses default value, NOT implicit net)
-  // 2. Port included on instance and left open (uses default value)
+  // 2. Port explicitly left open by name (unconnected)
   // 3. Port included on instance and overridden.
 
 
@@ -176,14 +176,14 @@ module t
       if (dut1_o_default != 1) $error;
       if (dut_logic32_o_default != 32'h1234_5678) $error;
 
-      $display("[%0t] %m: outputs  - open got {%0d %0d %0x}, want {0 1 12345678}",
+      $display("[%0t] %m: outputs  - open got {%b %b %h}, want high impedance",
                $time,
                dut0_o_open, dut1_o_open, dut_logic32_o_open);
 
-      if (dut0_o_open != 0) $error;
-      if (dut1_o_open != 1) $error;
-      if (dut_logic32_o_open != 32'h1234_5678) $error;
-      if (dut_wire32_o_open != 32'h1234_5678) $error;
+      if (dut0_o_open !== 'z) $error;
+      if (dut1_o_open !== 'z) $error;
+      if (dut_logic32_o_open !== 'z) $error;
+      if (dut_wire32_o_open !== 'z) $error;
 
       // despite the port map override. At least the parameter goes through?
       $display("[%0t] %m: outputs  - overrides got {%0d %0d %0x} want {1 0 %0x}",

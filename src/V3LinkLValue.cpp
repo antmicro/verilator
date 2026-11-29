@@ -101,7 +101,7 @@ class LinkLValueVisitor final : public VNVisitor {
     // Nodes that start propagating down lvalues
     void visit(AstPin* nodep) override {
         VL_RESTORER(m_setRefLvalue);
-        if (nodep->modVarp() && nodep->modVarp()->isWritable()) {
+        if (nodep->modVarp() && nodep->modVarp()->isWritable() && !nodep->inputExprDriver()) {
             // When the varref's were created, we didn't know the I/O state
             // Now that we do, and it's from a output, we know it's a lvalue
             m_setRefLvalue = VAccess::WRITE;
@@ -416,6 +416,10 @@ public:
 //######################################################################
 // Link class functions
 
+static bool plainNet(const AstVar* varp) { return varp && varp->varType().isPlainNet(); }
+
+enum class PortActual : uint8_t { NET, VALUE, UNRESOLVED };
+
 // Use the constant evaluator after specialization so functions, casts and parameter
 // expressions use the same rules as other constant selects.
 static bool constantPortSelect(AstNodePreSel* selp) {
@@ -426,27 +430,44 @@ static bool constantPortSelect(AstNodePreSel* selp) {
     return VN_IS(selp->rhsp(), Const) && (!selp->thsp() || VN_IS(selp->thsp(), Const));
 }
 
-static bool plainNet(const AstVar* varp) { return varp && varp->varType().isPlainNet(); }
-
-// Return the nets in a collapsible port actual. Only constant selects participate.
-static bool collectPortNets(AstNode* exprp, std::vector<AstVar*>& nets) {
+// Separate collapsible nets from values that drive only into the instance.
+static PortActual collectPortNets(AstNode* exprp, std::vector<AstVar*>& nets) {
+    if (!exprp) return PortActual::NET;  // Open input
     if (AstReplicate* const repp = VN_CAST(exprp, Replicate)) {
         // The parser wraps a concatenation in a one-element replication.
-        return repp->countp()->isOne() && collectPortNets(repp->srcp(), nets);
+        if (repp->countp()->isOne()) return collectPortNets(repp->srcp(), nets);
+        return VN_IS(repp->countp(), Const) ? PortActual::VALUE : PortActual::UNRESOLVED;
     }
     if (AstConcat* const concatp = VN_CAST(exprp, Concat)) {
-        return collectPortNets(concatp->lhsp(), nets) && collectPortNets(concatp->rhsp(), nets);
+        const PortActual lhs = collectPortNets(concatp->lhsp(), nets);
+        const PortActual rhs = collectPortNets(concatp->rhsp(), nets);
+        if (lhs == PortActual::VALUE || rhs == PortActual::VALUE) return PortActual::VALUE;
+        if (lhs == rhs) return lhs;
+        return PortActual::UNRESOLVED;
     }
     AstNode* basep = exprp;
     while (const AstNodePreSel* const selp = VN_CAST(basep, NodePreSel)) basep = selp->fromp();
-    const AstVarRef* const refp = VN_CAST(basep, VarRef);
-    if (!refp || !plainNet(refp->varp())) return false;
-    while (AstNodePreSel* const selp = VN_CAST(exprp, NodePreSel)) {
-        if (!constantPortSelect(selp)) return false;
-        exprp = selp->fromp();
+    if (const AstNodeVarRef* const refp = VN_CAST(basep, NodeVarRef)) {
+        AstVar* const varp = refp->varp();
+        if (varp && (varp->varType() == VVarType::VAR || varp->isParam()))
+            return PortActual::VALUE;
+        if (varp && VN_IS(refp, VarRef)
+            && (plainNet(varp) || varp->varType() == VVarType::TRI0
+                || varp->varType() == VVarType::TRI1)) {
+            while (AstNodePreSel* const selp = VN_CAST(exprp, NodePreSel)) {
+                if (!constantPortSelect(selp)) return PortActual::VALUE;
+                exprp = selp->fromp();
+            }
+            nets.push_back(varp);
+            return PortActual::NET;
+        }
+        return PortActual::UNRESOLVED;
     }
-    nets.push_back(refp->varp());
-    return true;
+    if (!VN_IS(basep, NodeExpr) || VN_IS(basep, Dot) || VN_IS(basep, ParseRef)
+        || VN_IS(basep, UnlinkedRef) || VN_IS(basep, MemberRef) || VN_IS(basep, StructSel)
+        || VN_IS(basep, NodeSel) || VN_IS(basep, Sel))
+        return PortActual::UNRESOLVED;
+    return PortActual::VALUE;
 }
 
 // A local continuous driver or a child inout can drive back through an input port
@@ -461,7 +482,8 @@ static void coerceInputNets(AstNetlist* rootp) {
         }
     }
     std::unordered_map<AstVar*, std::vector<AstVar*>> parents;
-    std::unordered_set<AstVar*> nonNetActual;
+    std::unordered_map<AstVar*, std::vector<AstPin*>> exprPins;
+    std::unordered_set<AstVar*> unresolvedActual;
     std::unordered_set<AstVar*> connectedToNet;
     std::vector<AstVar*> driven;
     const auto recordPin = [&](AstPin* pinp) {
@@ -470,8 +492,14 @@ static void coerceInputNets(AstNetlist* rootp) {
             || (!portp->isInput() && !portp->isInout() && !portp->direction().isOutput()))
             return;
         std::vector<AstVar*> nets;
-        if (!collectPortNets(pinp->exprp(), nets)) {
-            if (portp->isInput()) nonNetActual.insert(portp);
+        const PortActual actual = collectPortNets(pinp->exprp(), nets);
+        if (actual != PortActual::NET) {
+            if (!portp->isInput()) return;
+            if (actual == PortActual::VALUE) {
+                exprPins[portp].push_back(pinp);
+            } else {
+                unresolvedActual.insert(portp);
+            }
             return;
         }
         if (portp->isInput()) connectedToNet.insert(portp);
@@ -486,7 +514,12 @@ static void coerceInputNets(AstNetlist* rootp) {
         if (!modp->dead()) modp->foreach(recordPin);
     }
     const auto coerce = [&](AstVar* varp) {
-        if (!varp->isInput() || !connectedToNet.count(varp) || nonNetActual.count(varp)) return;
+        if (!varp->isInput() || !plainNet(varp) || unresolvedActual.count(varp)) return;
+        const auto found = exprPins.find(varp);
+        if (found == exprPins.end() && !connectedToNet.count(varp)) return;
+        if (found != exprPins.end()) {
+            for (AstPin* const pinp : found->second) pinp->inputExprDriver(true);
+        }
         varp->direction(VDirection::INOUT);
         // Keep the declared input direction until width checking has adapted its connections.
         driven.push_back(varp);
@@ -496,10 +529,14 @@ static void coerceInputNets(AstNetlist* rootp) {
         if (refp && plainNet(refp->varp())) coerce(refp->varp());
     });
     while (!driven.empty()) {
-        const auto found = parents.find(driven.back());
+        AstVar* const driverp = driven.back();
+        const auto found = parents.find(driverp);
         driven.pop_back();
         if (found == parents.end()) continue;
-        for (AstVar* const actualp : found->second) coerce(actualp);
+        for (AstVar* const actualp : found->second) {
+            // An output can drive through the parent's input when it connects to an external net.
+            if (!driverp->direction().isOutput() || connectedToNet.count(actualp)) coerce(actualp);
+        }
     }
 }
 

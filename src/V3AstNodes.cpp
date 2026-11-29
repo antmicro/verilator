@@ -3788,12 +3788,14 @@ void AstPin::dump(std::ostream& str) const {
     if (!paramPath().empty()) str << " paramPath=" << paramPath();
     if (svDotName()) str << " [.n]";
     if (svImplicit()) str << " [.SV]";
+    if (inputExprDriver()) str << " [INPUT_EXPR_DRIVER]";
 }
 void AstPin::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, param);
     dumpJsonBoolFuncIf(str, svDotName);
     dumpJsonBoolFuncIf(str, svImplicit);
     if (!paramPath().empty()) dumpJsonStr(str, "paramPath", paramPath());
+    dumpJsonBoolFuncIf(str, inputExprDriver);
     dumpJsonGen(str);
 }
 string AstPin::prettyOperatorName() const {

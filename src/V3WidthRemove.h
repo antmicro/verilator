@@ -47,6 +47,12 @@ class WidthRemoveVisitor final : public VNVisitor {
             // Later tristate lowering uses the effective direction for its split ports.
             nodep->declDirection(VDirection::INOUT);
         }
+        if (nodep->valuep() && nodep->hasUserInit() && (nodep->isInput() || nodep->isInout())
+            && VN_IS(nodep->aboveLoopp(), NodeModule)) {
+            // Every omitted pin now has the specialized module's input default.
+            nodep->hasUserInit(false);
+            pushDeletep(nodep->valuep()->unlinkFrBack());
+        }
         iterateChildren(nodep);
     }
     void visit(AstSigned* nodep) override {

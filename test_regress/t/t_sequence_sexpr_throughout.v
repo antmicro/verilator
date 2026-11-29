@@ -257,15 +257,17 @@ module t;
       `checkd(count_fail15_ref, 7);
       `checkd(count_fail16, 6);
       `checkd(count_fail16_ref, 6);
-      `checkd(count_fail17, 50);
-      `checkd(count_fail17_ref, 50);
-      // Preserve the later-window counts while checking the first enabled edge above.
-      `checkd(count_fail18, 51 + 1);
-      `checkd(count_fail18_ref, 51 + 1);
+      // For 17 and 18 a matching required sequence guarantees a at the endpoint.
+      // Count clocks where that sequence rejects; 18 can reject two starts in one clock.
+      `checkd(count_fail17, 65);
+      `checkd(count_fail17_ref, 65);
+      `checkd(count_fail18, 65);
+      `checkd(count_fail18_ref, 65);
       `checkd(count_fail19, 46);
       `checkd(count_fail19_ref, 46);
-      `checkd(count_fail20, 45 + 1);
-      `checkd(count_fail20_ref, 45 + 1);
+      // Both arms of 20 are false exactly when !cond && c && b && !a.
+      `checkd(count_fail20, 9);
+      `checkd(count_fail20_ref, 9);
       `checkd(count_fail21, 1);
       `checkd(count_fail22, 2);
       `checkd(ranged_fails, conjunction_fails);

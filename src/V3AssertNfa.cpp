@@ -1262,21 +1262,12 @@ private:
         return new AstLogAnd{flp, condp, enoughp};
     }
 
-    AstSExpr* rangedFixedEndp(AstSExpr* sexprp) {
-        AstNodeExpr* const rhsp = sexprp->exprp();
-        if (!rhsp->isMultiCycleSva()) return nullptr;
-        const int length = fixedLength(rhsp);
-        if (length <= 0) return nullptr;
-        AstDelay* const delayp = VN_AS(sexprp->delayp(), Delay);
-        const uint32_t last
-            = getConstUInt(delayp->isUnbounded() ? delayp->lhsp() : delayp->rhsp());
-        if (last > std::numeric_limits<uint32_t>::max() - static_cast<uint32_t>(length)) {
-            return nullptr;
-        }
-        std::map<int, std::vector<AstNodeExpr*>> checks;
+    // Boolean match of a fixed-length sequence evaluated on its endpoint.
+    AstNodeExpr* fixedEndMatchp(AstNodeExpr* seqp, int length) {
+        FixedChecks checks;
         std::vector<FixedGuard> guards;
-        if (!flattenFixedSeq(rhsp, 0, checks, &guards)) return nullptr;
-        FileLine* const flp = sexprp->fileline();
+        if (!flattenFixedSeq(seqp, 0, checks, &guards)) return nullptr;
+        FileLine* const flp = seqp->fileline();
         AstNodeExpr* condp = nullptr;
         const auto addCheck = [&](AstNodeExpr* checkp, int offset) {
             if (offset < length) {
@@ -1294,6 +1285,23 @@ private:
             }
         }
         for (const FixedGuard& guard : guards) addCheck(fixedGuardEndp(guard), guard.end);
+        return condp;
+    }
+
+    AstSExpr* rangedFixedEndp(AstSExpr* sexprp) {
+        AstNodeExpr* const rhsp = sexprp->exprp();
+        if (!rhsp->isMultiCycleSva()) return nullptr;
+        const int length = fixedLength(rhsp);
+        if (length <= 0) return nullptr;
+        AstDelay* const delayp = VN_AS(sexprp->delayp(), Delay);
+        const uint32_t last
+            = getConstUInt(delayp->isUnbounded() ? delayp->lhsp() : delayp->rhsp());
+        if (last > std::numeric_limits<uint32_t>::max() - static_cast<uint32_t>(length)) {
+            return nullptr;
+        }
+        FileLine* const flp = sexprp->fileline();
+        AstNodeExpr* const condp = fixedEndMatchp(rhsp, length);
+        if (!condp) return nullptr;
         AstDelay* const shiftedp
             = new AstDelay{flp, new AstConst{flp, getConstUInt(delayp->lhsp()) + length}, true};
         shiftedp->rhsp(delayp->isUnbounded() ? delayp->rhsp()->cloneTree(false)
@@ -1828,9 +1836,6 @@ public:
         , m_isCoverSeq{isCoverSeq}
         , m_isSeqEvent{isSeqEvent} {}
 
-    // A retiring terminal window accepts each start once. A fixed linear chain can
-    // also count each rejection independently for a negated property. For a guard
-    // such as throughout, one attempt can fail its guard and a required step together.
     static bool collectConjunct(AstNodeExpr* nodep, FixedChecks& checks) {
         if (AstSAnd* const andp = VN_CAST(nodep, SAnd)) {
             return collectConjunct(andp->lhsp(), checks) && collectConjunct(andp->rhsp(), checks);
@@ -1865,6 +1870,62 @@ public:
         return buildFixedSeqp(checks, nodep->fileline());
     }
 
+    // IEEE 1800-2023 16.12.4-5, 16.12.7 and 16.14.8. A sequence is
+    // nonvacuous even when the other arm succeeds by antecedent mismatch.
+    // Test the implication on the common fixed endpoint. Keep earlier tests
+    // of the AND arm so they can fail on their own clock.
+    AstNodeExpr* fixedCompoundPropertyp(AstNodeExpr* nodep) {
+        const bool disjunction = VN_IS(nodep, SOr);
+        if (!disjunction && !VN_IS(nodep, SAnd)) return nullptr;
+        AstNodeBiop* const opp = VN_AS(nodep, NodeBiop);
+        AstNodeExpr* seqp = opp->lhsp();
+        AstImplication* implp = VN_CAST(opp->rhsp(), Implication);
+        if (!implp) {
+            seqp = opp->rhsp();
+            implp = VN_CAST(opp->lhsp(), Implication);
+        }
+        if (!implp || !implp->isOverlapped() || implp->isFollowedBy()
+            || !isPlainBoolean(implp->rhsp())) {
+            return nullptr;
+        }
+        // Match items and nested properties need their own per-attempt evaluation.
+        if (nodep->exists([](const AstExprStmt*) { return true; })
+            || seqp->exists([](const AstImplication*) { return true; })
+            || implp->lhsp()->exists([](const AstImplication*) { return true; })) {
+            return nullptr;
+        }
+        const int length = fixedLength(seqp);
+        if (length < 0 || (disjunction && length) || length != fixedLength(implp->lhsp())) {
+            return nullptr;
+        }
+        FixedChecks checks;
+        std::vector<FixedGuard> guards;
+        if (!flattenFixedSeq(seqp, 0, checks, &guards)) return nullptr;
+        for (const FixedGuard& guard : guards) {
+            // Merge guard and leaf rejection at the same step. Leave sparse guarded
+            // delays to the NFA; expanding them into individual steps would be costly.
+            int tick = guard.end - guard.length;
+            for (auto it = checks.lower_bound(tick);; ++it, ++tick) {
+                if (it == checks.end() || it->first != tick) return nullptr;
+                it->second.push_back(guard.condp);
+                if (tick == guard.end) break;
+            }
+        }
+        AstNodeExpr* const matchp = fixedEndMatchp(implp->lhsp(), length);
+        if (!matchp) return nullptr;
+        FileLine* const flp = nodep->fileline();
+        AstNodeExpr* const conditionp
+            = new AstLogOr{flp, new AstLogNot{flp, matchp}, implp->rhsp()->cloneTreePure(false)};
+        if (disjunction) return new AstLogOr{flp, buildFixedSeqp(checks, flp), conditionp};
+        checks[length].push_back(conditionp);
+        AstNodeExpr* const resultp = buildFixedSeqp(checks, flp);
+        conditionp->deleteTree();
+        return resultp;
+    }
+
+    // A retiring terminal window accepts each start once. A fixed linear chain can
+    // also count each rejection independently for a negated property. For a guard
+    // such as throughout, one attempt can fail its guard and a required step together.
     bool countLinearAttempts(AstNodeExpr* seqp, bool negated) const {
         unsigned ranges = 0;
         bool linear = true;
@@ -3952,6 +4013,7 @@ class AssertNfaVisitor final : public VNVisitor {
             = VN_IS(assertp, Assert) && !negated && !parts.isFollowedBy
               && (!parts.hasImplication || canSplitImplicationPassActions(parts));
         AstNodeExpr* normalizedp = terminalAssert ? builder.fixedConjunctionp(seqBodyp) : nullptr;
+        if (!normalizedp) normalizedp = builder.fixedCompoundPropertyp(seqBodyp);
         if (normalizedp) {
             seqBodyp->replaceWith(normalizedp);
             pushDeletep(seqBodyp);

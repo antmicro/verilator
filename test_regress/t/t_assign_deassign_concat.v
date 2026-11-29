@@ -39,8 +39,11 @@ module t;
     control = 1;
     #1;
     `checkh({a, b, c, d}, 4'h2)
-    #3;
+    #2;
     control = 0;
+    // Deassign retains the last assigned value until the clocked write at time 10.
+    #1;
+    `checkh({a, b, c, d}, 4'h2)
     #2;
     `checkh({a, b, c, d}, 4'h3)
     $write("*-* All Finished *-*\n");

@@ -52,7 +52,17 @@ module t;
   initial begin
     i0 = 6'b000000; i1 = 6'b000001; i2 = 6'b000010; i3 = 6'b000100;
     S = 2'b00; #10;
+    if (Y !== i0) $fatal(1, "default select 0 returned %h", Y);
     S = 2'b01; #10;
+    if (Y !== i1) $fatal(1, "default select 1 returned %h", Y);
+
+    // Every input has the same low nibble. A four-bit child loses this distinction.
+    i0 = 6'h35; i1 = 6'h25; i2 = 6'h15; i3 = 6'h05;
+    for (int i = 0; i < 4; ++i) begin
+      S = 2'(i);
+      #1;
+      if (Y !== 6'h35 - (6'(i) << 4)) $fatal(1, "select %0d returned %h", S, Y);
+    end
     $write("*-* All Finished *-*\n");
   end
 endmodule

@@ -2057,6 +2057,20 @@ class ParamProcessor final {
 
         UASSERT_OBJ(classp, nodep, "Class or interface ref has no classp/ifacep");
 
+        // Relink before indexing explicit arguments. An argument that still points to the
+        // template would look absent here, and its default would overwrite the explicit type.
+        for (const AstPin* const pinp : VNList<AstPin>{paramsp}) {
+            const AstNode* const modParamp = pinp->modVarp()
+                                                 ? static_cast<const AstNode*>(pinp->modVarp())
+                                                 : pinp->modPTypep();
+            const AstNodeModule* const ownerp
+                = modParamp ? VN_CAST(modParamp->aboveLoopp(), NodeModule) : nullptr;
+            if (ownerp && ownerp != classp && ownerp->origName() == classp->origName()) {
+                relinkPinsByName(paramsp, classp);
+                break;
+            }
+        }
+
         // Get the parameter list for this class
         m_classTypeParams.clear();
         m_paramIndex.clear();
@@ -2163,21 +2177,6 @@ class ParamProcessor final {
         // Must be a separate loop, as constant conversion may have changed some pointers.
         string longname = srcModp->name() + "_";
         if (debug() >= 9 && paramsp) paramsp->dumpTreeAndNext(cout, "-  cellparams: ");
-        // A pin of a class nested in a cloned class can still point to a parameter of another
-        // copy of the class
-        if (VN_IS(srcModp, Class)) {
-            for (const AstPin* const pinp : VNList<AstPin>{paramsp}) {
-                const AstNode* const modParamp = pinp->modVarp()
-                                                     ? static_cast<const AstNode*>(pinp->modVarp())
-                                                     : pinp->modPTypep();
-                const AstNodeModule* const ownerp
-                    = modParamp ? VN_CAST(modParamp->aboveLoopp(), NodeModule) : nullptr;
-                if (ownerp && ownerp != srcModp && ownerp->origName() == srcModp->origName()) {
-                    relinkPinsByName(paramsp, srcModp);
-                    break;
-                }
-            }
-        }
 
         if (srcModp->hierBlock()) {
             longname = parameterizedHierBlockName(srcModp, paramsp);

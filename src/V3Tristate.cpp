@@ -2672,6 +2672,31 @@ class TristateVisitor final : public TristateBaseVisitor {
         return false;
     }
 
+    // Represent an instance-specific pull as a continuous driver in the target net's
+    // resolution. Other bits of a selected net and sibling instances stay undriven.
+    void lowerHierPulls(AstNetlist* rootp) {
+        std::vector<AstPull*> pulls;
+        rootp->foreach([&](AstPull* pullp) { pulls.push_back(pullp); });
+        for (AstPull* const pullp : pulls) {
+            AstNodeExpr* const exprp = pullp->lhsp();
+            AstSel* const selp = VN_CAST(exprp, Sel);
+            AstVarXRef* const xrefp = VN_CAST(selp ? selp->fromp() : exprp, VarXRef);
+            if (!xrefp || !xrefp->varp() || !xrefp->varp()->isNet()) continue;
+            if (selp && (!VN_IS(selp->lsbp(), Const) || selp->lsbConst() < 0
+                         || selp->msbConst() >= xrefp->width())) continue;
+            FileLine* const flp = pullp->fileline();
+            const int lsb = selp ? selp->lsbConst() : 0;
+            V3Number value{pullp, xrefp->width()};
+            value.setAllBitsZ();
+            for (int i = lsb; i < lsb + exprp->width(); ++i) value.setBit(i, pullp->direction());
+            AstAssignW* const assignp = new AstAssignW{
+                flp, xrefp->unlinkFrBack(), new AstConst{flp, value}};
+            assignp->strengthSpecp(new AstStrengthSpec{flp, VStrength::PULL, VStrength::PULL});
+            pullp->replaceWith(new AstAlways{assignp});
+            VL_DO_DANGLING(pullp->deleteTree(), pullp);
+        }
+    }
+
     // Resolve a continuous hierarchical driver with the other drivers in the net's own
     // module. Transfer its value and per-bit enable separately across the instance boundary.
     void lowerHierDrivers(AstNetlist* netlistp,
@@ -2796,6 +2821,7 @@ public:
     explicit TristateVisitor(AstNetlist* netlistp) {
         m_tgraph.clearAndCheck();
         std::vector<std::pair<AstNodeModule*, AstAlways*>> transfers;
+        lowerHierPulls(netlistp);
         lowerHierDrivers(netlistp, transfers);
         // Process interface modules first, so an interface tristate net is recorded
         // (AuxAstVar::ifaceTristate) before any module that drives it across hierarchy is

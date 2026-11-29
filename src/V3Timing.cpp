@@ -386,6 +386,11 @@ class TimingSuspendableVisitor final : public VNVisitor {
             }
         }
     }
+    void visit(AstSenTree* nodep) override {
+        // A static sensitivity list is evaluated by the scheduler. There is no
+        // calling process to which a method in that expression can propagate flags.
+        if (m_procp) iterateChildren(nodep);
+    }
     void visit(AstNodeCCall* nodep) override {
         AstCFunc* const funcp = nodep->funcp();
         UASSERT_OBJ(funcp, nodep, "AstNodeCCall must have non-null funcp post-link");

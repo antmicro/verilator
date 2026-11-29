@@ -516,6 +516,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstVar* senseEnp = nullptr;  // Driven bits observed by a hierarchical reader
     };
     std::map<AstVar*, HierRead> m_hierReads;
+    // Parent wires of a net lifted through inout ports, keyed by its child declaration.
+    std::map<AstVar*, std::vector<std::pair<AstCell*, AstVar*>>> m_liftedParents;
 
     // TYPES
     struct RefStrength final {
@@ -764,6 +766,10 @@ class TristateVisitor final : public TristateBaseVisitor {
             sensep = new AstVar{varp->fileline(), VVarType::MODULETEMP,
                                 varp->name() + "__VhierReadEn", varp->dtypep()};
             findParentModule(varp)->addStmtsp(sensep);
+            const auto it = m_liftedParents.find(varp);
+            if (it != m_liftedParents.end()) {
+                for (const auto& parent : it->second) hierSenseEnablep(parent.second);
+            }
         }
         return sensep;
     }
@@ -4121,6 +4127,19 @@ class TristateVisitor final : public TristateBaseVisitor {
             const HierRead& read = entry.second;
             if (!read.senseEnp) continue;
             FileLine* const fl = varp->fileline();
+            const auto it = m_liftedParents.find(varp);
+            if (it != m_liftedParents.end()) {
+                // The split port's own enable only describes the child's drivers.
+                // Read the full resolved mask from the actual at each instance.
+                for (const auto& parent : it->second) {
+                    AstCell* const cellp = parent.first;
+                    AstVar* const parentEnp = m_hierReads.at(parent.second).senseEnp;
+                    findParentModule(cellp)->addStmtsp(new AstAlways{new AstAssignW{
+                        fl, newVarXRef(fl, read.senseEnp, cellp->name(), VAccess::WRITE, ""),
+                        new AstVarRef{fl, parentEnp, VAccess::READ}}});
+                }
+                continue;
+            }
             AstNodeExpr* maskp;
             if (read.disabledp) {
                 maskp = new AstNot{fl, new AstVarRef{fl, read.disabledp, VAccess::READ}};
@@ -4215,6 +4234,10 @@ class TristateVisitor final : public TristateBaseVisitor {
         // writes in tasks and connections to child output pins.
         std::map<AstVar*, std::vector<std::pair<int, int>>> ranges;
         netlistp->foreach([&](AstNodeVarRef* refp) {
+            if (refp->access().isWriteOrRW()) {
+                const auto it = m_hierReads.find(refp->varp());
+                if (it != m_hierReads.end()) it->second.written = true;
+            }
             AstVar* const varp = refp->varp();
             if (!refp->access().isWriteOrRW() || !varp || !isFloatingOutputCandidate(varp)) return;
             // A hierarchical driver may target just one instance of this module.
@@ -4253,11 +4276,16 @@ class TristateVisitor final : public TristateBaseVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit TristateVisitor(AstNetlist* netlistp) {
+    TristateVisitor(AstNetlist* netlistp, const std::vector<AstPin*>& liftedPins) {
         m_tgraph.clearAndCheck();
-        findOutputDrivers(netlistp);
-        std::vector<HierTransfer> transfers;
         findOpenInputNets(netlistp);
+        for (AstPin* const pinp : liftedPins) {
+            AstVar* const portp = pinp->modVarp();
+            AstVar* const wirep = VN_AS(pinp->exprp(), VarRef)->varp();
+            m_liftedParents[portp].emplace_back(VN_AS(pinp->aboveLoopp(), Cell), wirep);
+            m_hierReads.emplace(portp, HierRead{});
+            m_hierReads.emplace(wirep, HierRead{});
+        }
         netlistp->foreach([&](AstVarXRef* refp) {
             AstVar* const varp = refp->varp();
             if (refp->access().isReadOnly() && varp && !varp->isIO()
@@ -4269,12 +4297,10 @@ public:
                 m_hierReads.emplace(varp, HierRead{});
             }
         });
-        netlistp->foreach([&](AstNodeVarRef* refp) {
-            if (refp->access().isWriteOrRW()) {
-                const auto it = m_hierReads.find(refp->varp());
-                if (it != m_hierReads.end()) it->second.written = true;
-            }
-        });
+        // An undriven output net contributes Z to the parent's resolved wire.
+        // The per-module driver graph does not see writes in tasks or across hierarchy.
+        findOutputDrivers(netlistp);
+        std::vector<HierTransfer> transfers;
         findDrivenHierVariables(netlistp);
         prepareAliasMasks(netlistp);
         lowerHierPulls(netlistp);
@@ -4959,7 +4985,7 @@ void V3Tristate::tristateAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     { TranSupplyControls{nodep}; }
     { TranNets{nodep}; }
-    V3Inst::liftHierInoutPins(nodep);
-    { TristateVisitor{nodep}; }  // Destruct before checking
+    const auto liftedPins = V3Inst::liftHierInoutPins(nodep);
+    { TristateVisitor{nodep, liftedPins}; }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("tristate", 0, dumpTreeEitherLevel() >= 3);
 }

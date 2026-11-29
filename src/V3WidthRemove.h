@@ -42,6 +42,13 @@ class WidthRemoveVisitor final : public VNVisitor {
     }
 
     // VISITORS
+    void visit(AstVar* nodep) override {
+        if (nodep->isInout() && nodep->declDirection().isInput()) {
+            // Later tristate lowering uses the effective direction for its split ports.
+            nodep->declDirection(VDirection::INOUT);
+        }
+        iterateChildren(nodep);
+    }
     void visit(AstSigned* nodep) override {
         VL_DO_DANGLING(replaceWithSignedVersion(nodep, nodep->lhsp()->unlinkFrBack()), nodep);
     }

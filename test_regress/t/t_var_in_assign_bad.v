@@ -8,7 +8,7 @@ module t (  /*AUTOARG*/
     // Inputs
     value
 );
-  input [3:0] value;
+  input var logic [3:0] value;
   assign value = 4'h0;
   sub sub (.valueSub(value[3:0]));
 endmodule
@@ -17,6 +17,6 @@ module sub (  /*AUTOARG*/
     // Inputs
     valueSub
 );
-  input [3:0] valueSub;
+  input var logic [3:0] valueSub;
   assign valueSub = 4'h0;
 endmodule

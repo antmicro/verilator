@@ -407,8 +407,49 @@ public:
 //######################################################################
 // Link class functions
 
+// A child inout connected to a whole input net can drive that net in both
+// directions if all connections to the input are collapsible nets (IEEE 23.3.3.1).
+static void coerceInputNets(AstNetlist* rootp) {
+    std::unordered_map<AstVar*, std::vector<AstVar*>> parents;
+    std::unordered_set<AstVar*> nonNetActual;
+    std::unordered_set<AstVar*> connectedToNet;
+    std::vector<AstVar*> driven;
+    const auto plainNet = [](const AstVar* varp) {
+        return varp && (varp->varType() == VVarType::WIRE || varp->varType() == VVarType::TRIWIRE
+                        || varp->varType() == VVarType::PORT);
+    };
+    rootp->foreach([&](AstPin* pinp) {
+        AstVar* const portp = pinp->modVarp();
+        if (!portp || pinp->param() || (!portp->isInput() && !portp->isInout())) return;
+        const auto* const refp = VN_CAST(pinp->exprp(), VarRef);
+        AstVar* const actualp = refp ? refp->varp() : nullptr;
+        if (portp->isInput()) {
+            if (plainNet(actualp)) connectedToNet.insert(portp);
+            else nonNetActual.insert(portp);
+        }
+        if (plainNet(actualp) && actualp->isInput()) {
+            parents[portp].push_back(actualp);
+            if (portp->isInout()) driven.push_back(portp);
+        }
+    });
+    while (!driven.empty()) {
+        const auto found = parents.find(driven.back());
+        driven.pop_back();
+        if (found == parents.end()) continue;
+        for (AstVar* const actualp : found->second) {
+            if (!actualp->isInput() || !connectedToNet.count(actualp) || nonNetActual.count(actualp)) {
+                continue;
+            }
+            actualp->direction(VDirection::INOUT);
+            actualp->declDirection(VDirection::INOUT);
+            driven.push_back(actualp);
+        }
+    }
+}
+
 void V3LinkLValue::linkLValue(AstNetlist* nodep) {
     UINFO(4, __FUNCTION__ << ": ");
+    coerceInputNets(nodep);
     { LinkLValueVisitor{nodep, VAccess::NOCHANGE}; }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("linklvalue", 0, dumpTreeEitherLevel() >= 6);
 }

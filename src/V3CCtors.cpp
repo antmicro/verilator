@@ -151,6 +151,14 @@ class CCtorsVisitor final : public VNVisitor {
     }
     static AstAssign* newResetp(AstVar* varp) {
         FileLine* const flp = varp->fileline();
+        // Initialize the drive mask before its first procedural or external update.
+        if (varp->defaultDrivenMask()) {
+            V3Number enabled{varp, varp->width()};
+            enabled.setAllBits1();
+            AstVarRef* const refp = new AstVarRef{flp, varp, VAccess::WRITE};
+            refp->selfPointer(VSelfPointerText{VSelfPointerText::This{}});
+            return new AstAssign{flp, refp, new AstConst{flp, enabled}};
+        }
         return new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
                              new AstCReset{flp, varp, true}};
     }

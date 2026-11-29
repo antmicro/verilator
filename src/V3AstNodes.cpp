@@ -2067,6 +2067,14 @@ void AstGenBlock::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, unnamed);
     dumpJsonGen(str);
 }
+void AstGenIf::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (bindOrigin()) str << " bindOrigin=" << bindOrigin();
+}
+void AstGenIf::dumpJson(std::ostream& str) const {
+    if (bindOrigin()) dumpJsonNumFunc(str, bindOrigin);
+    dumpJsonGen(str);
+}
 void AstIf::dump(std::ostream& str) const {
     Super::dump(str);
     if (isBoundsCheck()) str << " [BOUNDS]";

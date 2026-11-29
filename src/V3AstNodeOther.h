@@ -3476,6 +3476,7 @@ class AstGenIf final : public AstNodeGen {
     // @astgen op1 := condp : AstNodeExpr
     // @astgen op2 := thensp : List[AstNode]
     // @astgen op3 := elsesp : List[AstNode]
+    int m_bindOrigin = 0;  // Generate-selected directive in another module
 public:
     AstGenIf(FileLine* fl, AstNodeExpr* condp, AstNode* thensp, AstNode* elsesp)
         : ASTGEN_SUPER_GenIf(fl) {
@@ -3484,6 +3485,10 @@ public:
         this->addElsesp(elsesp);
     }
     ASTGEN_MEMBERS_AstGenIf;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    int bindOrigin() const { return m_bindOrigin; }
+    void bindOrigin(int id) { m_bindOrigin = id; }
 };
 
 // === AstNodeModule ===

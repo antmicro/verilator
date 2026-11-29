@@ -2653,10 +2653,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                                   std::vector<PortSlice>& slices) {
         if (lsb < 0 || lsb > exprp->width() - width) return false;
         if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
-            AstVar* const varp = refp->varp();
-            if (!varp->isNet() && !(varp->varType().isPort() && varp->declDirection().isInout())) {
-                return false;
-            }
+            if (!refp->varp()->isNetOrImplicitInout()) return false;
             slices.push_back({refp->varp(), lsb, portLsb, width});
             return true;
         }
@@ -3381,6 +3378,16 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    static string hierDriverPath(const AstNodeModule* sourcep, const AstVarXRef* refp) {
+        // A design top has a unique instance under the synthetic $root wrapper. Here the
+        // linked module-relative path also describes top-qualified and absolute references.
+        // In a reused module an absolute reference may instead select a different instance.
+        if (sourcep && sourcep->level() == 2 && !refp->resolvedDotted().empty()) {
+            return refp->resolvedDotted();
+        }
+        return refp->dotted();
+    }
+
     // A downward path names one descendant for each elaborated instance of fromp.
     // Upward paths can have several writers sharing one destination.
     static std::vector<AstCell*> descendantPath(AstNodeModule* fromp, const string& path,
@@ -3388,13 +3395,16 @@ class TristateVisitor final : public TristateBaseVisitor {
         std::vector<AstCell*> cells;
         size_t start = 0;
         while (start < path.size()) {
-            const size_t dot = path.find('.', start);
-            const string name = path.substr(start, dot - start);
             AstCell* childp = nullptr;
             for (AstNode* const stmtp : fromp->stmtspList()) {
                 if (AstCell* const cellp = VN_CAST(stmtp, Cell)) {
-                    if (cellp->name() == name) {
+                    // V3Begin flattens generate scopes into the instance name.
+                    const string name = VString::replaceSubstr(cellp->name(), "__DOT__", ".");
+                    const size_t end = start + name.size();
+                    if (path.compare(start, name.size(), name) == 0
+                        && (end == path.size() || path[end] == '.')) {
                         childp = cellp;
+                        start = end + 1;
                         break;
                     }
                 }
@@ -3402,8 +3412,6 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (!childp) return {};
             cells.push_back(childp);
             fromp = childp->modp();
-            if (dot == string::npos) break;
-            start = dot + 1;
         }
         if (fromp != ownerp) cells.clear();
         return cells;
@@ -3482,7 +3490,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstNodeModule* const sourcep = findParentModule(assignp);
             AstNodeModule* const ownerp = findParentModule(netp);
             if (!sourcep || !VN_IS(ownerp, Module)) continue;
-            const auto path = descendantPath(sourcep, xrefp->dotted(), ownerp);
+            const auto path = descendantPath(sourcep, hierDriverPath(sourcep, xrefp), ownerp);
             if (path.empty()) continue;
             FileLine* const fl = assignp->fileline();
             const string prefix = "__VhierDriver" + cvtToStr(id++);
@@ -4099,6 +4107,7 @@ bool V3Tristate::isDrivenResult(const AstNodeExpr* exprp) {
 void V3Tristate::tristateAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     { TranNets{nodep}; }
+    V3Inst::liftHierInoutPins(nodep);
     { TristateVisitor{nodep}; }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("tristate", 0, dumpTreeEitherLevel() >= 3);
 }

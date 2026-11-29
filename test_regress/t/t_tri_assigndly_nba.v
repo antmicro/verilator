@@ -17,20 +17,21 @@ module t (
 
   int cyc;
 
-  // verilator lint_off MULTIDRIVEN
-  logic tribus;
-  // verilator lint_on MULTIDRIVEN
+  tri tribus;
+  logic driver1_value, driver2_value;
+  assign tribus = driver1_value;
+  assign tribus = driver2_value;
 
   wire driver1_en = cyc[0];
   wire driver1_dat = cyc[1];
   always @(negedge clk) begin
-    tribus <= driver1_en ? driver1_dat : 1'bz;
+    driver1_value <= driver1_en ? driver1_dat : 1'bz;
   end
 
   wire driver2_en = cyc[2];
   wire driver2_dat = cyc[3];
   always @(negedge clk) begin
-    tribus <= driver2_en ? driver2_dat : 1'bz;
+    driver2_value <= driver2_en ? driver2_dat : 1'bz;
   end
 
   always @(posedge clk) begin

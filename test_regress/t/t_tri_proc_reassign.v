@@ -31,9 +31,10 @@ module t (
   logic [3:0] concat_result;
   logic [3:0] indexed_result;
   tri_proc_if proc_if ();
-  // verilator lint_off MULTIDRIVEN
-  logic [6:0] multi_result;
-  // verilator lint_on MULTIDRIVEN
+  tri [6:0] multi_result;
+  logic [6:0] drive_a, drive_b;
+  assign multi_result = drive_a;
+  assign multi_result = drive_b;
 
   always_comb begin
     result = 'z;
@@ -46,13 +47,13 @@ module t (
   end
 
   always_comb begin
-    multi_result = 'z;
-    if (enable_a) multi_result = 7'h01;
+    drive_a = 'z;
+    if (enable_a) drive_a = 7'h01;
   end
 
   always_comb begin
-    multi_result = 'z;
-    if (enable_b) multi_result = 7'h04;
+    drive_b = 'z;
+    if (enable_b) drive_b = 7'h04;
   end
 
   always_comb begin

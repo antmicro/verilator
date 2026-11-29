@@ -144,7 +144,7 @@ class TristateVertex final : public V3GraphVertex {
     AstNode* const m_nodep;  // Node this vertex represents
     bool m_isTristate = false;  // Logic indicates a tristate
     bool m_feedsTri = false;  // Propagates to a tristate node (on RHS)
-    bool m_forwardRead = false;  // Read that forwards a drive mask through continuous wiring
+    bool m_forwardRead = false;  // Read that forwards a stored Z into a continuous net driver
     bool m_processed = false;  // Tristating was cleaned up
 public:
     TristateVertex(V3Graph* graphp, AstNode* nodep)
@@ -544,6 +544,10 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstNodeVarRef* m_varrefp;  // Variable reference within m_lhsp to retarget to enable var
         AstNodeExpr* m_enp;  // Procedural enable value to assign through m_lhsp
     };
+    struct ProcAssignStorage final {
+        AstVar* m_datap;  // Value retained after deassign
+        AstVar* m_enp;  // Driven bits retained after deassign
+    };
     struct ProceduralEnable final {
         AstNodeExpr* m_lhsp;  // Enable LHS piece to concat onto the combined assignment LHS
         AstNodeExpr* m_rhsp;  // Enable value piece to concat onto the combined assignment RHS
@@ -576,6 +580,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     std::vector<std::pair<AstAssignW*, AstVar*>> m_comparisonSenseConnections;
     AssignEnableMap m_assignEnps;  // Raw enable expression for each procedural assignment
     ProceduralEnableMap m_proceduralEnables;  // Enable updates to merge into assignments
+    std::map<AstVar*, ProcAssignStorage> m_procAssignVars;  // Storage to retain at deassign
     int m_unique = 0;
     bool m_alhs = false;  // On LHS of assignment
     bool m_inAlias = false;  // Inside alias statement
@@ -1152,18 +1157,25 @@ class TristateVisitor final : public TristateBaseVisitor {
     void aggregateTriSameStrength(AstNodeModule* nodep, AstVar* const varp, AstVar* const envarp,
                                   RefStrengthVec::iterator beginStrength,
                                   RefStrengthVec::iterator endStrength) {
-        // Separate procedural processes are independent drivers, but ordered assignments within
-        // one process form a single driver. Create data and enable variables for each driver, then
-        // aggregate independent drivers using | to form assignments to varp and envarp.
+        // Group writes to the same procedural driver before combining independent drivers
+        // using | to form assignments to varp and envarp.
         struct DriverGroup final {
             const AstNodeProcedure* m_procedurep;  // Process owning these assignments
             std::vector<RefStrength*> m_refsp;  // Ordered assignments in this driver
         };
         std::vector<DriverGroup> drivers;
         std::map<const AstNodeProcedure*, size_t> procedureToDriver;
+        AstVar* const invarp = beginStrength->m_varrefp->varp();
+        const bool procAssign
+            = v3Global.hasAssignDeassign()
+              && std::any_of(beginStrength, endStrength, [](const RefStrength& ref) {
+                     return VN_IS(ref.m_assignp, AssignCont);
+                 });
         for (auto it = beginStrength; it != endStrength; ++it) {
             if (it->m_procedurep) {
-                const auto emplaced = procedureToDriver.emplace(it->m_procedurep, drivers.size());
+                // Writes from any process update the same variable storage (IEEE 1800-2023 6.5).
+                const auto* const keyp = invarp->isNet() ? it->m_procedurep : nullptr;
+                const auto emplaced = procedureToDriver.emplace(keyp, drivers.size());
                 if (!emplaced.second) {
                     drivers[emplaced.first->second].m_refsp.push_back(&*it);
                     continue;
@@ -1189,6 +1201,10 @@ class TristateVisitor final : public TristateBaseVisitor {
             newEnLhsp->setDfgTriLowered();
             UINFO(9, "       newenlhsp " << newEnLhsp);
             nodep->addStmtsp(newEnLhsp);
+
+            if (driver.m_procedurep && procAssign) {
+                m_procAssignVars.emplace(invarp, ProcAssignStorage{newLhsp, newEnLhsp});
+            }
 
             for (RefStrength* const refStrengthp : driver.m_refsp) {
                 AstNodeVarRef* refp = refStrengthp->m_varrefp;
@@ -2145,18 +2161,28 @@ class TristateVisitor final : public TristateBaseVisitor {
                 if (!assignWp->timingControlp()) addToAssignmentList(assignWp);
             }
 
-            if (VN_IS(nodep, AssignW) && nodep->lhsp()->exists([&](const AstNodeVarRef* refp) {
-                    return refp->access().isWriteOrRW()
-                           && (refp->varp()->isNet() || m_hierReads.count(refp->varp()));
-                })) {
-                // A released bit can pass through wiring to a variable read from another scope.
-                forEachDriveOperand(nodep->rhsp(), [&](AstNodeExpr* operandp) {
-                    if (AstNodeVarRef* const refp = VN_CAST(operandp, NodeVarRef)) {
-                        if (canHoldZ(refp->varp())) m_tgraph.forwardRead(refp);
-                    }
+            if (VN_IS(nodep, AssignW)) {
+                const bool hierDrive = nodep->lhsp()->exists([&](const AstNodeVarRef* refp) {
+                    return refp->access().isWriteOrRW() && m_hierReads.count(refp->varp());
                 });
+                if (hierDrive || nodep->lhsp()->exists([](const AstVarRef* refp) {
+                        return refp->access().isWriteOrRW() && refp->varp()->isNet()
+                               && !refp->varp()->isIO();
+                    })) {
+                    // Forward the source enable only if the graph shows it can actually float.
+                    forEachDriveOperand(nodep->rhsp(), [&](AstNodeExpr* operandp) {
+                        if (AstNodeVarRef* const refp = VN_CAST(operandp, NodeVarRef)) {
+                            AstVar* const varp = refp->varp();
+                            if (canHoldZ(varp)
+                                && (hierDrive
+                                    || (!varp->isIO()
+                                        && (varp->isNet() || varp->varType() == VVarType::VAR)))) {
+                                m_tgraph.forwardRead(refp);
+                            }
+                        }
+                    });
+                }
             }
-
             if (nodep->user2() & U2_GRAPHING) return;
             VL_RESTORER(m_logicp);
             m_logicp = nodep;
@@ -2274,6 +2300,16 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
     void visit(AstAssign* nodep) override { visitProceduralAssign(nodep); }
     void visit(AstAssignDly* nodep) override { visitProceduralAssign(nodep); }
+    void visit(AstAssignCont* nodep) override {
+        // A hierarchical driver cannot take ownership of the target's procedural storage here.
+        if (nodep->lhsp()->exists([](const AstVarXRef*) { return true; })) {
+            visit(static_cast<AstNode*>(nodep));
+        } else {
+            visitAssign(nodep);
+        }
+    }
+    // Deassign changes the mode of the procedural driver without contributing a new value.
+    void visit(AstDeassign*) override {}
 
     AstNodeExpr* eventDriveEnablep(AstNodeExpr* exprp) {
         FileLine* const fl = exprp->fileline();
@@ -2735,8 +2771,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
         return dtypep->isFourstate() || dtypep->mimicsFourstate();
     }
-    // Mark only operands that can forward a Z bit. Select indices, conditions and
-    // arithmetic/logical operands affect the value without passing through their mask.
+    // Visit operands whose bits can pass a floating value through the expression.
     template <typename T_Func>
     static void forEachDriveOperand(AstNodeExpr* exprp, const T_Func& func) {
         if (AstSel* const selp = VN_CAST(exprp, Sel)) {
@@ -2767,8 +2802,6 @@ class TristateVisitor final : public TristateBaseVisitor {
                 if (!varp->isIO()) m_tgraph.setTristate(varp);
                 m_senseOperands.insert(refp);
                 m_tgraph.setTristate(refp);
-            } else if (VN_IS(operandp, And) || VN_IS(operandp, Or)) {
-                m_senseOperands.insert(operandp);
             }
         });
     }
@@ -3196,6 +3229,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                        && m_tgraph.feedsTri(nodep)) {
                 // Then propagate the enable from the original variable
                 m_tgraph.didProcess(nodep);
+
                 UINFO(9, "     Ref-to-tri " << nodep);
                 FileLine* const fl = nodep->fileline();
                 if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
@@ -3226,7 +3260,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         const auto it = m_forceEnVars.find(refp->varp());
         return it == m_forceEnVars.end() ? nullptr : it->second;
     }
-    static AstNodeVarRef* forceEnableLhsp(AstNodeExpr* lhsp, AstVar* enp) {
+    static AstNodeVarRef* newEnableLhsp(AstNodeExpr* lhsp, AstVar* enp) {
         AstNodeVarRef* const enableRefp = VN_AS(lhsp, NodeVarRef)->cloneTree(false);
         enableRefp->varp(enp);
         enableRefp->name(enp->name());
@@ -3250,14 +3284,14 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstNodeExpr* const maskp = getEnp(nodep->rhsp());
             nodep->rhsp()->user1p(nullptr);
             nodep->addNextHere(
-                new AstAssignForce{nodep->fileline(), forceEnableLhsp(nodep->lhsp(), enp), maskp});
+                new AstAssignForce{nodep->fileline(), newEnableLhsp(nodep->lhsp(), enp), maskp});
         }
     }
     void visit(AstRelease* nodep) override {
         if (AstVar* const enp = forceEnablep(nodep->lhsp())) {
             if (!m_graphing) {
                 nodep->addNextHere(
-                    new AstRelease{nodep->fileline(), forceEnableLhsp(nodep->lhsp(), enp)});
+                    new AstRelease{nodep->fileline(), newEnableLhsp(nodep->lhsp(), enp)});
             }
         } else {
             visit(static_cast<AstNode*>(nodep));
@@ -3935,6 +3969,21 @@ public:
         m_processedIfaces = true;
         // Then the rest in the historical order; interfaces are skipped (already done).
         iterateChildrenBackwardsConst(netlistp);
+
+        if (!m_procAssignVars.empty()) {
+            netlistp->foreach([&](AstDeassign* deassignp) {
+                deassignp->lhsp()->foreach([&](AstNodeVarRef* refp) {
+                    if (!refp->access().isWriteOrRW()) return;
+                    const auto it = m_procAssignVars.find(refp->varp());
+                    if (it == m_procAssignVars.end()) return;
+                    // Release both parts while keeping their last assigned values (IEEE 10.6.1).
+                    AstNodeVarRef* const enRefp = newEnableLhsp(refp, it->second.m_enp);
+                    deassignp->addNextHere(new AstDeassign{deassignp->fileline(), enRefp});
+                    refp->varp(it->second.m_datap);
+                    refp->name(it->second.m_datap->name());
+                });
+            });
+        }
 
         // Combine interface tristate contributions after all modules processed
         combineIfaceContribs();

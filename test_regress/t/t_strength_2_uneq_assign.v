@@ -9,7 +9,7 @@ module t (
 );
 
   wire [5:0] a;
-  assign (weak0, strong1) a = clk ? 'z : '0;
+  assign (weak0, strong1) a = clk ? 'z : 6'b100101;
   assign (strong0, pull1) a = 6'b110001;
   initial begin
     if (a === 6'b110001) begin

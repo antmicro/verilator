@@ -182,6 +182,7 @@ class VlDelayScheduler final {
     std::vector<VlCoroutineHandle> m_reactive;  // Program threads to resume in Reactive region
     // Program threads being resumed in the Reactive region. As member to avoid reallocations
     std::vector<VlCoroutineHandle> m_reactiveSwap;
+    bool m_activePending = false;  // Reevaluate logic after a process resumed outside Active
     std::vector<VlCoroutineHandle>
         m_forevered;  // Coroutines, that called wait(0), and are to be freed.
     // Their callers are freed recursively through m_continuation.
@@ -214,7 +215,8 @@ public:
     // Are there coroutines to resume at the current simulation time?
     bool awaitingCurrentTime() const {
         return !m_context.gotFinish()
-               && (!m_queue.empty() && (m_queue.cbegin()->first <= m_context.time()));
+               && (m_activePending
+                   || (!m_queue.empty() && m_queue.cbegin()->first <= m_context.time()));
     }
     // Are there coroutines to resume in the inactive region after a #0 delay?
     bool awaitingZeroDelay() const { return !m_context.gotFinish() && !m_zeroDelayed.empty(); }

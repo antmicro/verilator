@@ -19,7 +19,7 @@ class nba_waiter;
   task wait_for_nba_region;
     static int nba;
     int next_nba;
-    next_nba++;
+    next_nba = nba + 1;
     nba <= `DELAY next_nba;
     @(nba);
   endtask

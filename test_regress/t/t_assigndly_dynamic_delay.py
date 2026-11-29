@@ -14,6 +14,6 @@ test.top_filename = "t/t_assigndly_dynamic"
 
 test.compile(verilator_flags2=["--binary +define+WITH_DELAY"])
 
-test.execute()
+test.execute(check_finished=True)
 
 test.passes()

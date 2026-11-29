@@ -12,11 +12,11 @@ import vltest_bootstrap
 test.scenarios('simulator')
 test.top_filename = "t/t_gate_basic.v"
 
-test.main_time_multiplier = 10e-7 / 10e-9
+test.compile(verilator_flags2=[
+    "--binary --top-module t_timing_clock", "t/t_timing_clock.v",
+    "--timescale 10ns/1ns -Wno-RISEFALLDLY -Wno-SPECIFYIGN"
+])
 
-test.compile(timing_loop=True,
-             verilator_flags2=["--timing --timescale 10ns/1ns -Wno-RISEFALLDLY -Wno-SPECIFYIGN"])
-
-test.execute()
+test.execute(check_finished=True)
 
 test.passes()

@@ -387,7 +387,7 @@ class WidthVisitor final : public VNVisitor {
     AstNodeExpr* m_fromParentp = nullptr;  // Method call or member select iterating its fromp()
     AstNode* m_seqUnsupp = nullptr;  // Property has unsupported node
     bool m_hasSExpr = false;  // Property has a sequence expression
-    const AstCell* m_cellp = nullptr;  // Current cell, whose port connections are visited
+    AstCell* m_cellp = nullptr;  // Current cell, whose port connections are visited
     std::vector<AstVar*> m_splitIfaceArrayVarps;  // Interface arrays split by V3Param
     const AstEnumItem* m_enumItemp = nullptr;  // Current enum item
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
@@ -8625,6 +8625,32 @@ class WidthVisitor final : public VNVisitor {
         return true;
     }
 
+    // A collapsed input connects corresponding low bits bidirectionally. Extra high bits on
+    // either side have no connection across the port.
+    void resizeCoercedInput(AstPin* pinp, int modwidth, int conwidth) {
+        FileLine* const flp = pinp->fileline();
+        pinp->v3widthWarn(modwidth, conwidth,
+                          "Input port connection "
+                              << pinp->modVarp()->prettyNameQ() << " expects " << modwidth
+                              << " bits, but connection generates " << conwidth << " bits.");
+        userIterateAndNext(pinp->exprp(),
+                           WidthVP{pinp->exprp()->dtypep(), FINAL, STREAM_USE_ASSIGN}.p());
+        AstNodeExpr* const actualp = VN_AS(pinp->exprp(), NodeExpr)->unlinkFrBack();
+        if (conwidth > modwidth) {
+            pinp->exprp(new AstSel{flp, actualp, 0, modwidth});
+        } else {
+            const int padwidth = modwidth - conwidth;
+            AstVar* const padp
+                = new AstVar{flp, VVarType::WIRE,
+                             "__VinputPad_" + m_cellp->name() + "__" + pinp->modVarp()->name(),
+                             pinp->findLogicDType(padwidth, padwidth, VSigning::UNSIGNED)};
+            m_cellp->addNextHere(padp);
+            pinp->exprp(new AstConcat{flp, new AstVarRef{flp, padp, VAccess::WRITE}, actualp});
+        }
+        userIterateAndNext(pinp->exprp(),
+                           WidthVP{pinp->modVarp()->dtypep(), BOTH, STREAM_USE_ASSIGN}.p());
+    }
+
     void visit(AstPin* nodep) override {
         // UINFOTREE(1, nodep, "", "PinPre");
         // TOP LEVEL NODE
@@ -8718,7 +8744,10 @@ class WidthVisitor final : public VNVisitor {
                                    << " data type but connection is "
                                    << conDTypep->prettyDTypeNameQ() << " data type.");
                 } else if (nodep->modVarp()->isTristate()) {
-                    if (modwidth != conwidth) {
+                    if (modwidth != conwidth && nodep->modVarp()->declDirection().isInput()
+                        && conDTypep->isIntegralOrPacked() && modDTypep->isIntegralOrPacked()) {
+                        resizeCoercedInput(nodep, modwidth, conwidth);
+                    } else if (modwidth != conwidth) {
                         // Ideally should call pinReconnectSimple which would tolerate this
                         // then have a conversion warning
                         nodep->v3warn(E_UNSUPPORTED,

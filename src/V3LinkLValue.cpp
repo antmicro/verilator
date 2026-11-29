@@ -22,6 +22,7 @@
 
 #include "V3LinkLValue.h"
 
+#include "V3Const.h"
 #include "V3Task.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -407,10 +408,41 @@ public:
 //######################################################################
 // Link class functions
 
+// Use the constant evaluator after specialization so functions, casts and parameter
+// expressions use the same rules as other constant selects.
+static bool constantPortSelect(AstNodePreSel* selp) {
+    if (!VN_IS(selp->rhsp(), Const)) V3Const::constifyParamsNoWarnEdit(selp->rhsp());
+    if (selp->thsp() && !VN_IS(selp->thsp(), Const)) {
+        V3Const::constifyParamsNoWarnEdit(selp->thsp());
+    }
+    return VN_IS(selp->rhsp(), Const) && (!selp->thsp() || VN_IS(selp->thsp(), Const));
+}
+
 static bool plainNet(const AstVar* varp) {
     return varp
            && (varp->varType() == VVarType::WIRE || varp->varType() == VVarType::TRIWIRE
                || varp->varType() == VVarType::PORT);
+}
+
+// Return the nets in a collapsible port actual. Only constant selects participate.
+static bool collectPortNets(AstNode* exprp, std::vector<AstVar*>& nets) {
+    if (AstReplicate* const repp = VN_CAST(exprp, Replicate)) {
+        // The parser wraps a concatenation in a one-element replication.
+        return repp->countp()->isOne() && collectPortNets(repp->srcp(), nets);
+    }
+    if (AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+        return collectPortNets(concatp->lhsp(), nets) && collectPortNets(concatp->rhsp(), nets);
+    }
+    AstNode* basep = exprp;
+    while (const AstNodePreSel* const selp = VN_CAST(basep, NodePreSel)) basep = selp->fromp();
+    const AstVarRef* const refp = VN_CAST(basep, VarRef);
+    if (!refp || !plainNet(refp->varp())) return false;
+    while (AstNodePreSel* const selp = VN_CAST(exprp, NodePreSel)) {
+        if (!constantPortSelect(selp)) return false;
+        exprp = selp->fromp();
+    }
+    nets.push_back(refp->varp());
+    return true;
 }
 
 // A local continuous driver or a child inout can drive back through an input port
@@ -428,24 +460,27 @@ static void coerceInputNets(AstNetlist* rootp) {
     std::unordered_set<AstVar*> nonNetActual;
     std::unordered_set<AstVar*> connectedToNet;
     std::vector<AstVar*> driven;
-    rootp->foreach([&](AstPin* pinp) {
+    const auto recordPin = [&](AstPin* pinp) {
         AstVar* const portp = pinp->modVarp();
         if (!portp || pinp->param()
             || (!portp->isInput() && !portp->isInout() && !portp->direction().isOutput()))
             return;
-        const auto* const refp = VN_CAST(pinp->exprp(), VarRef);
-        AstVar* const actualp = refp ? refp->varp() : nullptr;
-        if (portp->isInput()) {
-            if (plainNet(actualp))
-                connectedToNet.insert(portp);
-            else
-                nonNetActual.insert(portp);
+        std::vector<AstVar*> nets;
+        if (!collectPortNets(pinp->exprp(), nets)) {
+            if (portp->isInput()) nonNetActual.insert(portp);
+            return;
         }
-        if (plainNet(actualp) && actualp->isInput()) {
+        if (portp->isInput()) connectedToNet.insert(portp);
+        for (AstVar* const actualp : nets) {
+            if (!actualp->isInput()) continue;
             parents[portp].push_back(actualp);
             if (portp->isInout() || portp->direction().isOutput()) driven.push_back(portp);
         }
-    });
+    };
+    // Index expressions can refer to types that exist only in the specialized module.
+    for (AstNodeModule* const modp : rootp->modulespList()) {
+        if (!modp->dead()) modp->foreach(recordPin);
+    }
     const auto coerce = [&](AstVar* varp) {
         if (!varp->isInput() || !connectedToNet.count(varp) || nonNetActual.count(varp)) return;
         varp->direction(VDirection::INOUT);
@@ -464,9 +499,9 @@ static void coerceInputNets(AstNetlist* rootp) {
     }
 }
 
-void V3LinkLValue::linkLValue(AstNetlist* nodep) {
+void V3LinkLValue::linkLValue(AstNetlist* nodep, bool paramed) {
     UINFO(4, __FUNCTION__ << ": ");
-    coerceInputNets(nodep);
+    if (paramed) coerceInputNets(nodep);
     { LinkLValueVisitor{nodep, VAccess::NOCHANGE}; }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("linklvalue", 0, dumpTreeEitherLevel() >= 6);
 }

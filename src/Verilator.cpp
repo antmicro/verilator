@@ -174,7 +174,7 @@ static void process() {
         // Correct state we couldn't know at parse time, repair SEL's
         V3LinkResolve::linkResolve(v3Global.rootp());
         // Set Lvalue's in variable refs
-        V3LinkLValue::linkLValue(v3Global.rootp());
+        V3LinkLValue::linkLValue(v3Global.rootp(), false);
         // Convert return/continue/disable to jumps
         V3LinkJump::linkJump(v3Global.rootp());
         // Convert --/++ to normal operations. Must be after LinkJump.
@@ -195,7 +195,7 @@ static void process() {
 
         V3LinkDot::linkDotParamed(v3Global.rootp());  // Cleanup as made new modules
         V3Param::finalizeDeferredParams(v3Global.rootp());
-        V3LinkLValue::linkLValue(v3Global.rootp());  // Resolve new VarRefs
+        V3LinkLValue::linkLValue(v3Global.rootp(), true);  // Resolve new VarRefs
 
         // Link cleanup of 'with' as final link phase before V3Width
         // (called only once, not when width a single params)

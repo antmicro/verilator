@@ -15,4 +15,9 @@ test.leak_check_disable()
 
 test.lint(fails=True, expect_filename=test.golden_filename)
 
+# Check the parser diagnostic independently of lexer errors.
+test.lint(top_filename="t/t_fuzz_eof_bad_module.v",
+          fails=True,
+          expect_filename="t/t_fuzz_eof_bad_module.out")
+
 test.passes()

@@ -5731,7 +5731,7 @@ gateDecl<nodep>:
         |       yRTRAN delay_controlE gateUnsupList ';'         { $$ = $3; GATEUNSUP($3, "rtran"); }
         |       yRTRANIF0 delay_controlE gateUnsupList ';'      { $$ = $3; GATEUNSUP($3, "rtranif0"); }
         |       yRTRANIF1 delay_controlE gateUnsupList ';'      { $$ = $3; GATEUNSUP($3, "rtranif1"); }
-        |       yTRANIF0 delay_controlE gateUnsupList ';'       { $$ = $3; GATEUNSUP($3, "tranif0"); }
+        |       yTRANIF0 delay_controlE gateTranif0List ';'      { $$ = $3; if ($2) BBUNSUP($1, "Unsupported: delayed tranif0"); DEL($2); }
         |       yTRANIF1 delay_controlE gateUnsupList ';'       { $$ = $3; GATEUNSUP($3, "tranif1"); }
         ;
 
@@ -5801,6 +5801,18 @@ gateTran<nodep>:
                           $$ = new AstImplicit{$<fl>1, $2->cloneTree(false)};
                           $<implicitp>$->addExprsp($4->cloneTree(false));
                           $$->addNext(new AstTran{$<fl>1, $2, $4}); DEL($1); }
+        ;
+gateTranif0List<nodep>:
+                gateTranif0                             { $$ = $1; }
+        |       gateTranif0List ',' gateTranif0          { $$ = $1->addNext($3); }
+        ;
+gateTranif0<nodep>:
+                gateFront variable_lvalue ',' variable_lvalue ',' gatePinExpr ')'
+                        { if ($1) BBUNSUP($<fl>1, "Unsupported: array of tranif0 gates");
+                          $$ = new AstImplicit{$<fl>1, $2->cloneTree(false)};
+                          $<implicitp>$->addExprsp($4->cloneTree(false));
+                          $<implicitp>$->addExprsp($6->cloneTree(false));
+                          $$->addNext(new AstTran{$<fl>1, $2, $4, $6}); DEL($1); }
         ;
 gateUnsupList<nodep>:
                 gateUnsup                               { $$ = $1; }

@@ -2748,7 +2748,11 @@ class TranNets final {
     void collapse(AstNodeModule* modp) {
         std::vector<AstTran*> gates;
         modp->foreach([&](AstTran* gatep) {
-            connect(gatep, gatep->ap(), gatep->bp());
+            if (!gatep->offp() || gatep->offp()->isZero()) {
+                connect(gatep, gatep->ap(), gatep->bp());
+            } else if (!gatep->offp()->isOne()) {
+                gatep->v3warn(E_UNSUPPORTED, "Unsupported: tranif0 with a variable control");
+            }
             gates.push_back(gatep);
         });
         for (AstTran* gatep : gates) VL_DO_DANGLING(gatep->unlinkFrBack()->deleteTree(), gatep);

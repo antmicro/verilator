@@ -5,4 +5,10 @@
 %Error-UNSUPPORTED: t/t_gate_tran_syntax_unsup.v:10:8: Unsupported: array of tran gates
    10 |   tran switches[1:0] (a, b);
       |        ^~~~~~~~
+%Error-UNSUPPORTED: t/t_gate_tran_syntax_unsup.v:11:3: Unsupported: delayed tranif0
+   11 |   tranif0 #1 (a[0], b[0], 1'b0);
+      |   ^~~~~~~
+%Error-UNSUPPORTED: t/t_gate_tran_syntax_unsup.v:12:11: Unsupported: array of tranif0 gates
+   12 |   tranif0 controlled_switches[1:0] (a, b, 2'b00);
+      |           ^~~~~~~~~~~~~~~~~~~
 %Error: Exiting due to

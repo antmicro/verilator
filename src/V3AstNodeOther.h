@@ -2229,11 +2229,13 @@ class AstTran final : public AstNode {
     // An ideal bidirectional pass switch. The terminals share drivers while connected.
     // @astgen op1 := ap : AstNodeExpr
     // @astgen op2 := bp : AstNodeExpr
+    // @astgen op3 := offp : Optional[AstNodeExpr]  // Open when high (tranif0)
 public:
-    AstTran(FileLine* fl, AstNodeExpr* ap, AstNodeExpr* bp)
+    AstTran(FileLine* fl, AstNodeExpr* ap, AstNodeExpr* bp, AstNodeExpr* offp = nullptr)
         : ASTGEN_SUPER_Tran(fl) {
         this->ap(ap);
         this->bp(bp);
+        this->offp(offp);
     }
     ASTGEN_MEMBERS_AstTran;
 };

@@ -158,7 +158,10 @@ class LinkLValueVisitor final : public VNVisitor {
     void visit(AstTran* nodep) override {
         VL_RESTORER(m_setRefLvalue);
         m_setRefLvalue = VAccess::READWRITE;
-        iterateChildren(nodep);
+        iterate(nodep->ap());
+        iterate(nodep->bp());
+        m_setRefLvalue = VAccess::READ;
+        iterateNull(nodep->offp());
     }
     void visit(AstAlias* nodep) override {
         VL_RESTORER(m_setRefLvalue);

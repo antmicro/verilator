@@ -1707,6 +1707,7 @@ class WidthVisitor final : public VNVisitor {
         if (nodep->didWidthAndSet()) return;
         userIterate(nodep->ap(), WidthVP{SELF, BOTH}.p());
         userIterate(nodep->bp(), WidthVP{SELF, BOTH}.p());
+        if (nodep->offp()) userIterate(nodep->offp(), WidthVP{SELF, BOTH}.p());
     }
     void visit(AstAlias* nodep) override {
         if (!nodep->didWidthAndSet()) {

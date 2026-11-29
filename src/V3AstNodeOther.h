@@ -2827,6 +2827,9 @@ public:
     bool isIfaceParam() const { return m_isIfaceParam; }
     bool isSignal() const { return varType().isSignal(); }
     bool isNet() const { return varType().isNet(); }
+    bool isNetOrImplicitInout() const {
+        return isNet() || (varType().isPort() && declDirection() == VDirection::INOUT);
+    }
     bool isWor() const { return varType().isWor(); }
     bool isWiredNet() const { return varType().isWiredNet(); }
     bool isTemp() const { return varType().isTemp(); }

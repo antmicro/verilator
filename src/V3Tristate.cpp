@@ -2793,27 +2793,105 @@ class TristateVisitor final : public TristateBaseVisitor {
 
     // A downward path names one descendant for each elaborated instance of fromp.
     // Upward paths can have several writers sharing one destination.
-    static bool isDescendantPath(AstNodeModule* fromp, const string& path,
-                                 const AstNodeModule* ownerp) {
+    static std::vector<AstCell*> descendantPath(AstNodeModule* fromp, const string& path,
+                                                const AstNodeModule* ownerp) {
+        std::vector<AstCell*> cells;
         size_t start = 0;
         while (start < path.size()) {
-            const size_t dot = path.find('.', start);
-            const string name = path.substr(start, dot - start);
             AstCell* childp = nullptr;
             for (AstNode* const stmtp : fromp->stmtspList()) {
                 if (AstCell* const cellp = VN_CAST(stmtp, Cell)) {
-                    if (cellp->name() == name) {
+                    // V3Begin flattens generate scopes into the instance name.
+                    const string name = VString::replaceSubstr(cellp->name(), "__DOT__", ".");
+                    const size_t end = start + name.size();
+                    if (path.compare(start, name.size(), name) == 0
+                        && (end == path.size() || path[end] == '.')) {
                         childp = cellp;
+                        start = end + 1;
                         break;
                     }
                 }
             }
-            if (!childp) return false;
+            if (!childp) return {};
+            cells.push_back(childp);
             fromp = childp->modp();
-            if (dot == string::npos) return fromp == ownerp;
-            start = dot + 1;
         }
-        return false;
+        if (fromp != ownerp) cells.clear();
+        return cells;
+    }
+
+    // Lift a descendant net to a local wire at the module containing the inout connection.
+    // The normal inout lowering then resolves all drivers, pulls and forces on the same net.
+    static void lowerHierInoutPins(AstNetlist* netlistp) {
+        std::vector<AstPin*> pins;
+        netlistp->foreach([&](AstPin* pinp) {
+            if (pinp->modVarp() && pinp->modVarp()->isInout() && VN_IS(pinp->exprp(), VarXRef)) {
+                pins.push_back(pinp);
+            }
+        });
+        if (pins.empty()) return;
+        std::map<AstNodeModule*, std::vector<AstCell*>> instances;
+        netlistp->foreach([&](AstCell* cellp) { instances[cellp->modp()].push_back(cellp); });
+        unsigned id = 0;
+        for (AstPin* const pinp : pins) {
+            AstVarXRef* const refp = VN_AS(pinp->exprp(), VarXRef);
+            AstVar* varp = refp->varp();
+            if (!varp || !varp->isNetOrImplicitInout()
+                || !varp->dtypep()->skipRefp()->isIntegralOrPacked()) continue;
+            AstNodeModule* const ownerp = findParentModule(varp);
+            if (!VN_IS(ownerp, Module)) continue;
+            string instancePath = refp->dotted();
+            // V3Begin moves variables in a generate block into their enclosing module.
+            // The linked declaration retains the flattened lexical scope in its name.
+            const string name = VString::replaceSubstr(varp->name(), "__DOT__", ".");
+            const size_t lastDot = name.rfind('.');
+            if (lastDot != string::npos) {
+                const string scope = name.substr(0, lastDot);
+                if (instancePath == scope) {
+                    instancePath.clear();
+                } else if (VString::endsWith(instancePath, "." + scope)) {
+                    instancePath.resize(instancePath.size() - scope.size() - 1);
+                }
+            }
+            AstNodeModule* const sourcep = findParentModule(pinp);
+            const std::vector<AstCell*> path = descendantPath(sourcep, instancePath, ownerp);
+            if (path.empty() && (!instancePath.empty() || sourcep != ownerp)) continue;
+            for (auto it = path.rbegin(); it != path.rend(); ++it) {
+                AstCell* const cellp = *it;
+                if (!varp->isIO()) {
+                    varp->direction(VDirection::INOUT);
+                    varp->declDirection(VDirection::INOUT);
+                    // Give each instance its own wire, including instances without an XMR.
+                    for (AstCell* const instp : instances.at(cellp->modp())) {
+                        FileLine* const fl = instp->fileline();
+                        AstVar* const wirep = new AstVar{
+                            fl, VVarType::WIRE, "__VhierInout" + cvtToStr(id++), varp->dtypep()};
+                        findParentModule(instp)->addStmtsp(wirep);
+                        AstPin* const newp = new AstPin{fl, 0, varp->name(),
+                                                       new AstVarRef{fl, wirep, VAccess::WRITE}};
+                        newp->modVarp(varp);
+                        instp->addPinsp(newp);
+                    }
+                }
+                AstVar* actualp = nullptr;
+                for (const AstPin* const connectionp : cellp->pinspList()) {
+                    if (connectionp->modVarp() != varp || !varp->isInout()) continue;
+                    if (const AstVarRef* const localp = VN_CAST(connectionp->exprp(), VarRef)) {
+                        if (localp->varp()->isNetOrImplicitInout()
+                            && localp->dtypep() == varp->dtypep()) {
+                            actualp = localp->varp();
+                        }
+                    }
+                    break;
+                }
+                varp = actualp;
+                if (!varp) break;
+            }
+            if (varp) {
+                refp->replaceWith(new AstVarRef{refp->fileline(), varp, refp->access()});
+                VL_DO_DANGLING(refp->deleteTree(), refp);
+            }
+        }
     }
 
     // Represent an instance-specific pull as a continuous driver in the target net's
@@ -2859,7 +2937,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstNodeModule* const sourcep = findParentModule(assignp);
             AstNodeModule* const ownerp = findParentModule(netp);
             if (!sourcep || !VN_IS(ownerp, Module)
-                || !isDescendantPath(sourcep, xrefp->dotted(), ownerp)) {
+                || descendantPath(sourcep, xrefp->dotted(), ownerp).empty()) {
                 continue;
             }
             FileLine* const fl = assignp->fileline();
@@ -2965,6 +3043,7 @@ public:
     explicit TristateVisitor(AstNetlist* netlistp) {
         m_tgraph.clearAndCheck();
         std::vector<std::pair<AstNodeModule*, AstAlways*>> transfers;
+        lowerHierInoutPins(netlistp);
         lowerHierPulls(netlistp);
         lowerHierDrivers(netlistp, transfers);
         std::vector<std::pair<AstNodeModule*, AstAlias*>> aliases;

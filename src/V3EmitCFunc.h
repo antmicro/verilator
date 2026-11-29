@@ -1976,8 +1976,15 @@ public:
         const AstCFunc* const funcp = nodep->funcp();
         UASSERT_OBJ(funcp->isLoose() || funcp->dpiImportPrototype(), nodep,
                     "Cannot take address of non-loose method");
+        // Resolve overloads such as the C math functions before template argument deduction.
+        const bool typed = funcp->dpiImportPrototype() && !funcp->dpiCDeclOverride();
+        if (typed) {
+            putns(nodep, "static_cast<" + funcp->rtnTypeVoid() + "(*)(" + cFuncArgs(funcp)
+                             + ")>(");
+        }
         putns(nodep, "&");
         puts(funcNameProtect(funcp));
+        if (typed) puts(")");
     }
     void visit(AstConst* nodep) override {  //
         if (m_wideTempRefp && nodep->isWide()) {

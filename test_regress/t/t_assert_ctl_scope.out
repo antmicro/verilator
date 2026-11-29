@@ -3,4 +3,16 @@
    21 |     $assertoff(1);
       |     ^~~~~~~~~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_assert_ctl_scope.v:35:5: Unsupported: scoped assertion control
+                                               : ... note: In instance 't'
+   35 |     $assertoff(0, bank[2]);
+      |     ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_assert_ctl_scope.v:36:5: Unsupported: scoped assertion control
+                                               : ... note: In instance 't'
+   36 |     $assertoff(0, bank[$urandom_range(1)]);
+      |     ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_assert_ctl_scope.v:37:5: Unsupported: scoped assertion control
+                                               : ... note: In instance 't'
+   37 |     $assertoff(0, bank[32'hffff_ffff]);
+      |     ^~~~~~~~~~
 %Error: Exiting due to

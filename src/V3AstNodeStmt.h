@@ -246,7 +246,7 @@ class AstAssertCtl final : public AstNodeStmt {
     // @astgen op1 := controlTypep : AstNodeExpr
     // @astgen op2 := assertTypesp : Optional[AstNodeExpr]
     // @astgen op3 := directiveTypesp : Optional[AstNodeExpr]
-    // @astgen op4 := levelp : Optional[AstNodeExpr]
+    // @astgen op4 := argsp : List[AstNodeExpr]  // Level, followed by any scope item indices
     std::vector<string> m_scopeItems;  // Hierarchical item names, empty name for other expressions
     // Type of assertcontrol task; either known from parser or from evaluated
     // controlTypep expression.
@@ -267,6 +267,7 @@ public:
                && directiveTypes() == sp->directiveTypes()
                && m_scopeItems == sp->m_scopeItems;
     }
+    AstNodeExpr* levelp() const { return argsp(); }
     bool hasScopeItems() const { return !m_scopeItems.empty(); }
     const std::vector<string>& scopeItems() const { return m_scopeItems; }
     string verilogKwd() const override { return m_ctlType.ascii(); }

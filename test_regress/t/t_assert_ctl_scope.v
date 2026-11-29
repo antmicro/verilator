@@ -30,4 +30,10 @@ module t;
     $display("*-* All Finished *-*");
     $finish;
   end
+  child bank[-1:0]();
+  initial begin
+    $assertoff(0, bank[2]);
+    $assertoff(0, bank[$urandom_range(1)]);
+    $assertoff(0, bank[32'hffff_ffff]);
+  end
 endmodule

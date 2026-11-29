@@ -172,7 +172,20 @@ class AssertScopeResolver final {
                 collect(cell->second->modp(), next, levels, targets);
                 return true;
             }
-            if (pos == string::npos) return false;
+            if (pos == string::npos) {
+                // Instance arrays have already been expanded to individual cells by V3Param.
+                const string firstElement = prefix + "__BRA__";
+                auto elem = it->second.cells.lower_bound(firstElement);
+                bool found = false;
+                for (; elem != it->second.cells.end()
+                       && VString::startsWith(elem->first, firstElement);
+                     ++elem) {
+                    if (elem->first.find('.', prefix.size()) != string::npos) continue;
+                    collect(elem->second->modp(), join(dotted, elem->first), levels, targets);
+                    found = true;
+                }
+                return found;
+            }
         }
     }
     bool findTargets(AstAssertCtl* ctlp, const string& name, uint32_t levels,
@@ -214,7 +227,23 @@ class AssertScopeResolver final {
         const int op = opp->toSInt();
         if (op < VAssertCtlType::ON || op > VAssertCtlType::VACUOUS_OFF) { return; }
         std::vector<Target> targets;
-        for (const string& name : ctlp->scopeItems()) {
+        AstNode* indexp = levelp ? levelp->nextp() : nullptr;
+        for (string name : ctlp->scopeItems()) {
+            for (size_t pos; (pos = name.find("[]")) != string::npos;) {
+                if (!VN_IS(indexp, Const)) indexp = V3Const::constifyEdit(indexp);
+                const AstConst* const numberp = VN_CAST(indexp, Const);
+                if (!numberp || !numberp->num().isNumber()) return;
+                V3Number magnitude = numberp->num();
+                const bool negative = numberp->isSigned() && magnitude.isNegative();
+                if (negative) magnitude.opNegate(numberp->num());
+                // An out-of-range unsigned index must not wrap onto a negative element.
+                if (!magnitude.fitsInUInt()) return;
+                const int64_t value = magnitude.toUInt();
+                name.replace(pos, 2,
+                             "__BRA__" + AstNode::encodeNumber(negative ? -value : value)
+                                 + "__KET__");
+                indexp = indexp->nextp();
+            }
             if (!findTargets(ctlp, name, levelp ? levelp->toUInt() : 0, targets)) return;
         }
         const auto selected = [&](const AstNodeCoverOrAssert* assertp) {

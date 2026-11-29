@@ -646,13 +646,21 @@ AstAssertCtl::AstAssertCtl(FileLine* fl, AstNodeExpr* controlTypep, AstNodeExpr*
     this->controlTypep(controlTypep);
     this->assertTypesp(assertTypesp);
     this->directiveTypesp(directiveTypep);
-    this->levelp(levelp);
+    if (levelp) addArgsp(levelp);
     // Assertion labels and scopes are names, not expression reads.
     for (AstNode* const itemp : VNList<AstNode>{itemsp}) {
         string path;
         const auto append = [&](const auto& self, AstNode* partp) -> bool {
             if (const AstDot* const dotp = VN_CAST(partp, Dot)) {
                 return !dotp->colon() && self(self, dotp->lhsp()) && self(self, dotp->rhsp());
+            }
+            if (AstSelBit* const selp = VN_CAST(partp, SelBit)) {
+                if (!self(self, selp->fromp())) return false;
+                // Resolve the element after parameter specialization and constant folding.
+                if (!argsp()) addArgsp(new AstConst{fl, 0});
+                addArgsp(selp->bitp()->unlinkFrBack());
+                path += "[]";
+                return true;
             }
             const AstParseRef* const refp = VN_CAST(partp, ParseRef);
             if (!refp || refp->lhsp() || refp->ftaskrefp()) return false;

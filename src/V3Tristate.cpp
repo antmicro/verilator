@@ -468,6 +468,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstVar* outVarp = nullptr;  // output __out var
         bool hierDriver = false;  // Private resolved value/enable sent to a descendant net
         AstVar* inputDriveEnp = nullptr;  // Enable of the input net's contribution to its parent
+        bool outputWritten = false;  // Includes writes from tasks and other modules
         bool ifaceTristate = false;  // Interface var known to be tristate (set when the
                                      // interface module is processed). Lets a module that
                                      // drives this var across hierarchy with a plain (non-Z)
@@ -2852,12 +2853,14 @@ class TristateVisitor final : public TristateBaseVisitor {
                 nodep->addNextHere(newp);
                 // We'll iterate on the new AstPull later
             }
-            if (nodep->isInout() || nodep->hasCollapsedOutputForce() || m_varAux(nodep).hierDriver) {
-                //|| varp->isOutput()
-                // Note unconnected output only changes behavior vs. previous
-                // versions and causes outputs that don't come from anywhere to
-                // possibly create connection errors.
-                // One example of problems is this:  "output z;  task t; z <= {something}; endtask"
+            const VVarType type = nodep->varType();
+            const bool wire = type == VVarType::WIRE || type == VVarType::TRIWIRE
+                              || (type.isPort() && !nodep->isDeclTyped());
+            const bool floatingOutput = nodep->direction().isOutput() && wire
+                                        && nodep->dtypep()->skipRefp()->isIntegralOrPacked()
+                                        && !nodep->valuep() && !nodep->isSigUserRWPublic()
+                                        && !nodep->isForced() && !m_varAux(nodep).outputWritten;
+            if (nodep->isInout() || nodep->hasCollapsedOutputForce() || m_varAux(nodep).hierDriver || floatingOutput) {
                 UINFO(9, "  setTristate-inout " << nodep);
                 m_tgraph.setTristate(nodep);
             }
@@ -3403,6 +3406,14 @@ public:
     // CONSTRUCTORS
     explicit TristateVisitor(AstNetlist* netlistp) {
         m_tgraph.clearAndCheck();
+        // An undriven output net contributes Z to the parent's resolved wire.
+        // The per-module driver graph does not see writes in tasks or across hierarchy.
+        netlistp->foreach([&](AstNodeVarRef* refp) {
+            if (refp->access().isWriteOrRW() && refp->varp()
+                && refp->varp()->direction().isOutput()) {
+                m_varAux(refp->varp()).outputWritten = true;
+            }
+        });
         std::vector<std::pair<AstNodeModule*, AstAlways*>> transfers;
         lowerHierInoutPins(netlistp);
         netlistp->foreach([&](AstVarXRef* refp) {

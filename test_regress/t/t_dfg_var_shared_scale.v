@@ -14,11 +14,16 @@ module t #(
     output [7:0] real1,
     output [N*8-1:0] q
 );
+  // Keep inactive outputs from introducing unrelated tristate resolution nodes.
   if (NOBS > 0) begin : obs0
     assign real0 = a & b;
+  end else begin : no_obs0
+    assign real0 = '0;
   end
   if (NOBS > 1) begin : obs1
     assign real1 = a & b;
+  end else begin : no_obs1
+    assign real1 = '0;
   end
   for (genvar i = 0; i < N; ++i) begin : copies
     wire [7:0] d = a & b;

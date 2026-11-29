@@ -2502,6 +2502,7 @@ class AstVar final : public AstNode {
     bool m_isHideLocal : 1;  // Verilog local
     bool m_isHideProtected : 1;  // Verilog protected
     bool m_noCReset : 1;  // Do not do automated CReset creation
+    bool m_defaultDrivenMask : 1;  // Drive mask starts with all bits enabled
     bool m_noReset : 1;  // Do not do automated reset/randomization
     bool m_noSubst : 1;  // Do not substitute out references
     bool m_keepPort : 1;  // Input port of a non-inlined module, kept per instance
@@ -2571,6 +2572,7 @@ class AstVar final : public AstNode {
         m_isHideLocal = false;
         m_isHideProtected = false;
         m_noCReset = false;
+        m_defaultDrivenMask = false;
         m_noReset = false;
         m_noSubst = false;
         m_keepPort = false;
@@ -2766,6 +2768,8 @@ public:
     void isHideProtected(bool flag) { m_isHideProtected = flag; }
     bool noCReset() const { return m_noCReset; }
     void noCReset(bool flag) { m_noCReset = flag; }
+    bool defaultDrivenMask() const { return m_defaultDrivenMask; }
+    void defaultDrivenMask(bool flag) { m_defaultDrivenMask = flag; }
     bool noReset() const { return m_noReset; }
     void noReset(bool flag) { m_noReset = flag; }
     bool noSubst() const { return m_noSubst; }

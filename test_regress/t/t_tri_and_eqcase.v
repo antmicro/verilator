@@ -11,10 +11,10 @@ module t (
   input wire clk1, clk2;
   logic b = 1'bz === (clk1 & clk2);
 
-  always begin
-    if (!b) begin
-      $write("*-* All Finished *-*\n");
-      $finish;
-    end
+  initial begin
+    #1;
+    if (b) $fatal(1, "AND produced Z");
+    $write("*-* All Finished *-*\n");
+    $finish;
   end
 endmodule

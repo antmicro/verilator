@@ -20,6 +20,7 @@ test.compile(verilator_flags2=[
     "--binary",
     test.build_jobs_groups,
     "--vpi",
+    "--CFLAGS -DUVM_NO_MALLOC",  # stdlib.h declares the C allocation functions
     "+define+T_V2020_3_2",
     "+incdir+t/uvm/v2020_3_2",  #
     test.pli_filename

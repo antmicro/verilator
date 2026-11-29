@@ -22,6 +22,7 @@ test.compile(v_flags2=[
     test.build_jobs_groups,
     "--vpi",
     "--CFLAGS -O0",
+    "--CFLAGS -DUVM_NO_MALLOC",  # stdlib.h declares the C allocation functions
     "-Wall",
     "+incdir+t/uvm",  #
     "t/uvm/uvm_pkg_all_v2020_3_2_dpi.svh",

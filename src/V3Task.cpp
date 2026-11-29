@@ -37,6 +37,7 @@
 #include "V3LanguageWords.h"
 #include "V3SharedTmps.h"
 #include "V3Stats.h"
+#include "V3UniqueNames.h"
 
 #include <string>
 #include <tuple>
@@ -489,6 +490,8 @@ class TaskVisitor final : public VNVisitor {
     bool m_inSensesp = false;  // Are we under a senitem?
     // Variables created by createVarScope, shared by instances
     V3SharedTmps m_funcTmps{"__Vfunc", VVarType::BLOCKTEMP};  // For function calls
+    AstForkItem* m_forkItemp = nullptr;
+    V3UniqueNames m_forkTemps{"__VforkTemp"};
     V3SharedTmps m_taskTmps{"__Vtask", VVarType::BLOCKTEMP};  // For task calls
     V3SharedTmps m_consArrayTmps{"__VconsArrayTemp", VVarType::BLOCKTEMP};  // For ConsArray args
     V3SharedTmps m_forceTmps{"__Vforcefuncout", VVarType::VAR};  // For calls in force statements
@@ -528,6 +531,21 @@ class TaskVisitor final : public VNVisitor {
     // Create variable for 'invarp' of the call 'refp', named after the called task and 'suffix'
     AstVarScope* createVarScope(const AstNodeFTaskRef* refp, AstVar* invarp,
                                 const std::string& suffix) {
+        // A fork can enter this same call site again while its previous invocation is
+        // suspended. Keep automatic arguments and locals in the calling process's frame.
+        if (m_forkItemp && invarp->lifetime().isAutomatic()) {
+            FileLine* const flp = invarp->fileline();
+            AstVar* const localp = new AstVar{flp, VVarType::BLOCKTEMP,
+                                              m_forkTemps.get(refp->taskp()->shortName() + suffix),
+                                              invarp->dtypep()};
+            localp->propagateAttrFrom(invarp);
+            localp->isInternal(true);
+            localp->funcLocal(true);
+            m_forkItemp->addDeclsp(localp);
+            AstVarScope* const vscp = new AstVarScope{flp, m_scopep, localp};
+            m_scopep->addVarsp(vscp);
+            return vscp;
+        }
         // We could create under either the ref's scope or the ftask's scope.
         // It shouldn't matter, as they are only local variables.
         // We choose to do it under whichever called this function, which results
@@ -2050,6 +2068,11 @@ class TaskVisitor final : public VNVisitor {
         }
         AstNodeExpr* const withExprp = VN_AS(nodep->exprp()->unlinkFrBack(), NodeExpr);
         nodep->addExprp(new AstCReturn{withExprp->fileline(), withExprp});
+        iterateChildren(nodep);
+    }
+    void visit(AstForkItem* nodep) override {
+        VL_RESTORER(m_forkItemp);
+        m_forkItemp = nodep;
         iterateChildren(nodep);
     }
     void visit(AstScope* nodep) override {

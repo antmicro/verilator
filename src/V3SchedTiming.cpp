@@ -265,21 +265,22 @@ class TransformForksVisitor final : public VNVisitor {
         // process to suspend whenever any of the children do)
         // V3Dead could have removed all statements from the fork, so guard against it
         // Inline fork items now that they are not needed
-        AstNode* resp = nullptr;
-        if (AstNode* const declsp = nodep->declsp()) {
-            resp = AstNode::addNext(resp, declsp->unlinkFrBackWithNext());
-        }
-        if (AstNode* const stmtsp = nodep->stmtsp()) {
-            resp = AstNode::addNext(resp, stmtsp->unlinkFrBackWithNext());
-        }
+        const auto scoped
+            = [](FileLine* flp, AstVar* declsp, AstNodeStmt* stmtsp) -> AstNodeStmt* {
+            if (!declsp) return stmtsp;
+            AstCLocalScope* const scopep = new AstCLocalScope{flp, stmtsp};
+            scopep->addVarsp(declsp->unlinkFrBackWithNext());
+            return scopep;
+        };
+        AstNodeStmt* resp = nodep->stmtsp() ? nodep->stmtsp()->unlinkFrBackWithNext() : nullptr;
         while (AstForkItem* const itemp = nodep->forksp()) {
-            if (AstNode* const declsp = itemp->declsp()) {
-                resp = AstNode::addNext(resp, declsp->unlinkFrBackWithNext());
-            }
-            if (AstNode* const stmtsp = itemp->stmtsp()) {
-                resp = AstNode::addNext(resp, stmtsp->unlinkFrBackWithNext());
-            }
+            AstNodeStmt* const stmtsp
+                = itemp->stmtsp() ? itemp->stmtsp()->unlinkFrBackWithNext() : nullptr;
+            resp = AstNode::addNextNull(resp, scoped(itemp->fileline(), itemp->declsp(), stmtsp));
             VL_DO_DANGLING(pushDeletep(itemp->unlinkFrBack()), itemp);
+        }
+        if (AstNode* const declsp = nodep->declsp()) {
+            resp = scoped(nodep->fileline(), VN_AS(declsp, Var), resp);
         }
         if (resp) {
             nodep->replaceWith(resp);

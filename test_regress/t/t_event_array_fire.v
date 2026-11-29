@@ -49,14 +49,21 @@ module t;
       run_traffic_per_port(i);
     end
 
-    #10 ->e_all_xfers_monitored_tx[0];
-    #10 ->e_all_xfers_monitored_rx[0];
-
-    #10 ->e_all_xfers_monitored_tx[1];
-    #10 ->e_all_xfers_monitored_rx[1];
-
-    @(e_all_xfers_completed[0]);
-    @(e_all_xfers_completed[1]);
+    // Arm the completion monitor before either port can fire its event.
+    fork
+      begin
+        #10 ->e_all_xfers_monitored_tx[0];
+        #10 ->e_all_xfers_monitored_rx[0];
+        #10 ->e_all_xfers_monitored_tx[1];
+        #10 ->e_all_xfers_monitored_rx[1];
+      end
+      begin
+        @(e_all_xfers_completed[0]);
+        `checkd($time, 20);
+        @(e_all_xfers_completed[1]);
+        `checkd($time, 40);
+      end
+    join
 
     $write("*-* All Finished *-*\n");
     $finish;

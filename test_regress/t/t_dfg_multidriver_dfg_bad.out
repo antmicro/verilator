@@ -84,6 +84,13 @@
                       t/t_dfg_multidriver_dfg_bad.v:60:18: ... Location of offending driver
    60 |   assign z[10:7] = i[10:7];
       |                  ^
+%Warning-MULTIDRIVEN: t/t_dfg_multidriver_dfg_bad.v:69:16: Element [0] of signal 't.array_always' have multiple combinational drivers. This can cause performance degradation.
+                      t/t_dfg_multidriver_dfg_bad.v:71:17: ... Location of offending driver
+   71 |     array_always[0] = i;
+      |                 ^
+                      t/t_dfg_multidriver_dfg_bad.v:75:17: ... Location of offending driver
+   75 |     array_always[0] = k[0];
+      |                 ^
 %Warning-MULTIDRIVEN: t/t_dfg_multidriver_dfg_bad.v:87:16: Bits [5:2] of signal 't.sub_1.a' have multiple combinational drivers. This can cause performance degradation.
                       t/t_dfg_multidriver_dfg_bad.v:63:18: ... Location of offending driver
    63 |   assign sub_1.a = i;
@@ -105,13 +112,6 @@
                       t/t_dfg_multidriver_dfg_bad.v:66:24: ... Location of offending driver
    66 |   assign sub_2.a[10:5] = i[10:5];
       |                        ^
-%Warning-MULTIDRIVEN: t/t_dfg_multidriver_dfg_bad.v:69:16: Element [0] of signal 't.array_always' have multiple combinational drivers. This can cause performance degradation.
-                      t/t_dfg_multidriver_dfg_bad.v:71:17: ... Location of offending driver
-   71 |     array_always[0] = i;
-      |                 ^
-                      t/t_dfg_multidriver_dfg_bad.v:75:17: ... Location of offending driver
-   75 |     array_always[0] = k[0];
-      |                 ^
 %Error: Internal Error: t/t_dfg_multidriver_dfg_bad.v:48:12: ../V3Gate.cpp:#: Concat on LHS of assignment; V3Const should have deleted it
    48 |     {y[1:0], y[2:1]} = i[3:0] + 4'd5;
       |            ^

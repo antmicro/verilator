@@ -15,11 +15,6 @@ module pulled_array_port (
 );
 endmodule
 
-module pulled_pair_port (
-    output tri1 [1:0] pad
-);
-endmodule
-
 interface pulled_port_if;
   wire [8:0] pad;
 endinterface
@@ -38,10 +33,6 @@ module unpulled_array_port (
 endmodule
 
 module t;
-  // Repeated destinations can be folded from a concatenation into a replication.
-  wire repeated;
-  pulled_pair_port repeated_pull (.pad({repeated, repeated}));
-
   // Stream truncation still requires support for matching data, enables, and pulls.
   wire [6:0] narrow_left, narrow_right;
   // verilator lint_off WIDTHEXPAND
@@ -66,8 +57,6 @@ module t;
   pulled_array_port slice_pull (.pad(pulled_array[2:1]));
 
   // Without a pull diagnostic, these destinations must still report unsupported LHSs.
-  wire unpulled_repeated;
-  unpulled_port #(.WIDTH(2)) repeated_no_pull (.pad({unpulled_repeated, unpulled_repeated}));
   struct {
     logic [8:0] pad;
   } unpacked_unpulled;

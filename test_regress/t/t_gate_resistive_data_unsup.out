@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_gate_resistive_data_unsup.v:8:9: Unsupported: resistive MOS with a non-supply data net
+                                                       : ... note: In instance 't'
+    8 |   rnmos (out, data, gate);
+      |         ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

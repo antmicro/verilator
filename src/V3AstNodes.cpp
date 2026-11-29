@@ -824,6 +824,14 @@ void AstBegin::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, implied);
     dumpJsonGen(str);
 }
+void AstBufIf1::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (checkSupply()) str << " [CHECK_SUPPLY]";
+}
+void AstBufIf1::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, checkSupply);
+    dumpJsonGen(str);
+}
 const char* AstCAwait::broken() const {
     if (const AstCMethodHard* const methodp = VN_CAST(exprp(), CMethodHard)) {
         BROKEN_RTN(!methodp->method().isAwaitable());

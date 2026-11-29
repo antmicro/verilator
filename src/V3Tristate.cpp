@@ -1415,7 +1415,36 @@ class TristateVisitor final : public TristateBaseVisitor {
         return false;
     }
 
+    // Make a strength-qualified part driver a whole-net driver with floating neighbors.
+    void expandStrengthSelect(AstAssignW* nodep) {
+        AstSel* const selp = VN_CAST(nodep->lhsp(), Sel);
+        if (!selp || !nodep->strengthSpecp()) return;
+        AstVarRef* const refp = VN_CAST(selp->fromp(), VarRef);
+        const AstConst* const indexp = VN_CAST(selp->lsbp(), Const);
+        if (!refp || !refp->varp()->isNet() || refp->varp()->isWiredNet() || !indexp
+            || indexp->num().isFourState() || indexp->width() > 32) {
+            return;
+        }
+        const int low = indexp->toSInt();
+        if (low < 0 || low > refp->width() - selp->widthConst()) return;
+        const int high = refp->width() - selp->widthConst() - low;
+        FileLine* const fl = nodep->fileline();
+        const auto floating = [fl](int width) {
+            V3Number value{fl, width, 0};
+            value.setAllBitsZ();
+            return new AstConst{fl, value};
+        };
+        AstNodeExpr* valuep = nodep->rhsp()->unlinkFrBack();
+        if (low) valuep = new AstConcat{fl, valuep, floating(low)};
+        if (high) valuep = new AstConcat{fl, floating(high), valuep};
+        nodep->rhsp(valuep);
+        selp->replaceWith(refp->unlinkFrBack());
+        pushDeletep(selp);
+        nodep->dtypeFrom(refp);
+    }
+
     void addToAssignmentList(AstAssignW* nodep) {
+        expandStrengthSelect(nodep);
         if (AstVarRef* const varRefp = VN_CAST(nodep->lhsp(), VarRef)) {
             if (varRefp->varp()->isNet()) {
                 m_assigns[varRefp->varp()].push_back(nodep);

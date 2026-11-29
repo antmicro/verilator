@@ -999,10 +999,73 @@ public:
 //######################################################################
 // Link class functions
 
+static void lowerNamedInputPorts(AstNetlist* rootp) {
+    std::unordered_map<const AstNodeModule*, std::unordered_map<string, string>> renamed;
+    for (AstNodeModule* const modp : rootp->modulespList()) {
+        std::vector<AstPort*> ports;
+        for (AstNode* const itemp : modp->stmtspList()) {
+            if (auto* const portp = VN_CAST(itemp, Port)) {
+                if (portp->exprp()) ports.push_back(portp);
+            }
+        }
+        for (AstPort* const portp : ports) {
+            FileLine* const flp = portp->fileline();
+            auto* const packp = VN_CAST(portp->exprp(), Replicate);
+            const int bits = AstPort::concatInputWidth(portp->exprp(), portp->name());
+            AstVar* internalp = nullptr;
+            for (AstNode* const itemp : modp->stmtspList()) {
+                if (auto* const varp = VN_CAST(itemp, Var)) {
+                    if (varp->name() == portp->name() && varp->direction() == VDirection::INPUT) {
+                        internalp = varp;
+                        break;
+                    }
+                }
+            }
+            if (!bits || !internalp || modp->isTop()) {
+                if (!v3Global.opt.bboxUnsup()) {
+                    portp->v3warn(E_UNSUPPORTED, "Unsupported: complex ports (IEEE 1800-2023 23.2.2.1/2)");
+                }
+                portp->exprp()->unlinkFrBack()->deleteTree();
+                continue;
+            }
+            // Keep the declared input's internal name and indexing for hierarchical reads.
+            const string external = "__Vportexpr_" + portp->name();
+            renamed[modp].emplace(portp->name(), external);
+            auto* const formalp = new AstVar{flp, VVarType::WIRE, external, VFlagLogicPacked{}, bits};
+            formalp->direction(VDirection::INPUT);
+            formalp->declDirection(VDirection::INPUT);
+            internalp->direction(VDirection::NONE);
+            internalp->declDirection(VDirection::NONE);
+            internalp->varType(VVarType::WIRE);
+            AstNodeExpr* const targetp = packp->srcp()->unlinkFrBack();
+            targetp->foreach([&](AstSelBit* selp) {
+                AstNodeExpr* const oldp = selp->fromp();
+                oldp->replaceWith(new AstVarRef{oldp->fileline(), internalp, VAccess::WRITE});
+                oldp->deleteTree();
+            });
+            modp->addStmtsp(formalp);
+            auto* const readp = new AstVarRef{flp, formalp, VAccess::READ};
+            modp->addStmtsp(new AstAlways{new AstAssignW{flp, targetp, readp}});
+            portp->replaceWith(new AstPort{flp, portp->pinNum(), external});
+            portp->deleteTree();
+        }
+    }
+    if (renamed.empty()) return;
+    rootp->foreach([&](AstCell* cellp) {
+        const auto it = renamed.find(cellp->modp());
+        if (it == renamed.end()) return;
+        for (AstPin* const pinp : cellp->pinspList()) {
+            const auto pinIt = it->second.find(pinp->name());
+            if (pinIt != it->second.end()) pinp->name(pinIt->second);
+        }
+    });
+}
+
 void V3LinkCells::link(AstNetlist* nodep, VInFilter* filterp) {
     UINFO(4, __FUNCTION__ << ": ");
     // Configs must be parsed first because they determine the library search order for linking
     LinkCellsState state;
     { LinkConfigsVisitor{nodep, state}; }
     { LinkCellsVisitor{nodep, filterp, state}; }
+    lowerNamedInputPorts(nodep);
 }

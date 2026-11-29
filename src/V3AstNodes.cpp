@@ -151,6 +151,19 @@ void dumpNodeListJson(std::ostream& os, const AstNode* nodep, const std::string&
     os << indent << ']';
 }
 
+// Return the width of an external port made from individual bits of one input.
+static int inputBitCount(const AstNodeExpr* exprp, const string& name) {
+    if (const auto* const concatp = VN_CAST(exprp, Concat)) {
+        const int left = inputBitCount(concatp->lhsp(), name);
+        const int right = inputBitCount(concatp->rhsp(), name);
+        return left && right ? left + right : 0;
+    }
+    const auto* const selp = VN_CAST(exprp, SelBit);
+    if (!selp || !VN_IS(selp->bitp(), Const)) return 0;
+    const auto* const refp = VN_CAST(selp->fromp(), ParseRef);
+    return refp && refp->name() == name ? 1 : 0;
+}
+
 static void dumpFileInfo(std::ostream& os, const FileLine* fileinfop) {
     const std::string filename
         = v3Global.opt.jsonIds() ? fileinfop->filenameLetters() : fileinfop->filename();
@@ -3760,6 +3773,12 @@ string AstPin::prettyOperatorName() const {
                   + "port connection " + modVarp()->prettyNameQ())
                : "port connection";
 }
+int AstPort::concatInputWidth(const AstNodeExpr* exprp, const string& name) {
+    const auto* const packp = VN_CAST(exprp, Replicate);
+    const auto* const countp = packp ? VN_CAST(packp->countp(), Const) : nullptr;
+    return countp && countp->isOne() ? inputBitCount(packp->srcp(), name) : 0;
+}
+
 void AstPragma::dump(std::ostream& str) const {
     Super::dump(str);
     str << " " << pragType();

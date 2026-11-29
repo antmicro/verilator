@@ -3298,8 +3298,8 @@ class AssertNfaVisitor final : public VNVisitor {
     SvaNfaLowering* m_loweringp = nullptr;  // NFA-to-hardware lowering engine
     AstSenTree* m_sampledValueClockp = nullptr;  // Inherited clock during scoped attachment
     V3UniqueNames m_propTempNames{"__VnfaSampled"};  // Hoisted $sampled(propp) temps
-    V3UniqueNames m_failCountNames{
-        "__VnfaFailCount"};  // Rejected attempts at the evaluation clock
+    // Rejected attempts at the evaluation clock
+    V3UniqueNames m_failCountNames{"__VnfaFailCount"};
 
     template <typename T_Node>
     void visitSampledValue(T_Node* const nodep) {

@@ -421,7 +421,13 @@ static void coerceInputNets(AstNetlist* rootp) {
     rootp->foreach([&](AstPin* pinp) {
         AstVar* const portp = pinp->modVarp();
         if (!portp || pinp->param() || (!portp->isInput() && !portp->isInout())) return;
-        const auto* const refp = VN_CAST(pinp->exprp(), VarRef);
+        const AstNode* actualExprp = pinp->exprp();
+        // A constant bit- or part-select preserves the connection to the parent net.
+        while (const AstNodePreSel* const selp = VN_CAST(actualExprp, NodePreSel)) {
+            if (!VN_IS(selp->rhsp(), Const) || (selp->thsp() && !VN_IS(selp->thsp(), Const))) break;
+            actualExprp = selp->fromp();
+        }
+        const AstVarRef* const refp = VN_CAST(actualExprp, VarRef);
         AstVar* const actualp = refp ? refp->varp() : nullptr;
         if (portp->isInput()) {
             if (plainNet(actualp)) connectedToNet.insert(portp);

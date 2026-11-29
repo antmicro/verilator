@@ -6,16 +6,16 @@
 
 // s_always end-of-simulation failures. Comments below describe #7946 per-attempt multiplicity; golden reflects its revert (#8258)
 
-module t (
-`ifdef VERILATOR
-    input clk
-`endif
-);
-
-`ifndef VERILATOR
+module t;
   logic clk = 1'b0;
-  always #5 clk = ~clk;
+
+  initial begin
+`ifdef VERILATOR
+    // Match the stock input clock's first rising edge at time 10.
+    #5;
 `endif
+    forever #5 clk = ~clk;
+  end
 
   int cyc = 0;
   bit data = 0;
@@ -81,6 +81,7 @@ module t (
     if (cyc == 10) disable_now = 1;
   end
 
+  time finish_time;
   always @(posedge clk) begin
     cyc <= cyc + 1;
     if (cyc == 10) begin
@@ -88,8 +89,12 @@ module t (
       $assertcontrol(5, 1, 4);
       $assertcontrol(3, 1, 4);
       $display("*-* All Finished *-*");
+      finish_time = $time;
       $finish;
     end
   end
 
+  final begin
+    if ($time != finish_time) $fatal(1, "final ran at %0t, finish at %0t", $time, finish_time);
+  end
 endmodule

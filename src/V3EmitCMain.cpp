@@ -124,22 +124,52 @@ private:
             puts(/**/ "VerilatedVpi::callCbs(cbAtStartOfSimTime);\n");  // Before time queue
         }
         puts(/**/ "// Evaluate model\n");
-        puts(/**/ "topp->eval();\n");
         if (v3Global.opt.vpi()) {
-            puts(/**/ "// VPI callbacks\n");
-            puts(/**/ "VerilatedVpi::callValueCbs();\n");
-            puts(/**/ "VerilatedVpi::callCbs(cbAtEndOfSimTime);\n");  // After nonblocking events
-            puts(/**/ "VerilatedVpi::callCbs(cbReadWriteSynch);\n");  // After a specified time
-            puts(/**/ "VerilatedVpi::callCbs(cbReadOnlySynch);\n");  // After cbReadWriteSynch
+            puts("bool valueCallbackRan;\n");
+            puts("do {\n");
+            puts("do {\n");
+            // Writes made by DPI or VPI during evaluation must request another delta cycle.
+            puts("VerilatedVpi::clearEvalNeeded();\n");
+            puts("topp->eval_step();\n");
+            puts("VerilatedVpi::doInertialPuts();\n");
+            puts("while (VerilatedVpi::callValueCbs()) {}\n");
+            puts("} while (VerilatedVpi::evalNeeded() && !contextp->gotFinish());\n");
+            puts("VerilatedVpi::callCbs(cbReadWriteSynch);\n");
+            puts("VerilatedVpi::doInertialPuts();\n");
+            puts("valueCallbackRan = false;\n");
+            puts("while (VerilatedVpi::callValueCbs()) valueCallbackRan = true;\n");
+            // Re-arming an untimed monitor alone does not start another read/write region.
+            puts("} while ((VerilatedVpi::evalNeeded()"
+                 " || (valueCallbackRan && VerilatedVpi::hasCbs(cbReadWriteSynch))"
+                 " || VerilatedVpi::hasTimedCbs(cbReadWriteSynch))"
+                 " && !contextp->gotFinish());\n");
+            puts("topp->eval_end_step();\n");
+            puts("VerilatedVpi::callCbs(cbAtEndOfSimTime);\n");
+            puts("VerilatedVpi::callCbs(cbReadOnlySynch);\n");
+        } else {
+            puts("topp->eval();\n");
         }
         puts(/**/ "// Advance time\n");
+        if (v3Global.opt.vpi()) {
+            // Complete the current slot before considering later callbacks.
+            puts("if (contextp->gotFinish()) break;\n");
+            puts("const uint64_t vpiTime = VerilatedVpi::cbNextDeadline();\n");
+        }
         if (v3Global.rootp()->delaySchedulerp() || v3Global.opt.timing()) {
-            puts("if (!topp->eventsPending()) break;\n");
+            if (v3Global.opt.vpi()) {
+                puts("if (!topp->eventsPending()) {\n");
+                puts("if (vpiTime == ~uint64_t{0}) break;\n");
+                puts("contextp->time(vpiTime);\n");
+                puts("continue;\n");
+                puts("}\n");
+            } else {
+                puts("if (!topp->eventsPending()) break;\n");
+            }
         }
         const std::string nextSlot = v3Global.rootp()->delaySchedulerp() ? "topp->nextTimeSlot()"
                                                                          : "contextp->time() + 1";
         if (v3Global.opt.vpi()) {
-            puts("contextp->time(std::min("s + nextSlot + ", VerilatedVpi::cbNextDeadline()));\n");
+            puts("contextp->time(std::min("s + nextSlot + ", vpiTime));\n");
         } else {
             puts("contextp->time("s + nextSlot + ");\n");
         }

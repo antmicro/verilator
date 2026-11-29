@@ -3105,6 +3105,160 @@ public:
 };
 
 //######################################################################
+// Recognize a switch control connected to a supply through scalar inout nets.
+// Check actual connections for every instance of the switch before folding it.
+class TranSupplyControls final {
+    using Vars = std::vector<AstVar*>;
+    using Connection = std::pair<AstCell*, AstVar*>;  // Instance and its formal port
+    std::unordered_map<AstNodeModule*, size_t> m_counts;
+    std::unordered_map<AstVar*, Vars> m_parents;
+    std::unordered_map<AstVar*, Vars> m_switchNeighbors;
+    std::unordered_map<AstVar*, std::vector<Connection>> m_children;
+    std::map<Connection, AstVar*> m_actuals;
+    std::set<Connection> m_complex;  // Ports with a non-scalar or non-net actual
+    std::unordered_set<AstVar*> m_uncertain;  // Nets whose drive strength cannot be proved
+
+    void exclude(AstNode* exprp) {
+        if (exprp) exprp->foreach([&](AstNodeVarRef* refp) { m_uncertain.insert(refp->varp()); });
+    }
+    void recordCell(AstCell* cellp) {
+        ++m_counts[cellp->modp()];
+        for (AstPin* const pinp : cellp->pinspList()) {
+            AstVar* const portp = pinp->modVarp();
+            if (!portp || !portp->isWritable() || !pinp->exprp()) continue;
+            const Connection edge{cellp, portp};
+            const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
+            if (!refp || refp->width() != 1 || portp->width() != 1) {
+                // An open terminal has no external drive. Unhandled expressions may
+                // connect other nets, so decline a proof that would depend on them.
+                const AstConst* const cp = VN_CAST(pinp->exprp(), Const);
+                if (!cp || !cp->num().isAllZ()) {
+                    m_complex.insert(edge);
+                    exclude(pinp->exprp());
+                }
+                continue;
+            }
+            AstVar* const actualp = refp->varp();
+            m_children[actualp].push_back(edge);
+            m_actuals.emplace(edge, actualp);
+            if (portp->isInout()) m_parents[portp].push_back(actualp);
+        }
+    }
+    void recordSwitch(AstTran* gatep) {
+        if (gatep->offp() && gatep->offp()->isOne()) return;
+        const AstVarRef* const a = VN_CAST(gatep->ap(), VarRef);
+        const AstVarRef* const b = VN_CAST(gatep->bp(), VarRef);
+        if (!a || !b || a->width() != 1 || b->width() != 1) {
+            exclude(gatep->ap());
+            exclude(gatep->bp());
+            return;
+        }
+        // A variable-controlled switch may close. Include both terminals when
+        // searching for contention, regardless of its current state.
+        m_switchNeighbors[a->varp()].push_back(b->varp());
+        m_switchNeighbors[b->varp()].push_back(a->varp());
+    }
+    // Trace every instance upwards. An unconnected port or an unsupported
+    // expression cannot establish a permanent source for the control.
+    bool findSupplies(AstVar* varp, Vars& rails) const {
+        Vars pending{varp};
+        std::unordered_set<AstVar*> seen;
+        for (size_t i = 0; i < pending.size(); ++i) {
+            AstVar* const vp = pending[i];
+            if (!seen.insert(vp).second) continue;
+            if (vp->varType() == VVarType::SUPPLY0 || vp->varType() == VVarType::SUPPLY1) {
+                rails.push_back(vp);
+                continue;
+            }
+            const auto it = m_parents.find(vp);
+            if (!vp->isInout() || it == m_parents.end()) return false;
+            AstNodeModule* const ownerp = findParentModule(vp);
+            const auto count = m_counts.find(ownerp);
+            if (count == m_counts.end() || it->second.size() != count->second) return false;
+            pending.insert(pending.end(), it->second.begin(), it->second.end());
+        }
+        return !rails.empty();
+    }
+    // Traverse actual instance connections from a known supply. A reused
+    // primitive can conduct ground in one instance and power in another.
+    bool uncontended(AstVar* railp) const {
+        using ScopedVar = std::pair<size_t, AstVar*>;
+        using Scope = std::pair<size_t, AstCell*>;
+        const VVarType opposite
+            = railp->varType() == VVarType::SUPPLY0 ? VVarType::SUPPLY1 : VVarType::SUPPLY0;
+        std::vector<Scope> scopes{{0, nullptr}};
+        std::map<Scope, size_t> scopeIds;
+        std::vector<ScopedVar> pending{{0, railp}};
+        std::set<ScopedVar> seen;
+        for (size_t i = 0; i < pending.size(); ++i) {
+            const ScopedVar node = pending[i];
+            if (!seen.insert(node).second) continue;
+            const size_t scope = node.first;
+            AstVar* const vp = node.second;
+            if (m_uncertain.count(vp) || vp->varType() == opposite || vp->varType().isWiredNet()
+                || vp->isForced() || vp->isSigUserRWPublic() || vp->isPrimaryIO()) return false;
+            if (vp->isWritable()) {
+                if (!scope) return false;  // The enclosing design may contribute a driver.
+                const Connection edge{scopes[scope].second, vp};
+                if (m_complex.count(edge)) return false;
+                const auto it = m_actuals.find(edge);
+                if (it != m_actuals.end()) pending.emplace_back(scopes[scope].first, it->second);
+            }
+            const auto neighbors = m_switchNeighbors.find(vp);
+            if (neighbors != m_switchNeighbors.end()) {
+                for (AstVar* const v : neighbors->second) pending.emplace_back(scope, v);
+            }
+            const auto children = m_children.find(vp);
+            if (children == m_children.end()) continue;
+            for (const Connection& edge : children->second) {
+                const Scope key{scope, edge.first};
+                const auto entry = scopeIds.emplace(key, scopes.size());
+                if (entry.second) scopes.push_back(key);
+                pending.emplace_back(entry.first->second, edge.second);
+            }
+        }
+        return true;
+    }
+public:
+    explicit TranSupplyControls(AstNetlist* rootp) {
+        std::vector<std::pair<AstTran*, AstVar*>> gates;
+        rootp->foreach([&](AstTran* gp) {
+            if (const AstVarRef* const refp = VN_CAST(gp->offp(), VarRef)) {
+                if (refp->width() == 1) gates.emplace_back(gp, refp->varp());
+            }
+        });
+        if (gates.empty()) return;
+        rootp->foreach([&](AstCell* cellp) { recordCell(cellp); });
+        rootp->foreach([&](AstTran* gp) { recordSwitch(gp); });
+        rootp->foreach([&](AstAlias* ap) { exclude(ap); });
+        rootp->foreach([&](AstAssignW* ap) {
+            AstStrengthSpec* const sp = ap->strengthSpecp();
+            if (!sp || (sp->strength0() != VStrength::SUPPLY && sp->strength1() != VStrength::SUPPLY)) return;
+            const AstVarRef* const refp = VN_CAST(ap->lhsp(), VarRef);
+            if (refp && ((refp->varp()->varType() == VVarType::SUPPLY0 && ap->rhsp()->isZero())
+                         || (refp->varp()->varType() == VVarType::SUPPLY1 && ap->rhsp()->isOne()))) return;
+            exclude(ap->lhsp());
+        });
+        std::unordered_map<AstVar*, bool> checked;
+        for (const auto& gate : gates) {
+            Vars rails;
+            if (!findSupplies(gate.second, rails)) continue;
+            const VVarType type = rails.front()->varType();
+            const bool safe = std::all_of(rails.begin(), rails.end(), [&](AstVar* railp) {
+                if (railp->varType() != type) return false;
+                const auto inserted = checked.emplace(railp, false);
+                if (inserted.second) inserted.first->second = uncontended(railp);
+                return inserted.first->second;
+            });
+            if (safe) {
+                AstNodeExpr* const oldp = gate.first->offp();
+                oldp->replaceWith(new AstConst{oldp->fileline(), AstConst::BitTrue{}, type == VVarType::SUPPLY1});
+                VL_DO_DANGLING(oldp->deleteTree(), oldp);
+            }
+        }
+    }
+};
+
 // Fold unconditional scalar switches into a single resolved net. When a switch
 // connects two formal ports, carry that connection into each instance's actual
 // nets. Feeding one resolved value back as a driver would prevent release.
@@ -3302,6 +3456,7 @@ public:
 
 void V3Tristate::tristateAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
+    { TranSupplyControls{nodep}; }
     { TranNets{nodep}; }
     { TristateVisitor{nodep}; }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("tristate", 0, dumpTreeEitherLevel() >= 3);

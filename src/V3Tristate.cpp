@@ -3600,6 +3600,16 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    static string hierDriverPath(const AstNodeModule* sourcep, const AstVarXRef* refp) {
+        // A design top has a unique instance under the synthetic $root wrapper. Here the
+        // linked module-relative path also describes top-qualified and absolute references.
+        // In a reused module an absolute reference may instead select a different instance.
+        if (sourcep && sourcep->level() == 2 && !refp->resolvedDotted().empty()) {
+            return refp->resolvedDotted();
+        }
+        return refp->dotted();
+    }
+
     // A downward path names one descendant for each elaborated instance of fromp.
     // Upward paths can have several writers sharing one destination.
     static std::vector<AstCell*> descendantPath(AstNodeModule* fromp, const string& path,
@@ -3704,7 +3714,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstNodeModule* const sourcep = findParentModule(assignp);
             AstNodeModule* const ownerp = findParentModule(netp);
             if (!sourcep || !VN_IS(ownerp, Module)) continue;
-            const auto path = descendantPath(sourcep, xrefp->dotted(), ownerp);
+            const auto path = descendantPath(sourcep, hierDriverPath(sourcep, xrefp), ownerp);
             if (path.empty()) continue;
             FileLine* const fl = assignp->fileline();
             const string prefix = "__VhierDriver" + cvtToStr(id++);

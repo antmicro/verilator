@@ -931,6 +931,13 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    AstConst* newPullMask(AstVar* varp) {
+        V3Number pulls{varp, varp->width(), 0};
+        if (m_varAux(varp).pullp) pulls.setAllBits1();
+        for (const auto& bit : m_varAux(varp).bitPulls) pulls.setBit(bit.first, 1);
+        return new AstConst{varp->fileline(), pulls};
+    }
+
     AstConst* createPerBitPullConst(AstVar* const varp) {
         // Create a constant with per-bit pull values.
         // Bits without explicit pull retain the whole-variable pull direction.
@@ -1362,21 +1369,22 @@ class TristateVisitor final : public TristateBaseVisitor {
                     {varStrengthp, enVarStrengthp, beginStrength->m_strength});
             }
 
-            AstNodeExpr* exprCurrentStrengthp;
-            if (enp) {
-                // If weaker driver should be overwritten by a stronger, replace its value with z
-                exprCurrentStrengthp
-                    = new AstAnd{fl, new AstVarRef{fl, varStrengthp, VAccess::READ},
-                                 new AstNot{fl, enp->cloneTreePure(false)}};
-            } else {
-                exprCurrentStrengthp = new AstVarRef{fl, varStrengthp, VAccess::READ};
+            AstNodeExpr* currentValuep = new AstVarRef{fl, varStrengthp, VAccess::READ};
+            AstNodeExpr* currentEnablep = new AstVarRef{fl, enVarStrengthp, VAccess::READ};
+            if (!outvarp && !isIfaceTri && beginStrength->m_strength < VStrength::PULL
+                && (m_varAux(invarp).pullp || hasPerBitPulls(invarp))) {
+                // A native pull supplies the undriven value below. Weak drivers on the
+                // pulled bits cannot override it or prevent its use as that value.
+                AstNot* const unpulledp = new AstNot{fl, newPullMask(invarp)};
+                currentValuep = new AstAnd{fl, currentValuep, unpulledp->cloneTreePure(false)};
+                currentEnablep = new AstAnd{fl, currentEnablep, unpulledp};
             }
-            orp = (!orp) ? exprCurrentStrengthp : new AstOr{fl, orp, exprCurrentStrengthp};
-
-            AstNodeExpr* const enVarStrengthRefp
-                = new AstVarRef{fl, enVarStrengthp, VAccess::READ};
-
-            enp = (!enp) ? enVarStrengthRefp : new AstOr{fl, enp, enVarStrengthRefp};
+            if (enp) {
+                currentValuep
+                    = new AstAnd{fl, currentValuep, new AstNot{fl, enp->cloneTreePure(false)}};
+            }
+            orp = orp ? new AstOr{fl, orp, currentValuep} : currentValuep;
+            enp = enp ? new AstOr{fl, enp, currentEnablep} : currentEnablep;
 
             beginStrength = endStrength;
         }
@@ -1549,7 +1557,27 @@ class TristateVisitor final : public TristateBaseVisitor {
         nodep->dtypeFrom(refp);
     }
 
+    static void normalizeConditionalPull(AstAssignW* nodep) {
+        AstStrengthSpec* const specp = nodep->strengthSpecp();
+        if (!specp || specp->strength0() == specp->strength1()) return;
+        const AstCond* const condp = VN_CAST(nodep->rhsp(), Cond);
+        if (!condp) return;
+        const AstConst* const thenp = VN_CAST(condp->thenp(), Const);
+        const AstConst* const elsep = VN_CAST(condp->elsep(), Const);
+        if (!thenp || !elsep) return;
+        const AstConst* const activep = thenp->num().isAllZ() ? elsep : thenp;
+        if (activep == thenp && !elsep->num().isAllZ()) return;
+        // A conditional pull contributes a single polarity or floats. Only that
+        // polarity participates in the existing two-state data/enable resolution.
+        const bool drivesOne = activep->num().isEqAllOnes();
+        if (!drivesOne && !activep->num().isEqZero()) return;
+        const VStrength strength = drivesOne ? specp->strength1() : specp->strength0();
+        specp->replaceWith(new AstStrengthSpec{specp->fileline(), strength, strength});
+        VL_DO_DANGLING(specp->deleteTree(), specp);
+    }
+
     void addToAssignmentList(AstAssignW* nodep) {
+        normalizeConditionalPull(nodep);
         expandStrengthSelect(nodep);
         if (AstVarRef* const varRefp = VN_CAST(nodep->lhsp(), VarRef)) {
             if (varRefp->varp()->isNet()) {
@@ -2177,10 +2205,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (!dtp->isFourstate() && !dtp->mimicsFourstate()) return nullptr;
             AstVarRef* const enp = newEnVarRefp(refp);
             if (!m_varAux(varp).pullp && !hasPerBitPulls(varp)) return enp;
-            V3Number pulls{varp, varp->width(), 0};
-            if (m_varAux(varp).pullp) pulls.setAllBits1();
-            for (const auto& bit : m_varAux(varp).bitPulls) pulls.setBit(bit.first, 1);
-            return new AstOr{fl, enp, new AstConst{fl, pulls}};
+            return new AstOr{fl, enp, newPullMask(varp)};
         } else if (AstSel* const selp = VN_CAST(exprp, Sel)) {
             if (!selp->lsbp()->isPure()) return nullptr;
             if (AstNodeExpr* const enp = eventDriveEnablep(selp->fromp())) {
@@ -3259,6 +3284,33 @@ class TristateVisitor final : public TristateBaseVisitor {
         return cells;
     }
 
+    // Represent an instance-specific pull as a continuous driver in the target net's
+    // resolution. Other bits of a selected net and sibling instances stay undriven.
+    void lowerHierPulls(AstNetlist* rootp) {
+        std::vector<AstPull*> pulls;
+        rootp->foreach([&](AstPull* pullp) { pulls.push_back(pullp); });
+        for (AstPull* const pullp : pulls) {
+            AstNodeExpr* const exprp = pullp->lhsp();
+            AstSel* const selp = VN_CAST(exprp, Sel);
+            AstVarXRef* const xrefp = VN_CAST(selp ? selp->fromp() : exprp, VarXRef);
+            if (!xrefp || !xrefp->varp() || !xrefp->varp()->isNet()) continue;
+            if (selp
+                && (!VN_IS(selp->lsbp(), Const) || selp->lsbConst() < 0
+                    || selp->msbConst() >= xrefp->width()))
+                continue;
+            FileLine* const flp = pullp->fileline();
+            const int lsb = selp ? selp->lsbConst() : 0;
+            V3Number value{pullp, xrefp->width()};
+            value.setAllBitsZ();
+            for (int i = lsb; i < lsb + exprp->width(); ++i) value.setBit(i, pullp->direction());
+            AstAssignW* const assignp
+                = new AstAssignW{flp, xrefp->unlinkFrBack(), new AstConst{flp, value}};
+            assignp->strengthSpecp(new AstStrengthSpec{flp, VStrength::PULL, VStrength::PULL});
+            pullp->replaceWith(new AstAlways{assignp});
+            VL_DO_DANGLING(pullp->deleteTree(), pullp);
+        }
+    }
+
     // Resolve a continuous hierarchical driver with the other drivers in the net's own
     // module. Transfer its value and per-bit enable separately across the instance boundary.
     void lowerHierDrivers(AstNetlist* netlistp,
@@ -3421,8 +3473,9 @@ public:
     // CONSTRUCTORS
     explicit TristateVisitor(AstNetlist* netlistp) {
         m_tgraph.clearAndCheck();
-        prepareAliasMasks(netlistp);
         std::vector<std::pair<AstNodeModule*, AstAlways*>> transfers;
+        prepareAliasMasks(netlistp);
+        lowerHierPulls(netlistp);
         lowerHierDrivers(netlistp, transfers);
         // A hierarchical reader may be processed after the cell that connects this input.
         // Declare the imported enable before visiting cells so every instance supplies its mask.

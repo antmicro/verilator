@@ -77,6 +77,10 @@ class PlainChild extends RandBase;
   int value = 61;
 endclass
 
+class NestedOwner #(type T = RandChild);
+  rand T member;
+endclass
+
 package first_pkg;
   class Base;
     rand bit [4:0] value;
@@ -106,6 +110,26 @@ module t;
     `checkd(base_view.value, 3)
     `checkd(middle.value, 25)
     `checkd(child.value, 187)
+  end
+
+  initial begin
+    int randomize_result;
+    automatic RandChild child = new;
+    automatic RandBase base_view = child;
+    automatic NestedOwner#(RandChild) concrete_owner = new;
+    automatic NestedOwner#(RandBase) base_owner = new;
+    concrete_owner.member = child;
+    base_owner.member = child;
+    randomize_result = concrete_owner.randomize();
+    `checkd(randomize_result, 1)
+    `checkd(base_view.value inside {[3:23]}, 1)
+    `checkd(child.value inside {[128:255]}, 1)
+    base_view.value = 0;
+    child.value = 0;
+    randomize_result = base_owner.randomize();
+    `checkd(randomize_result, 1)
+    `checkd(base_view.value inside {[3:23]}, 1)
+    `checkd(child.value inside {[128:255]}, 1)
   end
 
   initial begin

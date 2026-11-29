@@ -573,6 +573,10 @@ class LinkParseVisitor final : public VNVisitor {
                 // 0. Non-ANSI type declaration that is really a port, but we haven't resolved yet
                 // Earlier moved any valuep() under the duplicate to the IO declaration
                 UINFO(9, "VarInit case0 " << nodep);
+            } else if (!m_ftaskp && nodep->isInput() && m_modp && !m_modp->isTop()
+                       && VN_IS(nodep->aboveLoopp(), NodeModule)) {
+                // An input port default is evaluated in the declaring module for omitted pins
+                // (IEEE 23.2.2.4). Keep it through parameter specialization and widthing.
             } else if (nodep->isParam() || nodep->isGenVar()
                        || (m_ftaskp && (nodep->isNonOutput() || nodep->isFuncReturn()))
                        || (m_rsProdp && nodep->isNonOutput()) || m_schemap) {

@@ -42,6 +42,15 @@ class WidthRemoveVisitor final : public VNVisitor {
     }
 
     // VISITORS
+    void visit(AstVar* nodep) override {
+        if (nodep->valuep() && nodep->hasUserInit() && (nodep->isInput() || nodep->isInout())
+            && VN_IS(nodep->aboveLoopp(), NodeModule)) {
+            // Every omitted pin now has the specialized module's input default.
+            nodep->hasUserInit(false);
+            pushDeletep(nodep->valuep()->unlinkFrBack());
+        }
+        iterateChildren(nodep);
+    }
     void visit(AstSigned* nodep) override {
         VL_DO_DANGLING(replaceWithSignedVersion(nodep, nodep->lhsp()->unlinkFrBack()), nodep);
     }

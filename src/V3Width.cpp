@@ -387,7 +387,7 @@ class WidthVisitor final : public VNVisitor {
     AstNodeExpr* m_fromParentp = nullptr;  // Method call or member select iterating its fromp()
     AstNode* m_seqUnsupp = nullptr;  // Property has unsupported node
     bool m_hasSExpr = false;  // Property has a sequence expression
-    const AstCell* m_cellp = nullptr;  // Current cell, whose port connections are visited
+    AstCell* m_cellp = nullptr;  // Current cell, whose port connections are visited
     std::vector<AstVar*> m_splitIfaceArrayVarps;  // Interface arrays split by V3Param
     const AstEnumItem* m_enumItemp = nullptr;  // Current enum item
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
@@ -8690,6 +8690,31 @@ class WidthVisitor final : public VNVisitor {
             if (!nodep->modVarp()->didWidth()) {
                 // Var hasn't been widthed, so make it so.
                 userIterate(nodep->modVarp(), nullptr);
+            }
+            AstVar* const portp = nodep->modVarp();
+            if (!nodep->exprp() && portp->valuep() && (portp->isInput() || portp->isInout())
+                && (!nodep->pinNum() || VString::startsWith(nodep->name(), "__pinNumber"))) {
+                // An omitted named or positional input uses its default; .port() stays open.
+                V3Const::constifyParamsEdit(portp->valuep());
+                nodep->exprp(portp->valuep()->cloneTree(false));
+                if (portp->isInout()) nodep->inputExprDriver(true);
+            }
+            // A driven input net can collapse into an external net in one instance and
+            // receive an expression in another (IEEE 1800-2023 23.3.3). The latter drives
+            // a private net; the internal drivers must never flow back into the expression.
+            if (nodep->inputExprDriver()) {
+                FileLine* const flp = nodep->fileline();
+                AstVar* const wirep = new AstVar{flp, VVarType::WIRE,
+                    "__Vinput_" + m_cellp->name() + "__" + nodep->modVarp()->name(),
+                    nodep->modVarp()->dtypep()};
+                AstNodeExpr* const valuep = VN_AS(nodep->exprp()->unlinkFrBack(), NodeExpr);
+                auto* const assignp = new AstAlways{new AstAssignW{
+                    flp, new AstVarRef{flp, wirep, VAccess::WRITE}, valuep}};
+                m_cellp->addNextHere(wirep);
+                wirep->addNextHere(assignp);
+                wirep->isContinuously(true);
+                nodep->exprp(new AstVarRef{flp, wirep, VAccess::WRITE});
+                nodep->inputExprDriver(false);
             }
             if (!nodep->exprp()) {  // No-connect
                 if (nodep->modVarp()->isIfaceArraySplit()) expandIfaceArrayPin(nodep);

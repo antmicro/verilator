@@ -472,6 +472,13 @@ string V3Options::allArgsStringForHierBlock(bool forTop) const {
             out += '"' + VString::quoteAny(arg, '"', '\\') + '"';
         }
     }
+    // The outer make builds the block libraries and links the executable. Passing --binary
+    // through would start another build while the outer make is still writing the libraries.
+    if (m_binary) {
+        if (forTop && m_main) out += " --main";
+        if (forTop && m_exe) out += " --exe";
+        out += m_timing.isTrue() ? " --timing" : " --no-timing";
+    }
     return out;
 }
 
@@ -600,6 +607,7 @@ int V3Options::stripOptionsForChildRun(const string& opt, bool forTop) {
         {"top", 2},
         {"top-module", 2},
         //
+        {"binary", 1},
         {"build", 1},
         {"hierarchical", 1},
     };
@@ -608,7 +616,10 @@ int V3Options::stripOptionsForChildRun(const string& opt, bool forTop) {
     // Options to strip only for hier blocks
     if (!forTop) {
         static const std::unordered_map<std::string, int> subOpts{
-            {"cc", 1}, {"exe", 1}, {"sc", 1}, {"binary", 1}, {"l2-name", 2},
+            {"cc", 1},
+            {"exe", 1},
+            {"sc", 1},
+            {"l2-name", 2},
         };
         if (subOpts.count(opt)) return subOpts.at(opt);
         if (VString::startsWith(opt, "G")) return 1;

@@ -6,8 +6,12 @@
 
 // Based on tests emitted by t_gate_tree.py
 
-module t (clk);
-  input clk;
+module t;
+  bit clk;
+  initial begin
+    #10 clk = 1;
+    forever #5 clk = !clk;
+  end
 
   logic reset;
 

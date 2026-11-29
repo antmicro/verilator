@@ -1,0 +1,5 @@
+%Error: t/t_constraint_primary_method_bad.v:21:18: Expected an array size() as a constraint variable
+   21 |     solve values.sum() before choice;
+      |                  ^~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

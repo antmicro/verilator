@@ -33,6 +33,41 @@ class Peers;
   constraint peers { identity(a) == identity(b); identity(identity(a)) == 1; identity(identity(a)) == identity(a); }
 endclass
 
+class Defaults;
+  rand bit a, b;
+  function bit identity(bit x);
+    return x;
+  endfunction
+  constraint defaults { a == 1; soft b == identity(a); }
+endclass
+
+class Field;
+  rand int value;
+endclass
+
+class SoftNames;
+  rand Field left, right;
+  rand int a, aa, before_a;
+  rand bit prefer, enabled, guarded;
+  rand int data[], database[];
+  constraint defaults {
+    data.size() inside {[1:4]};
+    database.size() == 1;
+    soft aa == 11;
+    soft before_a == 13;
+    soft a == 7;
+    enabled == 1;
+    soft guarded == 0;
+    if (enabled) { soft guarded == 1; }
+    soft prefer == 0;
+    soft right.value == 17;
+    soft database[0] == 19;
+    soft (left.value == 5 && prefer == 1);
+    soft (data.size() == 2 && prefer == 1);
+  }
+  function new(); left = new; right = new; endfunction
+endclass
+
 class ConditionalRead;
   rand bit a, b;
   bit reverse;
@@ -64,6 +99,7 @@ class NestedReads;
   constraint value { a == 1; b == 1; slots[0].x == 0; slots[1].x == 1; }
   constraint forward { z == choose(id(a), b); }
   constraint indexed { z == id(slots[index].x); }
+  constraint backwards { soft slots[index].x == id(z); }
 endclass
 class UniqueRead;
   rand bit data[2], empty[], result;
@@ -98,10 +134,14 @@ module t;
       if (!bit'(states.randomize()) || states.b != (states.a ^ states.obj.statevar)) $stop;
     end
     reads.index = 1;
+    reads.backwards.constraint_mode(0);
     if (!bit'(reads.randomize()) || !reads.z) $stop;
+    reads.backwards.constraint_mode(1);
+    if (!bit'(reads.randomize() with {disable soft z;}) || !reads.z) $stop;
     reads.slots[1].x.rand_mode(0);
     if (!bit'(reads.randomize()) || !reads.z) $stop;
     reads.slots[1].x.rand_mode(1);
+    reads.backwards.constraint_mode(0);
     reads.forward.constraint_mode(0);
     reads.index = 0;
     if (!bit'(reads.randomize()) || reads.z) $stop;
@@ -116,9 +156,15 @@ module t;
     automatic Ordered ordered = new;
     automatic Directional directional = new;
     automatic Peers peers = new;
-    bit scope_arg, scope_result;
+    automatic Defaults defaults = new;
+    bit scope_arg, scope_result, saw_zero;
     int successes, failures, scope_success, scope_failure;
+    automatic SoftNames names = new;
     check_reads();
+    if (!bit'(names.randomize() with { disable soft a; disable soft left.value;
+                                      disable soft data; disable soft enabled; a == 23; })) $stop;
+    if (names.a != 23 || names.aa != 11 || names.before_a != 13 || names.prefer || !names.guarded
+        || names.right.value != 17 || names.database[0] != 19) $stop;
     if (ordered.randomize() != 1 || {ordered.a, ordered.b, ordered.c} != 3'b111) $stop;
     if (peers.randomize() != 1 || !peers.bvand) $stop;
     ordered.reverse_enabled = 1;
@@ -130,6 +176,8 @@ module t;
 
     // The restriction result == 1 must not influence the earlier draw of arg.
     repeat (64) begin
+      if (defaults.randomize() with {disable soft a;} != 1 || !defaults.a) $stop;
+      if (!defaults.b) saw_zero = 1;
       if (directional.randomize() == 1) begin
         if (!directional.arg || !directional.result) $stop;
         ++successes;
@@ -145,6 +193,7 @@ module t;
         ++scope_failure;
       end
     end
+    if (!saw_zero) $stop;
     if (scope_success == 0 || scope_failure == 0) $stop;
     if (successes == 0 || failures == 0) $stop;
     $display("*-* All Finished *-*");

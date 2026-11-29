@@ -13,4 +13,8 @@ test.scenarios('vlt')
 
 test.lint(fails=True, expect_filename=test.golden_filename)
 
+test.lint(fails=True,
+          verilator_flags2=['+define+SELECT_SIZE'],
+          expect_filename=test.golden_filename.replace('.out', '_size.out'))
+
 test.passes()

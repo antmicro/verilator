@@ -1093,7 +1093,8 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_BASIC_STD_RANDOMIZATION, "basicStdRandomization",  false,  CLEAN,  false,      "mr+") \
     macro(RANDOMIZER_CLEARCONSTRAINTS,        "clearConstraints",       false,  CLEAN,  false,      "") \
     macro(RANDOMIZER_CLEARALL,                "clearAll",               false,  CLEAN,  false,      "") \
-    macro(RANDOMIZER_DISABLE_SOFT,            "disable_soft",           false,  CLEAN,  false,      "r") \
+    macro(RANDOMIZER_DISABLE_SOFT,            "disable_soft",           false,  CLEAN,  false,      "rr") \
+    macro(RANDOMIZER_DISABLE_SOFT_FIELD,      "disable_soft",           false,  CLEAN,  false,      "rrmrr") \
     macro(RANDOMIZER_BOUND_INDEX,                "boundIndex",           PURE ,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_BOUND_EACH,                "boundEach",           PURE ,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_SHAPE_AT,                  "shapeAt",             PURE ,  CLEAN,  false,      "r") \

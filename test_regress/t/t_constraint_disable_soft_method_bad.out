@@ -1,6 +1,6 @@
-%Error-UNSUPPORTED: t/t_constraint_disable_soft_method_bad.v:24:7: Unsupported variable selection in disable soft
-                                                                 : ... note: In instance 't'
+%Error: t/t_constraint_disable_soft_method_bad.v:24:20: Expected a variable or array size() in constraint primary
+                                                      : ... note: In instance 't'
    24 |       disable soft limit;
-      |       ^~~~~~~
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+      |                    ^~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: Exiting due to

@@ -60,7 +60,8 @@ RandomizeVarNames::RandomizeVarNames(AstNetlist* nodep) {
         if (!classp->extendsp()) return;
         for (const AstNode* const declp : classp->memberspList()) {
             const AstVar* const varp = VN_CAST(declp, Var);
-            if (!varp || !varp->rand().isRandomizable()) continue;
+            // A state property may also identify a disable-soft dependency.
+            if (!varp || !varp->isClassMember()) continue;
             for (const AstClassExtends* basep = classp->extendsp(); basep;
                  basep = basep->classp()->extendsp()) {
                 if (VN_IS(memberMap.findMember(basep->classp(), varp->name()), Var)) {

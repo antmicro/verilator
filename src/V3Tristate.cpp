@@ -2923,13 +2923,32 @@ class TristateVisitor final : public TristateBaseVisitor {
     // module. Transfer its value and per-bit enable separately across the instance boundary.
     void lowerHierDrivers(AstNetlist* netlistp,
                           std::vector<std::pair<AstNodeModule*, AstAlways*>>& transfers) {
-        std::vector<AstAssignW*> assignps;
+        // A constant part-select can use the regular local-net driver lowering. It
+        // produces a per-bit enable, leaving every lane outside the select undriven.
+        std::vector<std::pair<AstAssignW*, AstVarXRef*>> drivers;
         netlistp->foreach([&](AstAssignW* assignp) {
-            if (VN_IS(assignp->lhsp(), VarXRef)) assignps.push_back(assignp);
+            AstNodeExpr* lhsp = assignp->lhsp();
+            if (AstSel* const selp = VN_CAST(lhsp, Sel)) {
+                if (!VN_IS(selp->lsbp(), Const) || selp->lsbConst() < 0
+                    || selp->msbConst() >= selp->fromp()->width()) return;
+                lhsp = selp->fromp();
+            }
+            if (AstVarXRef* const xrefp = VN_CAST(lhsp, VarXRef)) {
+                drivers.emplace_back(assignp, xrefp);
+            }
+        });
+        if (drivers.empty()) return;
+        // Alias operands share storage after scoping. Resolving each operand separately
+        // would introduce a tristate driver even for an ordinary drive on a shared bit.
+        std::unordered_set<const AstVar*> aliasVars;
+        netlistp->foreach([&](AstAlias* aliasp) {
+            aliasp->foreach([&](AstVarRef* refp) { aliasVars.insert(refp->varp()); });
         });
         unsigned id = 0;
-        for (AstAssignW* const assignp : assignps) {
-            AstVarXRef* const xrefp = VN_AS(assignp->lhsp(), VarXRef);
+        for (const auto& driver : drivers) {
+            AstAssignW* const assignp = driver.first;
+            AstVarXRef* const xrefp = driver.second;
+            if (aliasVars.count(xrefp->varp())) continue;
             AstVar* const netp = xrefp->varp();
             if (!netp || !netp->isNet() || !netp->dtypep()->skipRefp()->isIntegralOrPacked()) {
                 continue;

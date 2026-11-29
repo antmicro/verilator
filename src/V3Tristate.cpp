@@ -485,6 +485,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstVar* senseEnp = nullptr;  // Parent-resolved drive enable for reads of a net port
         bool hierDriver = false;  // Private resolved value/enable sent to a descendant net
         AstVar* inputDriveEnp = nullptr;  // Enable of the input net's contribution to its parent
+        bool outputFullyWritten = false;  // Every bit has a driver
         bool ifaceTristate = false;  // Interface var known to be tristate (set when the
                                      // interface module is processed). Lets a module that
                                      // drives this var across hierarchy with a plain (non-Z)
@@ -916,11 +917,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                                                   enRhsp, m_currentStrength, m_currentDelayp});
     }
 
-    AstNodeExpr* newEnableDeposit(AstSel* selp, AstNodeExpr* enp) {
-        // Form a "deposit" instruction for given enable, using existing select as a template.
-        // Would be nicer if we made this a new AST type
+    // Place a value in the selected bits and fill the remaining positions with zero.
+    static AstNodeExpr* newDeposit(AstSel* selp, AstNodeExpr* valuep) {
         AstNodeExpr* const newp = new AstShiftL{
-            selp->fileline(), new AstExtend{selp->fileline(), enp, selp->fromp()->width()},
+            selp->fileline(), new AstExtend{selp->fileline(), valuep, selp->fromp()->width()},
             selp->lsbp()->cloneTreePure(false), selp->fromp()->width()};
         return newp;
     }
@@ -1169,6 +1169,44 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    struct DriveContribution final {
+        AstNodeExpr* m_valuep;  // Value driven on each bit, masked by the driver enable
+        AstNodeExpr* m_enablep;  // Bits on which this driver contributes to resolution
+        int m_lsb;  // Lowest bit of a static slice, or -1 for a general driver
+        int m_width;  // Number of bits in the static slice
+    };
+
+    // Parts are in increasing bit order. Limit expression depth on wide buses.
+    static AstNodeExpr* concatDriveParts(const std::vector<AstNodeExpr*>& parts, size_t begin,
+                                         size_t end) {
+        if (end == begin + 1) return parts[begin];
+        const size_t middle = begin + (end - begin) / 2;
+        return new AstConcat{parts[begin]->fileline(), concatDriveParts(parts, middle, end),
+                             concatDriveParts(parts, begin, middle)};
+    }
+
+    // Only the assigned bits of each private contribution can reach the resolved net.
+    // Missing positions supply zero in both its data and its enable mask.
+    static AstNodeExpr* packDriveSlices(FileLine* fl, int width,
+                                        const std::vector<const DriveContribution*>& slices,
+                                        bool enable) {
+        std::vector<AstNodeExpr*> parts;
+        int nextBit = 0;
+        const auto appendGap = [&](int end) {
+            if (nextBit < end) {
+                parts.push_back(new AstConst{fl, AstConst::WidthedValue{}, end - nextBit, 0});
+            }
+        };
+        for (const DriveContribution* const slice : slices) {
+            appendGap(slice->m_lsb);
+            AstNodeExpr* const exprp = enable ? slice->m_enablep : slice->m_valuep;
+            parts.push_back(new AstSel{fl, exprp, slice->m_lsb, slice->m_width});
+            nextBit = slice->m_lsb + slice->m_width;
+        }
+        appendGap(width);
+        return concatDriveParts(parts, 0, parts.size());
+    }
+
     void aggregateTriSameStrength(AstNodeModule* nodep, AstVar* const varp, AstVar* const envarp,
                                   RefStrengthVec::iterator beginStrength,
                                   RefStrengthVec::iterator endStrength) {
@@ -1199,10 +1237,11 @@ class TristateVisitor final : public TristateBaseVisitor {
             drivers.push_back(DriverGroup{it->m_procedurep, {&*it}});
         }
 
-        AstNodeExpr* orp = nullptr;
-        AstNodeExpr* enp = nullptr;
-
+        std::vector<DriveContribution> contributions;
+        contributions.reserve(drivers.size());
         for (DriverGroup& driver : drivers) {
+            int lsb = -1;
+            int width = 0;
             // Create the new LHS data and enable variables for this driver.
             AstVar* const newLhsp = new AstVar{varp->fileline(), VVarType::MODULETEMP,
                                                varp->name() + "__out" + cvtToStr(m_unique),
@@ -1270,6 +1309,24 @@ class TristateVisitor final : public TristateBaseVisitor {
                     refStrengthp->m_enVarrefp = nullptr;
                     refStrengthp->m_enRhsp = nullptr;
                 } else {
+                    // Each continuous driver has private storage. Its unselected bits
+                    // contribute zero, so express the complete value without a partial write.
+                    AstAssignW* const assp = VN_CAST(refStrengthp->m_assignp, AssignW);
+                    AstSel* const selp = assp ? VN_CAST(assp->lhsp(), Sel) : nullptr;
+                    if (selp && selp->fromp() == refp && VN_IS(selp->lsbp(), Const)
+                        && selp->lsbConst() >= 0
+                        && selp->lsbConst() <= refp->width() - selp->widthConst()
+                        && !assp->timingControlp()
+                        && assp->rhsp()->width() == selp->widthConst()) {
+                        lsb = selp->lsbConst();
+                        width = selp->widthConst();
+                        AstNodeExpr* const valuep = newDeposit(selp, assp->rhsp()->unlinkFrBack());
+                        refp->unlinkFrBack();
+                        selp->replaceWith(refp);
+                        pushDeletep(selp);
+                        assp->rhsp(valuep);
+                        assp->dtypeFrom(refp);
+                    }
                     AstAssignW* const enLhspAssignp = new AstAssignW{
                         refp->fileline(),
                         new AstVarRef{refp->fileline(), newEnLhsp, VAccess::WRITE}, getEnp(refp)};
@@ -1287,11 +1344,39 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstNodeExpr* const ref2p = new AstVarRef{fl, newEnLhsp, VAccess::READ};
             AstNodeExpr* const andp = new AstAnd{fl, ref1p, ref2p};
 
-            // or this to the others
-            orp = (!orp) ? andp : new AstOr{fl, orp, andp};
+            contributions.push_back(
+                {andp, new AstVarRef{fl, newEnLhsp, VAccess::READ}, lsb, width});
+        }
 
-            AstNodeExpr* const ref3p = new AstVarRef{fl, newEnLhsp, VAccess::READ};
-            enp = (!enp) ? ref3p : new AstOr{ref3p->fileline(), enp, ref3p};
+        // Assemble disjoint continuous drivers by bit range. Otherwise resolve every
+        // full-width contribution in its original order, including procedural drivers.
+        std::vector<const DriveContribution*> slices;
+        if (contributions.size() > 1
+            && std::all_of(contributions.begin(), contributions.end(),
+                           [](const DriveContribution& d) { return d.m_lsb >= 0; })) {
+            for (const DriveContribution& d : contributions) slices.push_back(&d);
+            std::sort(slices.begin(), slices.end(),
+                      [](const DriveContribution* a, const DriveContribution* b) {
+                          return a->m_lsb < b->m_lsb;
+                      });
+            const auto overlap
+                = std::adjacent_find(slices.begin(), slices.end(),
+                                     [](const DriveContribution* a, const DriveContribution* b) {
+                                         return a->m_lsb + a->m_width > b->m_lsb;
+                                     });
+            if (overlap != slices.end()) slices.clear();
+        }
+        AstNodeExpr* orp = nullptr;
+        AstNodeExpr* enp = nullptr;
+        if (!slices.empty()) {
+            orp = packDriveSlices(varp->fileline(), varp->width(), slices, false);
+            enp = packDriveSlices(envarp->fileline(), envarp->width(), slices, true);
+        } else {
+            for (const DriveContribution& d : contributions) {
+                FileLine* const fl = d.m_valuep->fileline();
+                orp = orp ? new AstOr{fl, orp, d.m_valuep} : d.m_valuep;
+                enp = enp ? new AstOr{fl, enp, d.m_enablep} : d.m_enablep;
+            }
         }
         AstAssignW* const assp = new AstAssignW{
             varp->fileline(), new AstVarRef{varp->fileline(), varp, VAccess::WRITE}, orp};
@@ -1956,8 +2041,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 UINFO(9, dbgState() << nodep);
                 if (nodep->user1p()) {
                     // Form a "deposit" instruction.  Would be nicer if we made this a new AST type
-                    AstNodeExpr* const newp
-                        = newEnableDeposit(nodep, VN_AS(nodep->user1p(), NodeExpr));
+                    AstNodeExpr* const newp = newDeposit(nodep, VN_AS(nodep->user1p(), NodeExpr));
                     nodep->fromp()->user1p(newp);  // Push to varref (etc)
                     UINFOTREE(9, newp, "", "assign-sel");
                     m_tgraph.didProcess(nodep);
@@ -2243,7 +2327,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                     if (AstNodeVarRef* const varrefp = VN_CAST(selp->fromp(), NodeVarRef)) {
                         if (m_tgraph.isTristate(varrefp->varp())) {
                             // Create an all-1s enable for the SEL width - this will be
-                            // deposited into the correct bit positions by newEnableDeposit
+                            // deposited into the correct bit positions by newDeposit
                             nodep->lhsp()->user1p(newAllZerosOrOnes(nodep->lhsp(), true));
                             UINFO(9, "   enp<-nonTri SEL " << nodep->lhsp()->user1p());
                             m_tgraph.didProcess(nodep);
@@ -3372,13 +3456,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                 nodep->addNextHere(newp);
                 // We'll iterate on the new AstPull later
             }
-            if (nodep->isInout() || nodep->hasCollapsedOutputForce()
-                || m_varAux(nodep).hierDriver) {
-                //|| varp->isOutput()
-                // Note unconnected output only changes behavior vs. previous
-                // versions and causes outputs that don't come from anywhere to
-                // possibly create connection errors.
-                // One example of problems is this:  "output z;  task t; z <= {something}; endtask"
+            const bool floatingOutput
+                = isFloatingOutputCandidate(nodep) && !m_varAux(nodep).outputFullyWritten;
+            if (nodep->isInout() || nodep->hasCollapsedOutputForce() || m_varAux(nodep).hierDriver
+                || floatingOutput) {
                 UINFO(9, "  setTristate-inout " << nodep);
                 m_tgraph.setTristate(nodep);
             }
@@ -4124,10 +4205,57 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    static bool isFloatingOutputCandidate(const AstVar* varp) {
+        return varp->isPlainOutputNet() && !varp->valuep() && !varp->isSigUserRWPublic()
+               && !varp->isForced();
+    }
+
+    void findOutputDrivers(AstNetlist* netlistp) {
+        // A net's undriven bits float even if their neighbors have drivers. Include local
+        // writes in tasks and connections to child output pins.
+        std::map<AstVar*, std::vector<std::pair<int, int>>> ranges;
+        netlistp->foreach([&](AstNodeVarRef* refp) {
+            AstVar* const varp = refp->varp();
+            if (!refp->access().isWriteOrRW() || !varp || !isFloatingOutputCandidate(varp)) return;
+            // A hierarchical driver may target just one instance of this module.
+            if (VN_IS(refp, VarXRef)) return;
+            if (m_varAux(varp).outputFullyWritten) return;
+            const AstNodeExpr* exprp = refp;
+            int64_t lsb = 0;
+            int64_t start = 0;
+            int64_t end = varp->width();
+            while (const AstSel* const selp = VN_CAST(exprp->backp(), Sel)) {
+                if (selp->fromp() != exprp) break;
+                // A variable select cannot guarantee a driver for any particular bit.
+                if (!VN_IS(selp->lsbp(), Const)) return;
+                lsb += selp->lsbConst();
+                start = std::max(start, lsb);
+                end = std::min(end, lsb + selp->widthConst());
+                exprp = selp;
+            }
+            if (exprp == refp) {
+                m_varAux(varp).outputFullyWritten = true;
+            } else if (start < end) {
+                ranges[varp].emplace_back(start, end);
+            }
+        });
+        for (auto& it : ranges) {
+            if (m_varAux(it.first).outputFullyWritten) continue;
+            std::sort(it.second.begin(), it.second.end());
+            int covered = 0;
+            for (const auto& range : it.second) {
+                if (range.first > covered) break;
+                covered = std::max(covered, range.second);
+            }
+            m_varAux(it.first).outputFullyWritten = covered == it.first->width();
+        }
+    }
+
 public:
     // CONSTRUCTORS
     explicit TristateVisitor(AstNetlist* netlistp) {
         m_tgraph.clearAndCheck();
+        findOutputDrivers(netlistp);
         std::vector<HierTransfer> transfers;
         findOpenInputNets(netlistp);
         netlistp->foreach([&](AstVarXRef* refp) {

@@ -678,6 +678,11 @@ class TristateVisitor final : public TristateBaseVisitor {
                               xrefp->inlinedDots());
         } else if (AstConst* const constp = VN_CAST(nodep, Const)) {
             return getNonZConstp(constp);
+        } else if (VN_IS(nodep, And) || VN_IS(nodep, Or) || VN_IS(nodep, LogAnd)
+                   || VN_IS(nodep, LogOr)) {
+            // Bitwise and logical AND/OR can produce 0, 1 or X, even when an operand is Z
+            // (IEEE 1800-2023 11.4.7 and 11.4.8).
+            return newAllZerosOrOnes(nodep, true);
         } else if (AstExtend* const extendp = VN_CAST(nodep, Extend)) {
             // Extend inserts 0 at the beginning. 0 in __en variable means that this bit equals z,
             // so in order to preserve the value of the original AstExtend node we should insert 1
@@ -689,6 +694,10 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstExtend* const enExtendp = extendp->cloneTree(false);
             extendp->lhsp(lhsp);
             AstNodeExpr* const enLhsp = getEnExprBasedOnOriginalp(lhsp);
+            if (!enLhsp) {
+                VL_DO_DANGLING(enExtendp->deleteTree(), enExtendp);
+                return nullptr;
+            }
             enExtendp->lhsp(new AstNot{enLhsp->fileline(), enLhsp});
             return new AstNot{enExtendp->fileline(), enExtendp};
         } else if (AstSel* const selp = VN_CAST(nodep, Sel)) {
@@ -696,6 +705,10 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstSel* const enSelp = selp->cloneTree(false);
             selp->fromp(fromp);
             AstNodeExpr* const enFromp = getEnExprBasedOnOriginalp(fromp);
+            if (!enFromp) {
+                VL_DO_DANGLING(enSelp->deleteTree(), enSelp);
+                return nullptr;
+            }
             enSelp->fromp(enFromp);
             return enSelp;
         } else {
@@ -2057,6 +2070,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                     rhsp->user1p(nullptr);
                 } else {
                     enRhsp = getEnExprBasedOnOriginalp(rhsp);
+                    if (!enRhsp) {
+                        nodep->rhsp(rhsp);
+                        return;
+                    }
                 }
                 AstNodeExpr* newp
                     = new AstLogAnd{fl, new AstEq{fl, VN_AS(constp->user1p(), Const), enRhsp},

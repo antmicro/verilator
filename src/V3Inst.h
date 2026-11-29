@@ -20,6 +20,8 @@
 #include "config_build.h"
 #include "verilatedos.h"
 
+#include <vector>
+
 class AstAssignW;
 class AstCell;
 class AstNetlist;
@@ -29,6 +31,7 @@ class AstPin;
 
 class V3Inst final {
 public:
+    static std::vector<AstPin*> liftHierInoutPins(AstNetlist* netlistp) VL_MT_DISABLED;
     static void instAll(AstNetlist* nodep) VL_MT_DISABLED;
     static AstAssignW* pinReconnectSimple(AstPin* pinp, AstCell* cellp, bool forTristate,
                                           bool alwaysCvt = false) VL_MT_DISABLED;

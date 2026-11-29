@@ -405,6 +405,171 @@ void V3Inst::checkOutputShort(const AstPin* nodep) {
 //######################################################################
 // Inst class visitor
 
+// Lift a whole-net hierarchical inout actual to a local wire at the connection.
+// V3LinkDot supplies the cell path; no flattened identifier needs to be interpreted here.
+namespace {
+class HierInoutLifter final {
+    // Linked cell IDs along each hierarchical inout path
+    const std::vector<std::vector<uint32_t>> m_paths;
+    std::map<AstNodeModule*, std::vector<AstCell*>> m_instances;
+    std::map<std::pair<AstNodeModule*, uint32_t>, AstCell*> m_cells;
+    std::map<uint32_t, AstNodeModule*> m_parents;
+    std::map<AstPin*, AstVar*> m_resolving;  // Local net shared when connections form a cycle
+    std::map<std::pair<AstVar*, AstNodeModule*>, AstVar*> m_bridges;
+    std::vector<AstPin*> m_lifted;  // New connections for parent-sense tracking
+    unsigned m_id = 0;  // Next suffix for a generated inout wire
+
+    AstVar* newWire(AstNodeModule* modp, FileLine* fl, AstNodeDType* dtypep) {
+        AstVar* const wirep
+            = new AstVar{fl, VVarType::WIRE, "__VhierInout" + cvtToStr(m_id++), dtypep};
+        modp->addStmtsp(wirep);
+        return wirep;
+    }
+    void connect(AstCell* cellp, AstVar* portp, AstVar* wirep) {
+        FileLine* const fl = cellp->fileline();
+        AstPin* const pinp
+            = new AstPin{fl, 0, portp->name(), new AstVarRef{fl, wirep, VAccess::WRITE}};
+        pinp->modVarp(portp);
+        cellp->addPinsp(pinp);
+        m_lifted.push_back(pinp);
+    }
+    AstVar* liftThrough(AstCell* cellp, AstVar* varp) {
+        if (!varp->isIO()) {
+            varp->direction(VDirection::INOUT);
+            varp->declDirection(VDirection::INOUT);
+            // Give each instance its own wire, including instances without an XMR.
+            for (AstCell* const instp : m_instances.at(cellp->modp())) {
+                connect(instp, varp,
+                        newWire(findParentModule(instp), instp->fileline(), varp->dtypep()));
+            }
+        }
+        if (!varp->isInout()) return nullptr;
+        for (AstPin* const pinp : cellp->pinspList()) {
+            if (pinp->modVarp() != varp) continue;
+            // Another pin may need to be lifted first, irrespective of declaration order.
+            resolve(pinp);
+            if (const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef)) {
+                if (refp->varp()->isNetOrImplicitInout() && refp->dtypep() == varp->dtypep())
+                    return refp->varp();
+            } else {
+                const auto it = m_resolving.find(pinp);
+                if (it == m_resolving.end()) break;
+                // A loop of whole-net connections has no original local actual. Give all
+                // its terminals one common net, including when every driver releases it.
+                AstVar*& commonp = it->second;
+                if (!commonp) {
+                    commonp = newWire(findParentModule(pinp), pinp->fileline(), varp->dtypep());
+                }
+                return commonp;
+            }
+            break;
+        }
+        return nullptr;
+    }
+    bool parentsFirst(AstNodeModule* modp, AstNodeModule* rootp, AstVar* rootWirep,
+                      std::set<AstNodeModule*>& seen, std::vector<AstNodeModule*>& order) {
+        if (modp == rootp || m_bridges.count({rootWirep, modp}) || !seen.insert(modp).second)
+            return true;
+        const auto up = m_instances.find(modp);
+        if (up == m_instances.end()) return false;
+        for (AstCell* const cellp : up->second) {
+            if (!parentsFirst(findParentModule(cellp), rootp, rootWirep, seen, order))
+                return false;
+        }
+        order.push_back(modp);
+        return true;
+    }
+    AstVar* distribute(AstNodeModule* rootp, AstVar* rootWirep, AstNodeModule* sourcep) {
+        // An absolute reference selects the same actual in every instance of its source.
+        // Validate the parent paths before adding ports; reuse them for additional pins.
+        std::set<AstNodeModule*> seen;
+        std::vector<AstNodeModule*> order;
+        if (!parentsFirst(sourcep, rootp, rootWirep, seen, order)) return nullptr;
+        m_bridges.emplace(std::make_pair(rootWirep, rootp), rootWirep);
+        for (AstNodeModule* const modp : order) {
+            AstVar* const portp = newWire(modp, modp->fileline(), rootWirep->dtypep());
+            portp->direction(VDirection::INOUT);
+            portp->declDirection(VDirection::INOUT);
+            m_bridges.emplace(std::make_pair(rootWirep, modp), portp);
+            for (AstCell* const cellp : m_instances.at(modp)) {
+                connect(cellp, portp, m_bridges.at({rootWirep, findParentModule(cellp)}));
+            }
+        }
+        return m_bridges.at({rootWirep, sourcep});
+    }
+    void resolve(AstPin* pinp) {
+        if (!pinp->hierInoutPath()) return;
+        const auto& ids = m_paths.at(pinp->hierInoutPath() - 1);
+        pinp->hierInoutPath(0);
+        AstVarXRef* const refp = VN_CAST(pinp->exprp(), VarXRef);
+        if (!refp || !pinp->modVarp() || !pinp->modVarp()->isInout()) return;
+        AstVar* varp = refp->varp();
+        if (!varp || !varp->isNetOrImplicitInout()
+            || !varp->dtypep()->skipRefp()->isIntegralOrPacked())
+            return;
+        AstNodeModule* const sourcep = findParentModule(pinp);
+        const bool rooted = !ids.empty() && !ids.front();
+        auto idIt = ids.begin() + rooted;
+        AstNodeModule* modulep = sourcep;
+        if (rooted) {
+            // The HDL top is a module symbol at link time. Its wrapper is created later.
+            modulep = findParentModule(varp);
+            if (idIt != ids.end()) {
+                const auto it = m_parents.find(*idIt);
+                if (it == m_parents.end() || !it->second) return;
+                modulep = it->second;
+            }
+        }
+        AstNodeModule* const rootp = modulep;
+        std::vector<AstCell*> path;
+        for (; idIt != ids.end(); ++idIt) {
+            const auto it = m_cells.find({modulep, *idIt});
+            if (it == m_cells.end() || !it->second) return;
+            path.push_back(it->second);
+            modulep = it->second->modp();
+        }
+        if (modulep != findParentModule(varp)) return;
+        m_resolving.emplace(pinp, nullptr);
+        for (auto it = path.rbegin(); varp && it != path.rend(); ++it) {
+            varp = liftThrough(*it, varp);
+        }
+        if (varp && rooted && rootp != sourcep) varp = distribute(rootp, varp, sourcep);
+        m_resolving.erase(pinp);
+        if (varp) {
+            refp->replaceWith(new AstVarRef{refp->fileline(), varp, refp->access()});
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+        }
+    }
+
+public:
+    explicit HierInoutLifter(AstNetlist* netlistp)
+        : m_paths{netlistp->takeHierInoutPaths()} {
+        if (m_paths.empty()) return;
+        std::vector<AstPin*> pins;
+        netlistp->foreach([&](AstCell* cellp) {
+            m_instances[cellp->modp()].push_back(cellp);
+            if (const uint32_t id = cellp->hierInoutId()) {
+                AstNodeModule* const parentp = findParentModule(cellp);
+                const auto owner = m_parents.emplace(id, parentp);
+                if (!owner.second && owner.first->second != parentp) owner.first->second = nullptr;
+                const auto entry = m_cells.emplace(std::make_pair(parentp, id), cellp);
+                if (!entry.second) entry.first->second = nullptr;
+                cellp->hierInoutId(0);
+            }
+            for (AstPin* const pinp : cellp->pinspList()) {
+                if (pinp->hierInoutPath()) pins.push_back(pinp);
+            }
+        });
+        for (AstPin* const pinp : pins) resolve(pinp);
+    }
+    std::vector<AstPin*> takePins() { return std::move(m_lifted); }
+};
+}  // namespace
+
+std::vector<AstPin*> V3Inst::liftHierInoutPins(AstNetlist* netlistp) {
+    return HierInoutLifter{netlistp}.takePins();
+}
+
 void V3Inst::instAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     { InstVisitor{nodep}; }  // Destruct before checking

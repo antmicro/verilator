@@ -791,6 +791,7 @@ class AstCell final : public AstNode {
     bool m_hasIfaceVar : 1;  // True if a Var has been created for this cell
     bool m_recursive : 1;  // Self-recursive module
     bool m_trace : 1;  // Trace this cell
+    uint32_t m_hierInoutId = 0;  // Cell identity for linked downward inout paths
 public:
     AstCell(FileLine* fl, FileLine* mfl, const string& instName, const string& modName,
             AstPin* pinsp, AstPin* paramsp, AstRange* rangep)
@@ -808,6 +809,8 @@ public:
         addRangep(rangep);
     }
     ASTGEN_MEMBERS_AstCell;
+    uint32_t hierInoutId() const { return m_hierInoutId; }
+    void hierInoutId(uint32_t id) { m_hierInoutId = id; }
     // No cloneRelink, we presume cloneee's want the same module linkages
     void cloneRelink() override {}  // TODO V3Param shouldn't require avoiding cloneRelinkGen
     void dump(std::ostream& str) const override;
@@ -1678,9 +1681,15 @@ class AstNetlist final : public AstNode {
     // Activity flag sets of the design, built by V3Trace for the RTMD.
     std::vector<std::vector<uint32_t>> m_actSets;
 
+    std::vector<std::vector<uint32_t>> m_hierInoutPaths;  // V3LinkDot to V3Inst
 public:
     AstNetlist();
     ASTGEN_MEMBERS_AstNetlist;
+    uint32_t addHierInoutPath(std::vector<uint32_t> path) {
+        m_hierInoutPaths.emplace_back(std::move(path));
+        return m_hierInoutPaths.size();
+    }
+    std::vector<std::vector<uint32_t>> takeHierInoutPaths() { return std::move(m_hierInoutPaths); }
     const char* broken() const override;
     void pushDeferredParamVarp(AstVar* varp) { m_deferredParamVarps.insert(varp); }
     const std::set<AstVar*>& deferredParamVarps() const { return m_deferredParamVarps; }
@@ -1824,6 +1833,7 @@ class AstPin final : public AstNode {
     bool m_inputExprDriver = false;  // Expression drives an internally coerced input net
     bool m_svDotName = false;  // Pin is SystemVerilog .name'ed
     bool m_svImplicit = false;  // Pin is SystemVerilog .name'ed, allow implicit
+    uint32_t m_hierInoutPath = 0;  // One-based index into AstNetlist::m_hierInoutPaths
 public:
     AstPin(FileLine* fl, int pinNum, const string& name, AstNode* exprp)
         : ASTGEN_SUPER_Pin(fl)
@@ -1833,6 +1843,8 @@ public:
     }
     ASTGEN_MEMBERS_AstPin;
     void cloneRelink() override;
+    uint32_t hierInoutPath() const { return m_hierInoutPath; }
+    void hierInoutPath(uint32_t index) { m_hierInoutPath = index; }
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
     string name() const override VL_MT_STABLE { return m_name; }  // * = Pin name, ""=go by number

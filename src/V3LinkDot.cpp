@@ -832,7 +832,8 @@ private:
 
 public:
     VSymEnt* findDotted(FileLine* refLocationp, VSymEnt* lookupSymp, const string& dotname,
-                        string& baddot, VSymEnt*& okSymp, bool firstId) {
+                        string& baddot, VSymEnt*& okSymp, bool firstId,
+                        VSymEnt** firstSymp = nullptr) {
         // Given a dotted hierarchy name, return where in scope it is. A speculative
         // lookup passes no location so errors are reported only at actual references.
         // Note when dotname=="" we just fall through and return lookupSymp
@@ -1032,6 +1033,7 @@ public:
                     }
                 }
             }
+            if (firstId && firstSymp) *firstSymp = lookupSymp;
             firstId = false;
         }
         return lookupSymp;
@@ -3485,6 +3487,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
     };
 
     // STATE
+    uint32_t m_nextHierInoutId = 0;  // Allocate only for cells on a selected path
     LinkDotState* const m_statep;  // State, including dotted symbol table
     VSymEnt* m_curSymp = nullptr;  // SymEnt for current lookup point
     VSymEnt* m_modSymp = nullptr;  // SymEnt for current module
@@ -3861,6 +3864,38 @@ class LinkDotResolveVisitor final : public VNVisitor {
                           << " search start due to inlinedDots=" << inlinedDots);
         return dotSymp;
     }
+    void linkHierInoutPath(AstVarXRef* refp, const VSymEnt* symp, const VSymEnt* firstp) {
+        // V3Param has specialized modules and expanded generate and instance arrays.
+        // Capture the elaborated cell identities before V3Begin flattens lexical scopes.
+        AstPin* const pinp = VN_CAST(refp->backp(), Pin);
+        if (!m_statep->forParamed() || !pinp || pinp->param() || pinp->exprp() != refp
+            || (pinp->modVarp() && !pinp->modVarp()->isInout()))
+            return;
+        // A path starting at the design root always selects the same target, even
+        // inside multiple instances of the source module.
+        const bool rooted = firstp && !m_modp->isTop()
+                            && (firstp == m_statep->rootEntp()
+                                || (firstp->parentp() == m_statep->rootEntp()
+                                    && VN_IS(firstp->nodep(), Module)));
+        if (!rooted && firstp && !m_modp->isTop() && firstp != m_modSymp
+            && !firstp->isEnclosedBy(m_modSymp, nullptr))
+            return;
+        std::vector<uint32_t> path;
+        for (; symp && (rooted || symp != m_modSymp); symp = symp->parentp()) {
+            if (AstCell* const cellp = VN_CAST(symp->nodep(), Cell)) {
+                if (!cellp->hierInoutId()) cellp->hierInoutId(++m_nextHierInoutId);
+                path.push_back(cellp->hierInoutId());
+            } else if (rooted && VN_IS(symp->nodep(), Module)
+                       && symp->parentp() == m_statep->rootEntp()) {
+                // Cell IDs start at one. A leading zero denotes an absolute path.
+                path.push_back(0);
+                break;
+            }
+        }
+        if (!symp) return;
+        std::reverse(path.begin(), path.end());
+        pinp->hierInoutPath(v3Global.rootp()->addHierInoutPath(std::move(path)));
+    }
     string resolvedScopePath(const VSymEnt* symp) const {
         // Use the resolved symbol's ancestry, independent of the reference's spelling.
         // Descendants are module-relative; upward references retain their rooted path.
@@ -3881,8 +3916,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
         // (AstVarXRef or AstEnumItemRef), or nullptr after error if not found
         // If modportp is given, set true when the reference went through a modport
         if (modportp) *modportp = false;
+        VSymEnt* firstp = nullptr;
         VSymEnt* dotSymp = m_statep->findDotted(nodep->fileline(), lookupSymp, dotted, baddot,
-                                                okSymp, true);  // Maybe nullptr
+                                                okSymp, true, &firstp);
         if (!dotSymp) {
             nodep->v3error(
                 "Can't find definition of "
@@ -3892,6 +3928,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         }
         if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
             xrefp->resolvedDotted(resolvedScopePath(dotSymp));
+            linkHierInoutPath(xrefp, dotSymp, firstp);
         }
         if (const AstVar* const varp = VN_CAST(dotSymp->nodep(), Var)) {
             if (const AstIfaceRefDType* const ifaceRefp

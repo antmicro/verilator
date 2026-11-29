@@ -2659,10 +2659,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                                   std::vector<PortSlice>& slices) {
         if (lsb < 0 || lsb > exprp->width() - width) return false;
         if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
-            AstVar* const varp = refp->varp();
-            if (!varp->isNet() && !(varp->varType().isPort() && varp->declDirection().isInout())) {
-                return false;
-            }
+            if (!refp->varp()->isNetOrImplicitInout()) return false;
             slices.push_back({refp->varp(), lsb, portLsb, width});
             return true;
         }
@@ -3331,13 +3328,16 @@ class TristateVisitor final : public TristateBaseVisitor {
         std::vector<AstCell*> cells;
         size_t start = 0;
         while (start < path.size()) {
-            const size_t dot = path.find('.', start);
-            const string name = path.substr(start, dot - start);
             AstCell* childp = nullptr;
             for (AstNode* const stmtp : fromp->stmtspList()) {
                 if (AstCell* const cellp = VN_CAST(stmtp, Cell)) {
-                    if (cellp->name() == name) {
+                    // V3Begin flattens generate scopes into the instance name.
+                    const string name = VString::replaceSubstr(cellp->name(), "__DOT__", ".");
+                    const size_t end = start + name.size();
+                    if (path.compare(start, name.size(), name) == 0
+                        && (end == path.size() || path[end] == '.')) {
                         childp = cellp;
+                        start = end + 1;
                         break;
                     }
                 }
@@ -3345,8 +3345,6 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (!childp) return {};
             cells.push_back(childp);
             fromp = childp->modp();
-            if (dot == string::npos) break;
-            start = dot + 1;
         }
         if (fromp != ownerp) cells.clear();
         return cells;
@@ -4043,6 +4041,7 @@ bool V3Tristate::isDrivenResult(const AstNodeExpr* exprp) {
 void V3Tristate::tristateAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     { TranNets{nodep}; }
+    V3Inst::liftHierInoutPins(nodep);
     { TristateVisitor{nodep}; }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("tristate", 0, dumpTreeEitherLevel() >= 3);
 }

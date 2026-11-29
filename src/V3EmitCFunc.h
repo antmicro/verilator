@@ -1751,6 +1751,14 @@ public:
         if (dereferenceCovergroupRef) putnbs(nodep, "(*");
         iterateAndNextConstNull(nodep->fromp());
         putnbs(nodep, "->");
+        if (const auto* const receiverp
+            = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), ClassRefDType)) {
+            const AstNodeModule* const declarerp = EmitCParentModule::get(varp);
+            // An explicit receiver can hide the selected declaration with a member of its own.
+            if (declarerp != receiverp->classp() && VN_IS(declarerp, Class)) {
+                puts(EmitCUtil::prefixNameProtect(declarerp) + "::");
+            }
+        }
         if (varp->isIfaceRef()) {
             // varp is the __Viftop companion (e.g. "tx__Viftop"); use the
             // MemberRef name which matches the cell's C++ member (e.g. "tx").

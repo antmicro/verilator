@@ -2853,14 +2853,11 @@ class TristateVisitor final : public TristateBaseVisitor {
                 nodep->addNextHere(newp);
                 // We'll iterate on the new AstPull later
             }
-            const VVarType type = nodep->varType();
-            const bool wire = type == VVarType::WIRE || type == VVarType::TRIWIRE
-                              || (type.isPort() && !nodep->isDeclTyped());
-            const bool floatingOutput = nodep->direction().isOutput() && wire
-                                        && nodep->dtypep()->skipRefp()->isIntegralOrPacked()
-                                        && !nodep->valuep() && !nodep->isSigUserRWPublic()
-                                        && !nodep->isForced() && !m_varAux(nodep).outputWritten;
-            if (nodep->isInout() || nodep->hasCollapsedOutputForce() || m_varAux(nodep).hierDriver || floatingOutput) {
+            const bool floatingOutput = nodep->isPlainOutputNet() && !nodep->valuep()
+                                        && !nodep->isSigUserRWPublic() && !nodep->isForced()
+                                        && !m_varAux(nodep).outputWritten;
+            if (nodep->isInout() || nodep->hasCollapsedOutputForce() || m_varAux(nodep).hierDriver
+                || floatingOutput) {
                 UINFO(9, "  setTristate-inout " << nodep);
                 m_tgraph.setTristate(nodep);
             }
@@ -3010,7 +3007,8 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstVar* const portp = pinp->modVarp();
             if (!portp || !portp->isPlainOutputNet()) return;
             const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
-            if (!refp || !(refp->varp()->isNetOrImplicitInout() || refp->varp()->isPlainOutputNet())
+            if (!refp
+                || !(refp->varp()->isNetOrImplicitInout() || refp->varp()->isPlainOutputNet())
                 || refp->varp()->isWiredNet() || refp->dtypep() != portp->dtypep()) {
                 incompatibleOutputs.insert(portp);
             }

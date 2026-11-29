@@ -95,7 +95,7 @@ class InstVisitor final : public VNVisitor {
         AstVar* const modVarp = nodep->modVarp();
         // An interface reference is aliased via AstAliasScope below, not as a variable
         if (modVarp->isIfaceRef()) return false;
-        // A whole-net inout connection shares its force state on the resolved bus.
+        // A collapsed net port shares its force state on the resolved bus.
         const AstVarRef* const actualp = VN_CAST(exprp, VarRef);
         const bool collapsedForce
             = (modVarp->declDirection() == VDirection::INOUT || modVarp->hasCollapsedOutputForce())

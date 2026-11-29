@@ -2902,6 +2902,7 @@ public:
                && (varType() == VVarType::WIRE || varType() == VVarType::TRIWIRE
                    || (varType().isPort() && !isDeclTyped()));
     }
+    // Tristate splitting may change the current direction of a module inout.
     bool isNetOrImplicitInout() const {
         return isNet() || (varType().isPort() && declDirection() == VDirection::INOUT);
     }

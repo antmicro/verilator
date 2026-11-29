@@ -5,9 +5,7 @@
 // Loaded at runtime via +verilator+vpi+<path> to verify that --binary --vpi
 // correctly loads shared libraries and invokes vlog_startup_routines[] (or a
 // named bootstrap).  The design drives its own clock; this library only
-// observes 'count' via a cbValueChange callback and calls $finish after
-// MAX_TICKS edges -- so a successful $finish proves the library was loaded
-// and is able to register callbacks and reach signals by name.
+// observes 'count' and reports the tenth tick to the HDL via vpi_done.
 //
 // This program is free software; you can redistribute it and/or modify it
 // under the terms of either the GNU Lesser General Public License Version 3
@@ -22,7 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-// Number of count increments to observe before calling $finish
+// Number of count increments for the HDL completion check
 static const int MAX_TICKS = 10;
 static vpiHandle s_count_handle = nullptr;
 
@@ -31,9 +29,12 @@ static PLI_INT32 count_change_cb(p_cb_data /*cb_data*/) {
     s_vpi_value val;
     val.format = vpiIntVal;
     vpi_get_value(s_count_handle, &val);
-    if (val.value.integer >= MAX_TICKS) {
-        vpi_printf(const_cast<char*>("*-* All Finished *-*\n"));
-        vpi_control(vpiFinish, 0);
+    if (val.value.integer == MAX_TICKS) {
+        const vpiHandle done = vpi_handle_by_name(const_cast<char*>("t.vpi_done"), nullptr);
+        if (!done) return 0;
+        val.value.integer = 1;
+        vpi_put_value(done, &val, nullptr, vpiNoDelay);
+        vpi_release_handle(done);
     }
     return 0;
 }
@@ -42,7 +43,6 @@ static PLI_INT32 start_of_sim_cb(p_cb_data /*cb_data*/) {
     s_count_handle = vpi_handle_by_name(const_cast<char*>("t.count"), nullptr);
     if (!s_count_handle) {
         vpi_printf(const_cast<char*>("ERROR: cannot find t.count\n"));
-        vpi_control(vpiFinish, 1);
         return 0;
     }
     // Observe count: fire a callback whenever it changes

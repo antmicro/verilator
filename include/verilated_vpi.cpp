@@ -999,13 +999,15 @@ class VerilatedVpiCbHolder final {
     s_cb_data m_cbData;  // Callback registration data from the user
     s_vpi_value m_value;  // Value passed to the callback
     VerilatedVpioVar m_varo;  // If a cbValueChange callback, the object we will return
+    const bool m_hasTime;  // The registration supplied a simulation time
 
 public:
     // cppcheck-suppress uninitVar  // m_value
     VerilatedVpiCbHolder(uint64_t id, const s_cb_data* cbDatap, const VerilatedVpioVar* varop)
         : m_id{id}
         , m_cbData{*cbDatap}  // vpi_register_cb checks cbDatap is non-null
-        , m_varo{varop} {
+        , m_varo{varop}
+        , m_hasTime{cbDatap->time != nullptr} {
         m_value.format = cbDatap->value ? cbDatap->value->format : vpiSuppressVal;
         m_cbData.value = &m_value;
         if (varop) {
@@ -1020,6 +1022,7 @@ public:
     s_cb_data* cb_datap() { return &m_cbData; }
     uint64_t id() const { return m_id; }
     bool invalid() const { return !m_id; }
+    bool hasTime() const { return m_hasTime; }
     void invalidate() { m_id = 0; }
 };
 
@@ -1312,6 +1315,12 @@ public:
     static bool hasCbs(const uint32_t reason) VL_MT_UNSAFE_ONE {
         return !s().m_cbCurrentLists[reason].empty();
     }
+    static bool hasTimedCbs(const uint32_t reason) VL_MT_UNSAFE_ONE {
+        const auto& callbacks = s().m_cbCurrentLists[reason];
+        return std::any_of(callbacks.begin(), callbacks.end(), [](const VerilatedVpiCbHolder& cb) {
+            return !cb.invalid() && cb.hasTime();
+        });
+    }
     static bool callCbs(const uint32_t reason) VL_MT_UNSAFE_ONE {
         VL_DEBUG_IF_PLI(VL_DBG_MSGF("- vpi: callCbs reason=%u\n", reason););
         assertOneCheck();
@@ -1538,6 +1547,9 @@ bool VerilatedVpi::callCbs(uint32_t reason) VL_MT_UNSAFE_ONE {
 
 bool VerilatedVpi::hasCbs(uint32_t reason) VL_MT_UNSAFE_ONE {
     return VerilatedVpiImp::hasCbs(reason);
+}
+bool VerilatedVpi::hasTimedCbs(uint32_t reason) VL_MT_UNSAFE_ONE {
+    return VerilatedVpiImp::hasTimedCbs(reason);
 }
 
 // Historical, before we had multiple kinds of timed callbacks

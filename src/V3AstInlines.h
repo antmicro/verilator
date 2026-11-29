@@ -231,10 +231,10 @@ AstConsArrayItem* AstConsArray::itemsp() const VL_MT_STABLE {
     return VN_DBG_AS(op2p(), ConsArrayItem);
 }
 
-// Walk up the AST via backp() to find the containing AstNodeModule.
+// Find the containing module without treating preceding siblings as ancestors.
 // Returns nullptr if not found.
 inline AstNodeModule* findParentModule(AstNode* nodep) {
-    for (AstNode* curp = nodep; curp; curp = curp->backp()) {
+    for (AstNode* curp = nodep; curp; curp = curp->aboveLoopp()) {
         if (AstNodeModule* const modp = VN_CAST(curp, NodeModule)) return modp;
     }
     return nullptr;

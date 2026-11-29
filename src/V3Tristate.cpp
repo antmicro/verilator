@@ -2991,6 +2991,16 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    static string hierDriverPath(const AstNodeModule* sourcep, const AstVarXRef* refp) {
+        // A design top has a unique instance under the synthetic $root wrapper. Here the
+        // linked module-relative path also describes top-qualified and absolute references.
+        // In a reused module an absolute reference may instead select a different instance.
+        if (sourcep && sourcep->level() == 2 && !refp->resolvedDotted().empty()) {
+            return refp->resolvedDotted();
+        }
+        return refp->dotted();
+    }
+
     // A downward path names one descendant for each elaborated instance of fromp.
     // Upward paths can have several writers sharing one destination.
     static std::vector<AstCell*> descendantPath(AstNodeModule* fromp, const string& path,
@@ -3040,7 +3050,8 @@ class TristateVisitor final : public TristateBaseVisitor {
                 || !varp->dtypep()->skipRefp()->isIntegralOrPacked()) continue;
             AstNodeModule* const ownerp = findParentModule(varp);
             if (!VN_IS(ownerp, Module)) continue;
-            string instancePath = refp->dotted();
+            AstNodeModule* const sourcep = findParentModule(pinp);
+            string instancePath = hierDriverPath(sourcep, refp);
             // V3Begin moves variables in a generate block into their enclosing module.
             // The linked declaration retains the flattened lexical scope in its name.
             const string name = VString::replaceSubstr(varp->name(), "__DOT__", ".");
@@ -3053,7 +3064,6 @@ class TristateVisitor final : public TristateBaseVisitor {
                     instancePath.resize(instancePath.size() - scope.size() - 1);
                 }
             }
-            AstNodeModule* const sourcep = findParentModule(pinp);
             const std::vector<AstCell*> path = descendantPath(sourcep, instancePath, ownerp);
             if (path.empty() && (!instancePath.empty() || sourcep != ownerp)) continue;
             for (auto it = path.rbegin(); it != path.rend(); ++it) {
@@ -3159,7 +3169,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstNodeModule* const sourcep = findParentModule(assignp);
             AstNodeModule* const ownerp = findParentModule(netp);
             if (!sourcep || !VN_IS(ownerp, Module)
-                || descendantPath(sourcep, xrefp->dotted(), ownerp).empty()) {
+                || descendantPath(sourcep, hierDriverPath(sourcep, xrefp), ownerp).empty()) {
                 continue;
             }
             FileLine* const fl = assignp->fileline();

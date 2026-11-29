@@ -3392,7 +3392,12 @@ class ConstVisitor final : public VNVisitor {
             cnt2 = cnt2p->toUInt();
         }
         if (!operandsSame(from1p, from2p)) return false;
-        //
+        // Each occurrence in an lvalue is a separate driver, even when the nets
+        // are identical. A replication is a value expression, not an lvalue.
+        if (from1p->exists(
+                [](const AstNodeVarRef* refp) { return refp->access().isWriteOrRW(); })) {
+            return false;
+        }
         from1p->unlinkFrBack();
         AstReplicate* const newp = new AstReplicate{nodep->fileline(), from1p, cnt1 + cnt2};
         nodep->replaceWithKeepDType(newp);

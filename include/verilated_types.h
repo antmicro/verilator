@@ -1583,6 +1583,7 @@ private:
     using Map = std::map<T_Key, T_Value>;
 
 public:
+    using key_type = T_Key;
     using const_iterator = typename Map::const_iterator;
     template <typename T_Func>
     using WithFuncReturnType
@@ -1620,6 +1621,7 @@ public:
     // METHODS
     T_Value& atDefault() { return m_defaultValue; }
     const T_Value& atDefault() const { return m_defaultValue; }
+    bool hasExplicitDefault() const { return m_hasExplicitDefault; }
 
     // Size of array. Verilog: function int size(), or int num()
     int size() const { return m_map.size(); }

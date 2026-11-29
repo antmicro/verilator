@@ -658,10 +658,10 @@ lint-py:
 	$(MAKE) -k lint-py-mypy lint-py-mypy-none lint-py-pylint lint-py-pylint-tests lint-py-ruff
 
 lint-py-mypy:
-	for filename in `fgrep -l '# mypy' $(PY_PROGRAMS)`; do \
+	status=0; for filename in `fgrep -l '# mypy' $(PY_PROGRAMS)`; do \
 		echo "$(MYPY) $(MYPY_FLAGS) $$filename" ; \
-		$(MYPY) $(MYPY_FLAGS) $$filename ; \
-	done
+		$(MYPY) $(MYPY_FLAGS) $$filename || status=1; \
+	done; exit $$status
 
 lint-py-mypy-none:
 	@echo "mypy not checking: " `fgrep -L '# mypy' $(PY_PROGRAMS)`

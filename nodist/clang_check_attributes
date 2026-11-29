@@ -285,6 +285,10 @@ class Diagnostic:
         return self._hash
 
 
+class SourceParseError(Exception):
+    """A requested C++ translation unit could not be analyzed."""
+
+
 class CallAnnotationsValidator:
 
     def __init__(self, diagnostic_cb: Callable[[Diagnostic], None],
@@ -338,7 +342,8 @@ class CallAnnotationsValidator:
         return defs
 
     @staticmethod
-    def filter_out_unsupported_compiler_args(args: list[str]) -> tuple[list[str], dict[str, str]]:
+    def filter_out_unsupported_compiler_args(
+            args: list[str], build_dir: Optional[str]) -> tuple[list[str], dict[str, str]]:
         filtered_args = []
         defines = {}
         args_iter = iter(args)
@@ -350,8 +355,7 @@ class CallAnnotationsValidator:
                     continue
 
                 # Skipped options with separate value argument.
-                if arg in ["-o", "-T", "-MT", "-MQ", "-MF"
-                           "-L"]:
+                if arg in ["-o", "-T", "-MT", "-MQ", "-MF", "-L"]:
                     next(args_iter)
                     continue
 
@@ -359,11 +363,20 @@ class CallAnnotationsValidator:
                 if arg == "-c" or arg.startswith("-W") or arg.startswith("-L"):
                     continue
 
+                if arg in ["-include", "-include-pch"]:
+                    value = next(args_iter)
+                    # GCC records -include, Clang -include-pch. Both builds leave a compiled
+                    # header in the object directory that may be incompatible with libclang.
+                    header = value.removesuffix(".gch") if arg == "-include-pch" else value
+                    source = os.path.abspath(os.path.join(build_dir or ".", "..", header))
+                    if header in ("V3PchAstMT.h", "V3PchAstNoMT.h") and os.path.isfile(source):
+                        filtered_args += ["-include", source]
+                    else:
+                        filtered_args += [arg, value]
+                    continue
+
                 # Preserved options with separate value argument.
-                if arg in [
-                        "-x"
-                        "-Xclang", "-I", "-isystem", "-iquote", "-include", "-include-pch"
-                ]:
+                if arg in ["-x", "-Xclang", "-I", "-isystem", "-iquote"]:
                     filtered_args += [arg, next(args_iter)]
                     continue
 
@@ -405,33 +418,34 @@ class CallAnnotationsValidator:
         filename = os.path.abspath(source_file)
         initial_cwd = "."
 
-        filtered_args, defines = self.filter_out_unsupported_compiler_args(compiler_args)
+        filtered_args, defines = self.filter_out_unsupported_compiler_args(
+            compiler_args, build_dir)
         defines.update(self.parse_initial_defines(source_file))
 
         if build_dir:
             initial_cwd = os.getcwd()
             os.chdir(build_dir)
         try:
-            translation_unit = self._index.parse(filename, filtered_args)
-        except TranslationUnitLoadError:
-            translation_unit = None
-        errors = []
-        if translation_unit:
-            for diag in translation_unit.diagnostics:
-                if diag.severity >= clang.cindex.Diagnostic.Error:
-                    errors.append(str(diag))
-        if translation_unit and len(errors) == 0:
+            try:
+                translation_unit = self._index.parse(filename, filtered_args)
+            except TranslationUnitLoadError as exc:
+                raise SourceParseError(
+                    f"%Error: parsing failed: {filename}\n        {exc}") from exc
+            errors = [
+                str(diag) for diag in translation_unit.diagnostics
+                if diag.severity >= clang.cindex.Diagnostic.Error
+            ]
+            if errors:
+                raise SourceParseError("\n        ".join(
+                    [f"%Error: parsing failed: {filename}", *errors]))
             self._defines = defines
             self._main_source_file = filename
             self.process_translation_unit(translation_unit)
+        finally:
             self._main_source_file = ""
             self._defines = {}
-        elif len(errors) != 0:
-            print(f"%Error: parsing failed: {filename}", file=sys.stderr)
-            for error in errors:
-                print(f"        {error}", file=sys.stderr)
-        if build_dir:
-            os.chdir(initial_cwd)
+            if build_dir:
+                os.chdir(initial_cwd)
 
     def emit_diagnostic(self, target: Union[FunctionInfo, clang.cindex.Cursor],
                         kind: DiagnosticKind):
@@ -1194,4 +1208,7 @@ SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except SourceParseError as exc:
+        sys.exit(str(exc))

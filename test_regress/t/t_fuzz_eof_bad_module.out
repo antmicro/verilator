@@ -1,0 +1,6 @@
+%Error: t/t_fuzz_eof_bad_module.v:7:9: syntax error, unexpected end of file
+    7 | module t;
+      |         ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Cannot continue
+        ... This fatal error may be caused by the earlier error(s); resolve those first.

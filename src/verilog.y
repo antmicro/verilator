@@ -194,6 +194,7 @@ BISONPRE_VERSION(3.7,%define api.header.include {"V3ParseBison.h"})
 
 // Generic lexer tokens, for example a number
 // IEEE: real_number
+%token                  yEND_OF_INPUT 0 "end of file"
 %token<cdouble>         yaFLOATNUM      "FLOATING-POINT NUMBER"
 
 // IEEE: identifier, class_identifier, class_variable_identifier,

@@ -4501,7 +4501,14 @@ class LinkDotResolveVisitor final : public VNVisitor {
         }
         if (!nodep->modVarp()) {
             UASSERT_OBJ(m_pinSymp, nodep, "Pin not under instance?");
-            VSymEnt* const foundp = m_pinSymp->findIdFlat(nodep->name());
+            VSymEnt* foundp = m_pinSymp->findIdFlat(nodep->name());
+            const AstVar* const varp = foundp ? VN_CAST(foundp->nodep(), Var) : nullptr;
+            if (!nodep->param() && (!varp || !varp->isIO())) {
+                if (VSymEnt* const formalp
+                    = m_pinSymp->findIdFlat(AstPort::exprName(nodep->name()))) {
+                    foundp = formalp;
+                }
+            }
             const char* const whatp = nodep->param() ? "parameter" : "pin";
             if (!foundp) {
                 if (m_cellp && VN_IS(m_cellp->modp(), Primitive)

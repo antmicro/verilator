@@ -24,6 +24,7 @@ class AstNetlist;
 class AstNode;
 class AstNodeAssign;
 class AstNodeDType;
+class AstNodePreSel;
 
 //============================================================================
 
@@ -38,7 +39,7 @@ public:
     // For use only in WidthVisitor
     // Replace AstSelBit, etc with AstSel/AstArraySel
     // Returns replacement node if nodep was deleted, or null if none.
-    static AstNode* widthSelNoIterEdit(AstNode* nodep) VL_MT_DISABLED;
+    static AstNode* widthSelNoIterEdit(AstNodePreSel* nodep) VL_MT_DISABLED;
 };
 
 #endif  // Guard

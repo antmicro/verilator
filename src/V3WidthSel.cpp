@@ -617,11 +617,14 @@ public:
 //######################################################################
 // Width class functions
 
-AstNode* V3Width::widthSelNoIterEdit(AstNode* nodep) {
+AstNode* V3Width::widthSelNoIterEdit(AstNodePreSel* nodep) {
     UINFO(4, __FUNCTION__ << ": " << nodep);
+    if (nodep->constantSelect()) {
+        V3Const::constifyParamsEdit(nodep->rhsp());
+        if (nodep->thsp()) V3Const::constifyParamsEdit(nodep->thsp());
+    }
     WidthSelVisitor visitor;
-    nodep = visitor.mainAcceptEdit(nodep);
-    return nodep;
+    return visitor.mainAcceptEdit(nodep);
 }
 
 #undef iterateChildren

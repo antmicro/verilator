@@ -1863,6 +1863,7 @@ public:
         : ASTGEN_SUPER_Port(fl)
         , m_pinNum{pinnum}
         , m_name{name} {}
+    static string exprName(const string& external) { return "__Vportexpr_" + external; }
     ASTGEN_MEMBERS_AstPort;
     string name() const override VL_MT_STABLE { return m_name; }  // * = Port name
     int pinNum() const { return m_pinNum; }  // * = Pin number, for order based instantiation

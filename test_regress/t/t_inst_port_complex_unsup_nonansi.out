@@ -1,0 +1,14 @@
+%Error-UNSUPPORTED: t/t_inst_port_complex_unsup.v:20:4: Unsupported: complex ports (IEEE 1800-2023 23.2.2.1/2)
+   20 |   .ao_rename(ao), .bo_rename(bo)
+      |    ^~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_inst_port_complex_unsup.v:20:20: Unsupported: complex ports (IEEE 1800-2023 23.2.2.1/2)
+   20 |   .ao_rename(ao), .bo_rename(bo)
+      |                    ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_inst_port_complex_unsup.v:61:4: Unsupported: complex ports (IEEE 1800-2023 23.2.2.1/2)
+   61 |   .abo({ao, bo})
+      |    ^~~
+%Error-UNSUPPORTED: t/t_inst_port_complex_unsup.v:74:31: Unsupported: complex ports (IEEE 1800-2023 23.2.2.1/2)
+   74 | module nansi_mixed_direction(.aio({ai, ao}));
+      |                               ^~~
+%Error: Exiting due to

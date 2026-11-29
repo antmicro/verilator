@@ -2722,51 +2722,107 @@ public:
 // connects two formal ports, carry that connection into each instance's actual
 // nets. Feeding one resolved value back as a driver would prevent release.
 class TranNets final {
-    using Ports = std::vector<std::pair<AstVar*, AstVar*>>;
+    // Offsets are normalized packed bit offsets after width checking.
+    using Bit = std::pair<AstVar*, int>;
+    using Ports = std::vector<std::pair<Bit, Bit>>;
+    using Aliases = std::map<Bit, Bit>;
     std::unordered_map<AstNodeModule*, Ports> m_ports;
-    std::unordered_map<AstVar*, AstVar*> m_representative;
-    std::unordered_map<AstVar*, AstVar*> m_hierAliases;
-    std::vector<AstVar*> m_order;
+    Aliases m_representative;  // Parent of each merged bit in the current module
+    Aliases m_hierAliases;  // Final representatives used to rewrite hierarchical references
+    std::vector<Bit> m_order;  // Merged bits in connection order
 
-    AstVar* representative(AstVar* varp) const {
+    Bit representative(Bit bit) const {
         while (true) {
-            const auto it = m_representative.find(varp);
-            if (it == m_representative.end()) return varp;
-            varp = it->second;
+            const auto it = m_representative.find(bit);
+            if (it == m_representative.end()) return bit;
+            bit = it->second;
         }
     }
-    static AstVar* terminal(AstNodeExpr* exprp) {
+    static Bit terminal(AstNodeExpr* exprp, int index) {
+        if (!exprp || index < 0 || index >= exprp->width()) return {};
+        if (AstSel* const selp = VN_CAST(exprp, Sel)) {
+            if (!VN_IS(selp->lsbp(), Const)) return {};
+            return terminal(selp->fromp(), index + selp->lsbConst());
+        }
+        if (AstConcat* const catp = VN_CAST(exprp, Concat)) {
+            const int split = catp->rhsp()->width();
+            return index < split ? terminal(catp->rhsp(), index)
+                                 : terminal(catp->lhsp(), index - split);
+        }
         const AstVarRef* const refp = VN_CAST(exprp, VarRef);
-        if (!refp || !refp->varp() || refp->width() != 1) return nullptr;
+        if (!refp) return {};
         AstVar* const varp = refp->varp();
         const VVarType type = varp->varType();
-        return type == VVarType::WIRE || type == VVarType::TRIWIRE || type == VVarType::PORT
-                   ? varp
-                   : nullptr;
+        if (type == VVarType::WIRE || type == VVarType::TRIWIRE || type == VVarType::PORT) {
+            return {varp, index};
+        }
+        return {};
     }
-    void connect(AstNode* nodep, AstNodeExpr* ap, AstNodeExpr* bp) {
-        AstVar* leftp = terminal(ap);
-        AstVar* rightp = terminal(bp);
-        if (!leftp || !rightp) {
-            nodep->v3warn(E_UNSUPPORTED, "Unsupported: tran connection requires scalar wire nets");
+    void connect(AstNode* nodep, Bit left, Bit right) {
+        if (!left.first || !right.first) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: tran connection requires statically selected wire nets");
             return;
         }
-        leftp = representative(leftp);
-        rightp = representative(rightp);
-        if (leftp == rightp) return;
-        // Keep a formal port so that parent drivers participate in the resolution.
-        if ((!leftp->isIO() && rightp->isIO())
-            || (leftp->isIO() == rightp->isIO() && leftp->name() > rightp->name())) {
-            std::swap(leftp, rightp);
+        left = representative(left);
+        right = representative(right);
+        if (left == right) return;
+        if ((!left.first->isIO() && right.first->isIO())
+            || (left.first->isIO() == right.first->isIO()
+                && std::make_pair(left.first->name(), left.second)
+                       > std::make_pair(right.first->name(), right.second))) {
+            std::swap(left, right);
         }
-        m_representative.emplace(rightp, leftp);
-        m_order.push_back(rightp);
+        m_representative.emplace(right, left);
+        m_order.push_back(right);
+    }
+    static AstNodeExpr* sliceRef(AstNodeVarRef* refp, Bit bit, int width) {
+        AstNodeVarRef* const newp = refp->cloneTree(false);
+        newp->varp(bit.first);
+        if (AstVarXRef* const xrefp = VN_CAST(newp, VarXRef)) xrefp->name(bit.first->name());
+        if (bit.second == 0 && width == bit.first->width()) return newp;
+        return new AstSel{refp->fileline(), newp, bit.second, width};
+    }
+    static void rewriteRef(AstNodeVarRef* refp, const Aliases& aliases) {
+        AstVar* const varp = refp->varp();
+        if (!varp) return;
+        const auto first = aliases.lower_bound({varp, 0});
+        if (first == aliases.end() || first->first.first != varp) return;
+        AstNodeExpr* oldp = refp;
+        int start = 0;
+        int end = varp->width();
+        if (AstSel* const selp = VN_CAST(refp->backp(), Sel)) {
+            if (selp->fromp() == refp && VN_IS(selp->lsbp(), Const)
+                && selp->lsbConst() >= 0 && selp->msbConst() < end) {
+                oldp = selp;
+                start = selp->lsbConst();
+                end = start + selp->widthConst();
+            }
+        }
+        auto lookup = [&](int index) {
+            const Bit bit{varp, index};
+            const auto it = aliases.find(bit);
+            return it == aliases.end() ? bit : it->second;
+        };
+        // Keep adjacent bits of the same net as one select on reads and writes.
+        AstNodeExpr* resultp = nullptr;
+        for (int index = start; index < end;) {
+            const Bit bit = lookup(index);
+            int width = 1;
+            while (index + width < end
+                   && lookup(index + width) == Bit{bit.first, bit.second + width}) ++width;
+            AstNodeExpr* const slicep = sliceRef(refp, bit, width);
+            resultp = resultp ? new AstConcat{refp->fileline(), slicep, resultp} : slicep;
+            index += width;
+        }
+        resultp->dtypeFrom(oldp);
+        oldp->replaceWith(resultp);
+        VL_DO_DANGLING(oldp->deleteTree(), oldp);
     }
     void collapse(AstNodeModule* modp) {
         std::vector<AstTran*> gates;
         modp->foreach([&](AstTran* gatep) {
             if (!gatep->offp() || gatep->offp()->isZero()) {
-                connect(gatep, gatep->ap(), gatep->bp());
+                connect(gatep, terminal(gatep->ap(), 0), terminal(gatep->bp(), 0));
             } else if (!gatep->offp()->isOne()) {
                 gatep->v3warn(E_UNSUPPORTED, "Unsupported: tranif0 with a variable control");
             }
@@ -2798,30 +2854,42 @@ class TranNets final {
                 return VN_CAST(pinp->exprp(), NodeExpr);
             };
             for (const auto& pair : it->second) {
-                AstNodeExpr* const leftp = actual(pair.first);
-                AstNodeExpr* const rightp = actual(pair.second);
-                connect(cellp, leftp, rightp);
+                AstNodeExpr* const leftp = actual(pair.first.first);
+                AstNodeExpr* const rightp = actual(pair.second.first);
+                connect(cellp, terminal(leftp, pair.first.second), terminal(rightp, pair.second.second));
             }
         });
         if (m_order.empty()) return;
+        Aliases aliases;
+        std::unordered_set<AstVar*> affected;
+        for (const Bit& bit : m_order) {
+            aliases.emplace(bit, representative(bit));
+            affected.insert(bit.first);
+        }
+        // Work on a snapshot so replacement references are not rewritten again.
+        std::vector<AstVarRef*> refs;
         modp->foreach([&](AstVarRef* refp) {
-            AstVar* const varp = representative(refp->varp());
-            if (varp != refp->varp()) refp->varp(varp);
+            if (affected.count(refp->varp())) refs.push_back(refp);
         });
-        for (AstVar* const aliasp : m_order) {
-            AstVar* const varp = representative(aliasp);
-            m_hierAliases.emplace(aliasp, varp);
+        for (AstVarRef* refp : refs) rewriteRef(refp, aliases);
+        for (const Bit& bit : m_order) {
+            const Bit target = aliases.at(bit);
+            m_hierAliases.emplace(bit, target);
+            AstVar* const aliasp = bit.first;
             if (aliasp->isIO()) {
                 if (modp->isTop()) {
                     aliasp->v3warn(E_UNSUPPORTED, "Unsupported: tran between external model ports");
                 }
-                m_ports[modp].emplace_back(aliasp, varp);
+                m_ports[modp].emplace_back(bit, target);
             } else {
-                // Keep the local alias readable at its original hierarchical path.
                 FileLine* const fl = aliasp->fileline();
+                auto makeBit = [&](Bit which, VAccess access) -> AstNodeExpr* {
+                    AstNodeExpr* const refp = new AstVarRef{fl, which.first, access};
+                    if (which.first->width() == 1) return refp;
+                    return new AstSel{fl, refp, which.second, 1};
+                };
                 modp->addStmtsp(new AstAlways{new AstAssignW{
-                    fl, new AstVarRef{fl, aliasp, VAccess::WRITE},
-                    new AstVarRef{fl, varp, VAccess::READ}}});
+                    fl, makeBit(bit, VAccess::WRITE), makeBit(target, VAccess::READ)}});
             }
         }
         m_representative.clear();
@@ -2834,12 +2902,12 @@ public:
         std::vector<AstNodeModule*> modules;
         for (AstNodeModule* const modp : rootp->modulespList()) modules.push_back(modp);
         for (auto it = modules.rbegin(); it != modules.rend(); ++it) collapse(*it);
+        std::vector<AstVarXRef*> refs;
         rootp->foreach([&](AstVarXRef* refp) {
-            const auto it = m_hierAliases.find(refp->varp());
-            if (it == m_hierAliases.end()) return;
-            refp->varp(it->second);
-            refp->name(it->second->name());
+            const auto it = m_hierAliases.lower_bound({refp->varp(), 0});
+            if (it != m_hierAliases.end() && it->first.first == refp->varp()) refs.push_back(refp);
         });
+        for (AstVarXRef* refp : refs) rewriteRef(refp, m_hierAliases);
     }
 };
 

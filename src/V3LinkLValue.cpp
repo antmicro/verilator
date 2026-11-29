@@ -407,8 +407,8 @@ public:
 //######################################################################
 // Link class functions
 
-// A child inout connected to a whole input net can drive that net in both
-// directions if all connections to the input are collapsible nets (IEEE 23.3.3.1).
+// A local continuous driver or a child inout can drive back through an input port
+// when the port and its external connections are collapsible nets (IEEE 23.3.3.1).
 static void coerceInputNets(AstNetlist* rootp) {
     std::unordered_map<AstVar*, std::vector<AstVar*>> parents;
     std::unordered_set<AstVar*> nonNetActual;
@@ -432,18 +432,21 @@ static void coerceInputNets(AstNetlist* rootp) {
             if (portp->isInout()) driven.push_back(portp);
         }
     });
+    const auto coerce = [&](AstVar* varp) {
+        if (!varp->isInput() || !connectedToNet.count(varp) || nonNetActual.count(varp)) return;
+        varp->direction(VDirection::INOUT);
+        varp->declDirection(VDirection::INOUT);
+        driven.push_back(varp);
+    };
+    rootp->foreach([&](AstAssignW* assignp) {
+        const AstVarRef* const refp = VN_CAST(assignp->lhsp(), VarRef);
+        if (refp && plainNet(refp->varp())) coerce(refp->varp());
+    });
     while (!driven.empty()) {
         const auto found = parents.find(driven.back());
         driven.pop_back();
         if (found == parents.end()) continue;
-        for (AstVar* const actualp : found->second) {
-            if (!actualp->isInput() || !connectedToNet.count(actualp) || nonNetActual.count(actualp)) {
-                continue;
-            }
-            actualp->direction(VDirection::INOUT);
-            actualp->declDirection(VDirection::INOUT);
-            driven.push_back(actualp);
-        }
+        for (AstVar* const actualp : found->second) coerce(actualp);
     }
 }
 

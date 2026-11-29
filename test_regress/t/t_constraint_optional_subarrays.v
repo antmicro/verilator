@@ -66,12 +66,15 @@ module t;
     automatic CoupledRows coupled = new;
     automatic IndexedRows indexed = new;
     indexed.rows = new[2];
-    for (int step = 0; step < 4; step++) begin
+    for (int step = 0; step < 8; step++) begin
       int expected;
       indexed.selected = int'(step[0]);
       indexed.disabled = int'(step[1]);
       foreach (indexed.rows[i]) indexed.rows[i] = '{1};
-      if (indexed.randomize() with {disable soft rows[skip_row];} != 1)
+      if (step[2]) begin
+        if (indexed.randomize() with {disable soft rows[skip_row].size();} != 1)
+          $fatal(1, "failed to randomize with a disabled row size");
+      end else if (indexed.randomize() with {disable soft rows[skip_row];} != 1)
         $fatal(1, "failed to solve indexed sizes");
       expected = indexed.selected == indexed.disabled ? 1 : 4;
       if (indexed.pick != indexed.selected || indexed.skip_row != indexed.disabled

@@ -5,10 +5,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 class Packet;
-  rand bit [8:0] value;
+  rand bit [8:0] value, result;
+  function automatic bit [8:0] transform(bit [8:0] arg);
+    return arg < 150 ? arg + 1 : arg - 3;
+  endfunction
   constraint c {
     value dist {100 := 1, 200 := 2, 300 := 5};
     value != 200;
+    result == transform(value);
   }
 endclass
 
@@ -42,7 +46,7 @@ module t;
     int first, per_value, per_range;
     int trials[2], outside_range[2];
     repeat (1200) begin
-      if (p.randomize() != 1) $stop;
+      if (p.randomize() != 1 || p.result != p.transform(p.value)) $stop;
       if (!(p.value inside {100, 300})) $stop;
       first += int'(p.value == 100);
       if (r.randomize() != 1 || !(r.each_value inside {102, 103})

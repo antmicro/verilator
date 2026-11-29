@@ -1,0 +1,6 @@
+%Error: t/t_constraint_primary_method_bad.v:19:18: Expected a variable or array size() in constraint primary
+                                                 : ... note: In instance 't'
+   19 |     solve nested.size() before choice;
+      |                  ^~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

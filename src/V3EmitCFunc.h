@@ -964,22 +964,24 @@ public:
                 = VN_AS(nodep->dtypep()->skipRefp(), CoverCrossDType);
             puts("<" + cxdtypep->cppTemplateArgs() + ">");
         }
-        if (nodep->method() == VCMethod::RANDOMIZER_HARD) {
+        const bool randomConstraint = nodep->method() == VCMethod::RANDOMIZER_HARD
+                                      || nodep->method() == VCMethod::RANDOMIZER_SOFT;
+        if (randomConstraint) {
             // Pins are (constraint, variables) or (constraint, variables, filename, line,
-            // source); the filename is located by position below
+            // source[, order]); the filename is located by position below
             const size_t npins = nodep->pinspList().size();
-            UASSERT_OBJ(npins == 2 || npins == 5, nodep, "Unexpected hard() pin layout");
+            UASSERT_OBJ(npins == 2 || npins == 5 || npins == 6, nodep,
+                        "Unexpected random constraint pin layout");
         }
         puts("(");
         bool comma = false;
         int argNum = 0;
         for (AstNode* const subnodep : nodep->pinspList()) {
             if (comma) puts(", ");
-            // Both the hard call and the generated bucket draw place the filename at index 2.
-            if ((nodep->method() == VCMethod::RANDOMIZER_HARD
-                 || nodep->method() == VCMethod::RANDOMIZER_DIST)
-                && argNum == 2) {
-                // For RANDOMIZER_HARD's filename argument (after the constraint and the
+            // A generated distribution choice also carries a source-soft flag before the names.
+            if ((randomConstraint && argNum == 2)
+                || (nodep->method() == VCMethod::RANDOMIZER_DIST && argNum == 3)) {
+                // For the constraint filename argument (after the constraint and the
                 // variables it names), apply protect() similar to VL_STOP for --protected
                 if (const AstCExpr* const cexprp = VN_CAST(subnodep, CExpr)) {
                     // Extract filename from the CExpr (which contains "filename")

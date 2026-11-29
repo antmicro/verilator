@@ -4326,12 +4326,21 @@ class WidthVisitor final : public VNVisitor {
         valuep->didWidth(true);
         return valuep;
     }
+    static void checkConstraintPrimary(AstNodeExpr* exprp) {
+        // Array size() is a built-in after width resolution; a same-named class method
+        // is not a variable (IEEE 1800-2023 18.5).
+        if (VN_IS(exprp, NodeFTaskRef))
+            exprp->v3error("Expected a variable or array size() in constraint primary");
+    }
     void visit(AstConstraintBefore* nodep) override {
         userIterateAndNext(nodep->lhssp(), WidthVP{SELF, BOTH}.p());
         userIterateAndNext(nodep->rhssp(), WidthVP{SELF, BOTH}.p());
+        for (AstNodeExpr* const exprp : nodep->lhsspList()) checkConstraintPrimary(exprp);
+        for (AstNodeExpr* const exprp : nodep->rhsspList()) checkConstraintPrimary(exprp);
     }
     void visit(AstConstraintExpr* nodep) override {
         userIterateAndNext(nodep->exprp(), WidthVP{SELF, BOTH}.p());
+        if (nodep->isDisableSoft()) checkConstraintPrimary(nodep->exprp());
     }
     void visit(AstConstraintForeach* nodep) override {
         if (nodep->didWidth()) return;

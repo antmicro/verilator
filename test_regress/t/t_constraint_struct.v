@@ -81,6 +81,16 @@ module t_constraint_struct;
       unpacked_struct_test.check();  // Self-check for unpacked struct
     end
 
+    unpacked_struct_test.unpacked_struct.rand_mode(0);
+    unpacked_struct_test.unpacked_struct.int_value = 75;
+    if (unpacked_struct_test.randomize() == 0) $stop;
+    if (unpacked_struct_test.unpacked_struct.int_value != 75) $stop;
+    unpacked_struct_test.unpacked_struct.int_value = 7;
+    if (unpacked_struct_test.randomize() != 0) $stop;
+    unpacked_struct_test.unpacked_struct.rand_mode(1);
+    if (unpacked_struct_test.randomize() == 0) $stop;
+    unpacked_struct_test.check();
+
     $write("*-* All Finished *-*\n");
     $finish;
   end

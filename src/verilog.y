@@ -8368,6 +8368,13 @@ constraint_primary<nodeExprp>:  // ==IEEE: constraint_primary
         //                      // exprScope more general than:
         //                      // [ implicit_class_handle '.' | class_scope ] hierarchical_identifier select [ '(' ')' ]
                 exprScope                                       { $$ = $1; }
+        |       expr '.' funcRef
+                        { const AstFuncRef* const refp = VN_CAST($3, FuncRef);
+                          if (!refp || refp->argsp()
+                              || (refp->name() != "size" && refp->name() != "num")) {
+                              $3->v3error("Expected an array size() as a constraint variable");
+                          }
+                          $$ = new AstDot{$<fl>2, false, $1, $3}; }
         ;
 
 constraint_expressionList<nodeConstraintItemp>:  // ==IEEE: { constraint_expression }

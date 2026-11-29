@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_constraint_disable_soft_method_bad.v:22:7: Unsupported variable selection in disable soft
+                                                                 : ... note: In instance 't'
+   22 |       disable soft temporary().size();
+      |       ^~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

@@ -402,23 +402,40 @@ private:
     std::vector<size_t> m_constraintVarEnds;
     std::vector<std::string>
         m_constraints_line;  // fileline content of the constraint for unsat constraints
+    struct OrderRange final {
+        size_t begin = std::string::npos;
+        size_t end = 0;
+    };
     enum class SoftKind : uint8_t { SOURCE, DIST, SOFT_DIST };
     struct SoftConstraint final {
         std::string term;
-        SoftKind kind;
+        size_t firstVariable;  // Inclusive, or npos for legacy term-only callers
+        size_t endVariable;
+        OrderRange order;
+        SoftKind kind = SoftKind::SOURCE;
         size_t distIndex = std::string::npos;
-        size_t rowRule = std::string::npos;
-        std::string activeTerm{};
-        std::string declaredTerm{};  // Source references exclude guards added by later disables
+        std::string activeTerm{};  // A conditionally disabled preference cannot authorize a resize
     };
     std::vector<SoftConstraint> m_softConstraints;
+    struct SoftDisable final {
+        std::string name;
+        std::string sizeName;
+        size_t end;  // Only soft constraints declared before the directive
+        const void* storagep;
+        int width;
+        int dimension;
+    };
+    std::vector<SoftDisable> m_softDisables;
     struct RowOperand final {
         std::string root;
         std::vector<std::string> coordinates;
+        bool extentOnly;  // A size() operand names exactly one dimension
     };
     std::map<std::string, RowOperand> m_rowOperands;
     static std::string rowOverlap(const RowOperand& disabled, const RowOperand& referenced);
 
+    void applySoftDisables();
+    void discardSoftPrefix(const SoftDisable& disable, size_t end);
     std::vector<DistItem> m_distItems;
     struct DistChoice final {
         size_t end;
@@ -427,6 +444,8 @@ private:
         std::string target;  // Empty for compound expressions
     };
     std::vector<DistChoice> m_distChoices;
+    std::string m_softVariables;  // NUL-terminated variable names in constraint order
+    size_t m_softVariableBegin = 0;  // First name in the term currently being built
     std::map<std::string, std::string>
         m_varDomains;  // Enum predicates keyed by registered variable
     std::map<std::string, std::shared_ptr<const VlRandomVar>> m_vars;  // Solver-dependent
@@ -451,6 +470,33 @@ private:
     size_t m_randcConstraintHash = 0;  // Hash of constraints when history was valid
     std::vector<std::pair<std::string, std::string>>
         m_solveBefore;  // Solve-before ordering pairs (beforeVar, afterVar)
+    // Definitions are emitted in evaluation order so a function may use a nested call.
+    std::vector<std::string> m_functionDefs;
+    std::map<std::string, std::vector<std::string>> m_legacyFunctionArgs;
+    using VarLevels = std::vector<std::set<std::string>>;
+    using UniqueReads = std::map<std::string, std::vector<const std::string*>>;
+    // Most constraints use the direct names already saved by hard/soft. Store extra
+    // levels only for function calls, dynamically resolved names and guarded softs.
+    std::vector<OrderRange> m_hardOrder;
+    std::vector<std::pair<unsigned, std::string>> m_reads;  // Flattened in registration order
+    std::vector<std::pair<unsigned, std::string>> m_orderNames;
+    std::set<size_t> m_legacyHard;
+    using OrderNames = std::initializer_list<std::pair<unsigned, const char*>>;
+    OrderRange takeOrder(OrderNames names);
+    void hardOrder(OrderRange range) {
+        m_hardOrder.resize(m_constraints.size() + 1);
+        m_hardOrder.back() = range;
+    }
+    void hardDomain(std::string term, std::initializer_list<const char*> names) {
+        const size_t begin = m_reads.size();
+        for (const char* name : names) m_reads.emplace_back(0, name);
+        hardOrder({begin, m_reads.size()});
+        hard(std::move(term), {});
+    }
+    void legacyVarLevels(const std::string& term, size_t depth, VarLevels& levelsr,
+                         bool activeOnly = true) const;
+    size_t functionLayers(const UniqueReads& extra, std::vector<std::vector<std::string>>& layersr,
+                          std::map<std::string, size_t>& activePhaser) const;
     bool m_checkOnly = false;  // Set for randomize(null)
     // A copied inline generator shares the registered size storage until its solver returns.
     struct RowSize final {
@@ -464,13 +510,10 @@ private:
     struct SizeActivation final {
         std::string term;  // Symbol in its size solve; materialized constant in later solves
         bool required = false;
-        // A rule ID remains stable when disable soft removes an earlier constraint.
+        // A soft constraint's operand span identifies it even when a later disable erases it.
         std::vector<std::pair<size_t, std::string>> uses;
     };
     std::map<const void*, SizeActivation> m_rowActivation;
-    // Keep source operands for disable soft even when the size is a synthesized SMT symbol.
-    size_t m_nextRowRule = 0;
-    std::map<size_t, std::set<std::string>> m_rowRuleOperands;
     // Keep the pre-solve size across dimension passes and copies of an inline generator.
     std::shared_ptr<std::map<const void*, IData>> m_priorRowSizes;
     void appendSizeFallbacks(std::vector<std::string>& terms) const;
@@ -513,6 +556,7 @@ private:
     // Assert the maximal compatible soft-constraint set onto the open session.
     bool retryDist(VlRNG& rngr, VlSolverSession& sess, size_t index);
     void relaxSoftConstraints(VlRNG& rngr, VlSolverSession& sess,
+                              const std::set<std::string>* omitp = nullptr,
                               const std::vector<std::string>* layerp = nullptr,
                               const std::map<std::string, std::string>* solvedp = nullptr);
     // Indices of the "__Va<N>" literals named by (get-unsat-assumptions).
@@ -526,11 +570,13 @@ private:
     bool nextRandomize(VlRNGReseeds& rngr, bool checkOnly);
     // "(distinct ...)" expression per unique-constrained array
     template <typename T_Names>
-    std::string uniqueGroupExpr(const T_Names& names) const;
-    std::vector<std::string> buildUniqueExprs() const;
+    std::string uniqueGroupExpr(const T_Names& names,
+                                std::vector<const std::string*>* readsp) const;
+    std::vector<std::string> buildUniqueExprs(UniqueReads* orderp) const;
     void emitDefines(std::ostream& os) const;
     void emitDeclares(std::ostream& os, bool pinCurrent) const;
-    void emitAsserts(std::ostream& os, const std::vector<std::string>& extras, bool named) const;
+    void emitAsserts(std::ostream& os, const std::vector<std::string>& extras, bool named,
+                     const std::set<std::string>* omitp = nullptr) const;
     bool nextFlat(VlRNG& rngr, VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);
 
     // --- UniGen2 (a near-uniform constrained randomization sampler) fields ---
@@ -583,10 +629,11 @@ private:
     }
     const char* phasedLogic() const;
     bool nextPhased(VlRNG& rngr, VlSolverSession& sess,
-                    const std::vector<std::string>& uniqueExprs);
+                    const std::vector<std::string>& uniqueExprs, const UniqueReads& extraOrder);
     bool solvePhases(VlRNG& rngr, VlSolverSession& sess,
                      const std::vector<std::vector<std::string>>& layers,
                      const std::vector<std::string>& uniqueExprs, bool& exhaustedr,
+                     size_t functionPhases, const std::map<std::string, size_t>& activePhase,
                      std::set<std::string>* restartp);
     bool solvePhaseValues(VlSolverSession& sess, VlRNG& rngr,
                           const std::vector<std::string>& layerVars,
@@ -856,11 +903,11 @@ private:
         return m_vars.find(operand.namep);
     }
     template <typename T_Operand>
-    std::string guardedUniqueExpr(std::initializer_list<T_Operand> operands) const;
+    std::string guardedUniqueExpr(std::initializer_list<T_Operand> operands, bool recordOrder);
 
 public:
-    std::string uniqueExpr(std::initializer_list<const char*> names) const;
-    std::string uniqueExpr(bool, std::initializer_list<UniqueOperand> operands) const;
+    std::string uniqueExpr(std::initializer_list<const char*> names, bool recordOrder);
+    std::string uniqueExpr(bool recordOrder, std::initializer_list<UniqueOperand> operands);
     void rand_unique(const std::string& name, const uint32_t key, const std::string& size = {}) {
         if (m_sizePhase && m_sizePhaseVars.count(size)) return;
         m_uniqueArrays[key].insert(name);
@@ -1193,17 +1240,61 @@ public:
 
     // varNames are the solver variables the constraint names, kept without copying until
     // clearConstraints(), so they must live that long (the generated code passes literals)
-    void hard(std::string constraint, std::initializer_list<const char*> varNames = {},
+    std::string functionTerm(const std::string& result, unsigned width);
+    std::string functionTerm(const std::string& result, unsigned width,
+                             std::initializer_list<std::string> inputs);
+    std::string orderReference(std::string name, unsigned depth) {
+        m_orderNames.emplace_back(depth, name);
+        return name;
+    }
+    std::string orderBranch(std::string term, OrderNames names) {
+        for (const auto& read : names) m_orderNames.emplace_back(read.first, read.second);
+        return term;
+    }
+    void hard(std::string constraint) {
+        m_legacyHard.insert(m_constraints.size());
+        hard(std::move(constraint), {});
+    }
+    void hard(std::string constraint, std::initializer_list<const char*> varNames,
+              const char* filename, uint32_t linenum, const char* source, OrderNames order) {
+        hardOrder(takeOrder(order));
+        hard(std::move(constraint), varNames, filename, linenum, source);
+    }
+    void hard(std::string constraint, std::initializer_list<const char*> varNames,
               const char* filename = "", uint32_t linenum = 0, const char* source = "");
-    void dist(std::string choice, bool sourceSoft, const char*, uint32_t, const char*) {
-        m_softConstraints.push_back(
-            {std::move(choice), sourceSoft ? SoftKind::SOFT_DIST : SoftKind::DIST});
+    // Called while constructing a generated soft term. Keep the resolved name even when
+    // rand_mode supplies a constant for this field; then finish the range in soft().
+    std::string rowOperand(const std::string& root, std::initializer_list<std::string> coordinates,
+                           bool extentOnly = false);
+    std::string softReference(std::string name) {
+        m_softVariables.append(name).push_back('\0');
+        return name;
+    }
+    void soft(std::string constraint, std::initializer_list<const char*> variables,
+              const char* filename, uint32_t linenum, const char* source);
+    void soft(std::string constraint, std::initializer_list<const char*> variables,
+              const char* filename, uint32_t linenum, const char* source, OrderNames order) {
+        soft(std::move(constraint), variables, filename, linenum, source);
+        m_softConstraints.back().order = takeOrder(order);
+    }
+    void soft(std::string constraint, const char* = "", uint32_t = 0, const char* = "") {
+        m_softConstraints.push_back({std::move(constraint), std::string::npos, 0, {}});
+    }
+    void dist(std::string choice, bool sourceSoft, std::initializer_list<const char*> variables,
+              const char* filename, uint32_t linenum, const char* source) {
+        soft(std::move(choice), variables, filename, linenum, source);
+        m_softConstraints.back().kind = sourceSoft ? SoftKind::SOFT_DIST : SoftKind::DIST;
+    }
+    void dist(std::string choice, bool sourceSoft, std::initializer_list<const char*> variables,
+              const char* filename, uint32_t linenum, const char* source, OrderNames order) {
+        dist(std::move(choice), sourceSoft, variables, filename, linenum, source);
+        m_softConstraints.back().order = takeOrder(order);
     }
     template <size_t N>
-    void dist(std::string choice, bool sourceSoft, const char* filename, uint32_t linenum,
-              const char* source, std::array<DistItem, N>&& items, DistValue ticket,
-              std::string target = {}) {
-        dist(std::move(choice), sourceSoft, filename, linenum, source);
+    void dist(std::string choice, bool sourceSoft, std::initializer_list<const char*> variables,
+              const char* filename, uint32_t linenum, const char* source,
+              std::array<DistItem, N>&& items, DistValue ticket, std::string target = {}) {
+        dist(std::move(choice), sourceSoft, variables, filename, linenum, source);
         m_softConstraints.back().distIndex = m_distChoices.size();
         const bool symbolic = std::any_of(items.begin(), items.end(), [](const DistItem& item) {
             return item.count.solverBits != 0;
@@ -1213,8 +1304,14 @@ public:
         m_distChoices.push_back(
             {m_distItems.size(), std::move(ticket), symbolic, std::move(target)});
     }
-    void soft(std::string constraint, const char* filename = "", uint32_t linenum = 0,
-              const char* source = "");
+    template <size_t N>
+    void dist(std::string choice, bool sourceSoft, std::initializer_list<const char*> variables,
+              const char* filename, uint32_t linenum, const char* source, OrderNames order,
+              std::array<DistItem, N>&& items, DistValue ticket, std::string target = {}) {
+        dist(std::move(choice), sourceSoft, variables, filename, linenum, source, std::move(items),
+             std::move(ticket), std::move(target));
+        m_softConstraints.back().order = takeOrder(order);
+    }
     // name is kept without copying until clearConstraints(), like hard()'s varNames, so it
     // must live that long (the generated code passes literals)
     void pin_var(const char* name, int width, uint64_t value) {
@@ -1222,9 +1319,15 @@ public:
                                  + std::to_string(width) + ")))";
         hard(std::move(constraint), {name});
     }
-    std::string rowOperand(const std::string& root,
-                           std::initializer_list<std::string> coordinates);
-    void disable_soft(const std::string& varName);
+    void disable_soft(const std::string& name, const std::string& sizeName = "") {
+        m_softDisables.push_back({name, sizeName, m_softConstraints.size(), nullptr, 0, 0});
+    }
+    template <typename T>
+    void disable_soft(const std::string& name, const std::string& sizeName, T& field, int width,
+                      int dimension) {
+        m_softDisables.push_back(
+            {name, sizeName, m_softConstraints.size(), &field, width, dimension});
+    }
     // Constrain a variable to the values of its type in every solve
     void var_domain(const std::string& name, const std::string& predicate) {
         m_varDomains[name] = predicate;
@@ -1292,18 +1395,18 @@ public:
         if (m_sizePhase) m_referencedSizes.emplace(name);
         return name;
     }
-    bool usesSize(const std::string& name) const { return m_referencedSizes.count(name); }
-    bool beforeRowDepth(size_t depth) const { return m_sizePhase && m_rowDepth < depth; }
     void priorScopeSize(const std::string& name, IData prior) {
         auto& scope = m_scopeSizes[name];
         scope.activation.term = name;
         scope.prior = prior;
     }
     std::string scopeSizeUse(const std::string& name, std::string guard, bool soft) {
-        m_scopeSizes[name].activation.uses.emplace_back(soft ? m_nextRowRule : std::string::npos,
-                                                        std::move(guard));
+        m_scopeSizes[name].activation.uses.emplace_back(
+            soft ? m_softVariableBegin : std::string::npos, std::move(guard));
         return name;
     }
+    bool usesSize(const std::string& name) const { return m_referencedSizes.count(name); }
+    bool beforeRowDepth(size_t depth) const { return m_sizePhase && m_rowDepth < depth; }
     void beginRowSizes() {
         if (!m_rowDepth) m_priorRowSizes = std::make_shared<std::map<const void*, IData>>();
         ++m_rowDepth;
@@ -1329,8 +1432,7 @@ public:
         }
         // Emit the preference in its original position, with the original operand for
         // disable soft. The same row is bound to concrete storage after allocation.
-        recordConcreteRow(operand, array, indices...);
-        m_rowRuleOperands[m_nextRowRule].insert(operand);
+        softReference(concreteExtentOperand(operand, array, indices...));
         std::array<std::pair<std::string, IData>, sizeof...(Indices)> coordinates;
         size_t dimension = 0;
         for (const IData index : {static_cast<IData>(indices)...}) {
@@ -1346,7 +1448,7 @@ public:
     std::string selectedRowSizeAt(const char* rootSize, std::initializer_list<IData> capacities,
                                   const std::string& guard, bool soft, const std::string& array,
                                   size_t depth, bool enabled, T& rows, const Indices&... indices) {
-        if (soft) m_rowRuleOperands[m_nextRowRule].insert(rowOperand(array, {indices...}));
+        if (soft) softReference(rowOperand(array, {indices...}, true));
         std::array<std::pair<std::string, IData>, sizeof...(Indices)> coordinates;
         size_t dimension = 0;
         for (const std::string& index : {indices...}) {
@@ -1364,8 +1466,7 @@ public:
                                   const std::string& array, size_t depth, bool enabled, T& rows,
                                   Indices... indices) {
         if (!softOperand.empty()) {
-            recordConcreteRow(softOperand, array, indices...);
-            m_rowRuleOperands[m_nextRowRule].insert(softOperand);
+            softReference(concreteExtentOperand(softOperand, array, indices...));
         }
         std::string term
             = rowSizeAtImpl(&guard, !softOperand.empty(), depth, enabled, rows, indices...);
@@ -1374,13 +1475,16 @@ public:
 
 private:
     template <typename... Indices>
-    void recordConcreteRow(const std::string& name, const std::string& root, Indices... indices) {
-        if (!root.empty() && sizeof...(indices)) {
-            m_rowOperands.emplace(
-                name,
-                RowOperand{root,
-                           {("(_ bv" + std::to_string(static_cast<IData>(indices)) + " 32)")...}});
-        }
+    std::string concreteExtentOperand(const std::string& name, const std::string& root,
+                                      Indices... indices) {
+        if (root.empty() || sizeof...(indices) == 0) return name;
+        const std::string extent = name + ".size()";
+        m_rowOperands.emplace(
+            extent,
+            RowOperand{root,
+                       {("(_ bv" + std::to_string(static_cast<IData>(indices)) + " 32)")...},
+                       true});
+        return extent;
     }
     template <typename Row>
     void bindSelectedRows(const std::string& array, size_t depth, bool enabled, bool soft,
@@ -1443,8 +1547,10 @@ private:
                 state = std::make_shared<RowSize>(
                     RowSize{size, [&row](IData length) { row.resize(length); }});
                 write_var(state->size, 32, key, 0);
-                hard("(__Vbv (bvsge " + key + " #x00000000))");
-                if (N) hard("(__Vbv (bvule " + key + " (_ bv" + std::to_string(N) + " 32)))");
+                hardDomain("(__Vbv (bvsge " + key + " #x00000000))", {key.c_str()});
+                if (N)
+                    hardDomain("(__Vbv (bvule " + key + " (_ bv" + std::to_string(N) + " 32)))",
+                               {key.c_str()});
             }
             state->required |= !guardp;
             if (state->required) return key;
@@ -1455,7 +1561,7 @@ private:
         auto& activation = m_rowActivation[&row];
         activation.term = term;
         if (guardp) {
-            activation.uses.emplace_back(soft ? m_nextRowRule : std::string::npos, *guardp);
+            activation.uses.emplace_back(soft ? m_softVariableBegin : std::string::npos, *guardp);
         } else {
             activation.required = true;
         }

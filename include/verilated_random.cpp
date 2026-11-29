@@ -907,11 +907,10 @@ void VlRandomizer::randomConstraint(std::ostream& os, VlRNG& rngr, int bits,
 
 size_t VlRandomizer::hashConstraints(const std::vector<std::string>& extras) const {
     size_t h = 0;
-    for (const auto& c : m_constraints) {
-        h ^= std::hash<std::string>{}(c) + 0x9e3779b9 + (h << 6) + (h >> 2);
-    }
-    for (const auto& c : extras) {
-        h ^= std::hash<std::string>{}(c) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    for (const auto* terms : {&m_functionDefs, &m_constraints, &extras}) {
+        for (const auto& c : *terms) {
+            h ^= std::hash<std::string>{}(c) + 0x9e3779b9 + (h << 6) + (h >> 2);
+        }
     }
     for (const auto& var : m_vars) {
         h ^= std::hash<std::string>{}(var.first) + 0x9e3779b9 + (h << 6) + (h >> 2);
@@ -1033,7 +1032,10 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
     VlSolverSession& sess = s_solverSession;
     const VerilatedLockGuard lock{sess.m_mutex};
     m_checkOnly = checkOnly;
-    std::vector<std::string> uniqueExprs = buildUniqueExprs();
+    if (!m_softDisables.empty()) applySoftDisables();
+    UniqueReads extraOrder;
+    std::vector<std::string> uniqueExprs
+        = buildUniqueExprs(m_functionDefs.empty() ? nullptr : &extraOrder);
     // A handle can point back to the object being randomized. Inline constraints can
     // register its local field after the handle paths have already been collected.
     if (!m_objectFieldNames.empty()) {
@@ -1046,6 +1048,9 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
                 continue;
             }
             uniqueExprs.push_back("(__Vbv (= " + entry.first + " " + alias->second + "))");
+            if (!m_functionDefs.empty()) {
+                extraOrder[uniqueExprs.back()] = {&entry.first, &alias->second};
+            }
         }
     }
     if (!checkOnly) appendSizeFallbacks(uniqueExprs);
@@ -1068,8 +1073,8 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
 
     // Pinned vars make phase ordering moot; skip phased path in check-only.
     bool result;
-    if (!m_checkOnly && !m_solveBefore.empty()) {
-        result = nextPhased(rngr, sess, uniqueExprs);
+    if (!m_checkOnly && (!m_solveBefore.empty() || !m_functionDefs.empty())) {
+        result = nextPhased(rngr, sess, uniqueExprs, extraOrder);
     } else {
         result = nextFlat(rngr, sess, uniqueExprs);
     }
@@ -1083,35 +1088,49 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
 }
 
 template <typename T_Names>
-std::string VlRandomizer::uniqueGroupExpr(const T_Names& names) const {
+std::string VlRandomizer::uniqueGroupExpr(const T_Names& names,
+                                          std::vector<const std::string*>* readsp) const {
     size_t count = 0;
     std::ostringstream operands;
     for (const auto& operand : names) {
         const auto it = findUniqueVar(operand);
-        if (it != m_vars.end()) count += it->second->emitElements(operands, m_arr_vars);
+        if (it == m_vars.end()) continue;
+        const int elements = it->second->emitElements(operands, m_arr_vars);
+        if (!elements) continue;
+        count += elements;
+        // The map key lives through this solve; the caller's name may be temporary.
+        if (readsp) readsp->push_back(&it->first);
     }
     return count < 2 ? std::string{} : "(__Vbv (distinct" + operands.str() + "))";
 }
 
 template <typename T_Operand>
-std::string VlRandomizer::guardedUniqueExpr(std::initializer_list<T_Operand> names) const {
-    const std::string expr = uniqueGroupExpr(names);
-    return expr.empty() ? "#b1" : expr;
+std::string VlRandomizer::guardedUniqueExpr(std::initializer_list<T_Operand> names,
+                                            bool recordOrder) {
+    std::vector<const std::string*> reads;
+    const std::string expr = uniqueGroupExpr(names, recordOrder ? &reads : nullptr);
+    if (expr.empty()) return "#b1";
+    for (const std::string* namep : reads) m_orderNames.emplace_back(0, *namep);
+    return expr;
 }
 
-std::string VlRandomizer::uniqueExpr(std::initializer_list<const char*> names) const {
-    return guardedUniqueExpr(names);
+std::string VlRandomizer::uniqueExpr(std::initializer_list<const char*> names, bool recordOrder) {
+    return guardedUniqueExpr(names, recordOrder);
 }
 
-std::string VlRandomizer::uniqueExpr(bool, std::initializer_list<UniqueOperand> operands) const {
-    return guardedUniqueExpr(operands);
+std::string VlRandomizer::uniqueExpr(bool recordOrder,
+                                     std::initializer_list<UniqueOperand> operands) {
+    return guardedUniqueExpr(operands, recordOrder);
 }
 
-std::vector<std::string> VlRandomizer::buildUniqueExprs() const {
+std::vector<std::string> VlRandomizer::buildUniqueExprs(UniqueReads* orderp) const {
     std::vector<std::string> exprs;
     for (const auto& group : m_uniqueArrays) {
-        const std::string expr = uniqueGroupExpr(group.second);
-        if (!expr.empty()) exprs.push_back(expr);
+        std::vector<const std::string*> reads;
+        std::string expr = uniqueGroupExpr(group.second, orderp ? &reads : nullptr);
+        if (expr.empty()) continue;
+        exprs.push_back(std::move(expr));
+        if (orderp) orderp->emplace(exprs.back(), std::move(reads));
     }
     return exprs;
 }
@@ -1161,6 +1180,7 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
             }
         }
     }
+    for (const auto& def : m_functionDefs) os << def;
     for (const auto& shape : m_shapeSymbols) {
         os << "(declare-fun __Vshape" << shape.second << " () (Array (_ BitVec "
            << (32 * shape.first.second) << ") (_ BitVec 32)))\n";
@@ -1184,7 +1204,7 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
 }
 
 void VlRandomizer::emitAsserts(std::ostream& os, const std::vector<std::string>& extras,
-                               bool named) const {
+                               bool named, const std::set<std::string>* omitp) const {
     for (const auto& domain : m_varDomains) {
         const auto it = m_vars.find(domain.first);
         if (m_checkOnly || it == m_vars.end() || isFrozenVar(it->first, *it->second)) continue;
@@ -1198,6 +1218,7 @@ void VlRandomizer::emitAsserts(std::ostream& os, const std::vector<std::string>&
     }
     int j = 0;
     for (const std::string& constraint : m_constraints) {
+        if (omitp && omitp->count(constraint)) continue;
         if (named) {
             os << "(assert (! (= #b1 " << constraint << ") :named __Vcons" << j++ << "))\n";
         } else {
@@ -1205,6 +1226,7 @@ void VlRandomizer::emitAsserts(std::ostream& os, const std::vector<std::string>&
         }
     }
     for (const std::string& extra : extras) {
+        if (omitp && omitp->count(extra)) continue;
         if (named) {
             os << "(assert (! (= #b1 " << extra << ") :named __Vcons" << j++ << "))\n";
         } else {
@@ -2018,12 +2040,14 @@ bool VlRandomizer::retryDist(VlRNG& rngr, VlSolverSession& sess, size_t index)
 
 // Re-add softs highest-priority first, dropping incompatible ones.
 void VlRandomizer::relaxSoftConstraints(VlRNG& rngr, VlSolverSession& sess,
+                                        const std::set<std::string>* omitp,
                                         const std::vector<std::string>* layerp,
                                         const std::map<std::string, std::string>* solvedp)
     VL_REQUIRES(sess.m_mutex) {
     if (m_softConstraints.empty()) return;
     std::iostream& os = sess.os();
     const auto omit = [&](const SoftConstraint& soft) {
+        if (omitp && omitp->count(soft.term)) return true;
         if (!solvedp || soft.distIndex == std::string::npos) return false;
         // A later target's preference must not bias the current layer. Its hard
         // membership and any ordinary source soft still constrain every phase.
@@ -2312,16 +2336,29 @@ void VlRandomizer::hard(std::string constraint, std::initializer_list<const char
     }
 }
 
-void VlRandomizer::soft(std::string constraint, const char* /*filename*/, uint32_t /*linenum*/,
-                        const char* /*source*/) {
-    m_softConstraints.push_back({std::move(constraint), SoftKind::SOURCE});
-    m_softConstraints.back().rowRule = m_nextRowRule++;
+void VlRandomizer::soft(std::string constraint, std::initializer_list<const char*> variables,
+                        const char* /*filename*/, uint32_t /*linenum*/, const char* /*source*/) {
+    for (const char* name : variables) m_softVariables.append(name).push_back('\0');
+    m_softConstraints.push_back(
+        {std::move(constraint), m_softVariableBegin, m_softVariables.size(), {}});
+    m_softVariableBegin = m_softVariables.size();
+}
+
+void VlRandomizer::applySoftDisables() {
+    // Registration of an inline variable or object path can follow its disable directive.
+    // Earlier erasures shift every later cutoff by the total number removed so far.
+    const size_t originalSize = m_softConstraints.size();
+    for (const SoftDisable& disable : m_softDisables) {
+        discardSoftPrefix(disable, disable.end - (originalSize - m_softConstraints.size()));
+    }
+    m_softDisables.clear();
 }
 
 // A row operand can refer to a different variable on each solve. Preserve its SMT
 // coordinates so a disable directive can select the same row before it is allocated.
 std::string VlRandomizer::rowOperand(const std::string& root,
-                                     std::initializer_list<std::string> coordinates) {
+                                     std::initializer_list<std::string> coordinates,
+                                     bool extentOnly) {
     std::string name = root;
     for (const std::string& index : coordinates) {
         name += '.';
@@ -2331,11 +2368,17 @@ std::string VlRandomizer::rowOperand(const std::string& root,
             name += "[" + std::to_string(index.size()) + ":" + index + "]";
         }
     }
-    m_rowOperands.emplace(name, RowOperand{root, coordinates});
+    if (extentOnly) name += ".size()";
+    m_rowOperands.emplace(name, RowOperand{root, coordinates, extentOnly});
     return name;
 }
 
 std::string VlRandomizer::rowOverlap(const RowOperand& disabled, const RowOperand& referenced) {
+    if (disabled.extentOnly
+        && (!referenced.extentOnly
+            || disabled.coordinates.size() != referenced.coordinates.size())) {
+        return {};
+    }
     if (disabled.root != referenced.root
         || disabled.coordinates.size() > referenced.coordinates.size())
         return {};
@@ -2350,44 +2393,68 @@ std::string VlRandomizer::rowOverlap(const RowOperand& disabled, const RowOperan
     return condition;
 }
 
-void VlRandomizer::disable_soft(const std::string& varName) {
-    // IEEE 1800-2023 18.5.13: Remove all soft constraints referencing the variable
-    m_softConstraints.erase(
-        std::remove_if(m_softConstraints.begin(), m_softConstraints.end(),
-                       [&](const SoftConstraint& soft) {
-                           const auto operand = m_rowRuleOperands.find(soft.rowRule);
-                           const auto matches = [&](const std::string& path) {
-                               return path == varName
-                                      || (path.size() > varName.size()
-                                          && path.compare(0, varName.size(), varName) == 0
-                                          && (path[varName.size()] == '['
-                                              || path[varName.size()] == '.'));
-                           };
-                           return soft.kind != SoftKind::DIST
-                                  && ((soft.declaredTerm.empty() ? soft.term : soft.declaredTerm)
-                                              .find(varName)
-                                          != std::string::npos
-                                      || (operand != m_rowRuleOperands.end()
-                                          && std::any_of(operand->second.begin(),
-                                                         operand->second.end(), matches)));
-                       }),
-        m_softConstraints.end());
-    const auto disabled = m_rowOperands.find(varName);
-    if (disabled == m_rowOperands.end()) return;
-    for (SoftConstraint& soft : m_softConstraints) {
-        const auto operands = m_rowRuleOperands.find(soft.rowRule);
-        if (soft.kind != SoftKind::SOURCE || operands == m_rowRuleOperands.end()) continue;
-        for (const std::string& name : operands->second) {
-            const auto ref = m_rowOperands.find(name);
-            if (ref == m_rowOperands.end()) continue;
-            const std::string overlap = rowOverlap(disabled->second, ref->second);
-            if (overlap.empty()) continue;
-            if (soft.declaredTerm.empty()) soft.declaredTerm = soft.term;
-            soft.activeTerm = "(bvand (bvnot " + overlap + ") "
-                              + (soft.activeTerm.empty() ? soft.term : soft.activeTerm) + ")";
-            soft.term = "(bvor " + overlap + " " + soft.term + ")";
+void VlRandomizer::discardSoftPrefix(const SoftDisable& disable, size_t end) {
+    // IEEE 1800-2023 18.5.13: discard earlier soft constraints that reference this variable.
+    const auto target = m_vars.find(disable.name);
+    const VlRandomVar* const targetp = target != m_vars.end() ? target->second.get() : nullptr;
+    const auto matches = [&](const std::string& name) {
+        if (name == disable.name || (!disable.sizeName.empty() && name == disable.sizeName)) {
+            return true;
+        }
+        if (name.size() > disable.name.size() && name[disable.name.size()] == '.'
+            && name.compare(0, disable.name.size(), disable.name) == 0) {
+            return true;
+        }
+        if (!m_objectFields.count(name) && !m_objectFields.count(disable.name)) return false;
+        const auto candidate = m_vars.find(name);
+        if (candidate == m_vars.end()) return false;
+        const VlRandomVar& field = *candidate->second;
+        if (disable.storagep) {
+            return field.storagep() == disable.storagep && field.width() == disable.width
+                   && field.dimension() == disable.dimension;
+        }
+        return targetp && field.storagep() == targetp->storagep()
+               && field.width() == targetp->width() && field.dimension() == targetp->dimension();
+    };
+    const auto references = [&](const SoftConstraint& soft) {
+        if (soft.kind == SoftKind::DIST) return false;
+        if (soft.firstVariable != std::string::npos) {
+            for (size_t pos = soft.firstVariable; pos < soft.endVariable;) {
+                const std::string name{m_softVariables.data() + pos};
+                if (matches(name)) return true;
+                pos += name.size() + 1;
+            }
+            return false;
+        }
+        // Older generated callers provide only the SMT term.
+        VarLevels levels;
+        legacyVarLevels(soft.term, 0, levels, false);
+        for (const auto& names : levels) {
+            if (std::any_of(names.begin(), names.end(), matches)) return true;
+        }
+        return false;
+    };
+    const auto stop = m_softConstraints.begin() + end;
+    const auto disabled = m_rowOperands.find(disable.name);
+    if (disabled != m_rowOperands.end()) {
+        for (auto it = m_softConstraints.begin(); it != stop; ++it) {
+            if (it->kind != SoftKind::SOURCE || it->firstVariable == std::string::npos) continue;
+            for (size_t pos = it->firstVariable; pos < it->endVariable;) {
+                const std::string name{m_softVariables.data() + pos};
+                pos += name.size() + 1;
+                const auto ref = m_rowOperands.find(name);
+                if (ref == m_rowOperands.end() || matches(name)) continue;
+                const std::string overlap = rowOverlap(disabled->second, ref->second);
+                if (overlap.empty()) continue;
+                // When the indices agree the preference is vacuous and supplies no reason
+                // to change a prior extent. Other rows retain the original preference.
+                it->activeTerm = "(bvand (bvnot " + overlap + ") "
+                                 + (it->activeTerm.empty() ? it->term : it->activeTerm) + ")";
+                it->term = "(bvor " + overlap + " " + it->term + ")";
+            }
         }
     }
+    m_softConstraints.erase(std::remove_if(m_softConstraints.begin(), stop, references), stop);
 }
 
 void VlRandomizer::recordObjectFields(const std::string& name) {
@@ -2397,7 +2464,8 @@ void VlRandomizer::recordObjectFields(const std::string& name) {
         // Several slots may hold the same object. Every reference names the same value.
         if (!entry.second && m_vars.at(entry.first->second)->width() == var.width()
             && m_vars.at(entry.first->second)->dimension() == var.dimension()) {
-            hard("(__Vbv (= " + entry.first->second + " " + fieldName + "))");
+            hardDomain("(__Vbv (= " + entry.first->second + " " + fieldName + "))",
+                       {entry.first->second.c_str(), fieldName.c_str()});
         }
     };
     const auto found = m_vars.find(name);
@@ -2420,8 +2488,8 @@ void VlRandomizer::appendSizeFallbacks(std::vector<std::string>& terms) const {
     if (!haveRows && m_scopeSizes.empty()) return;
     std::map<size_t, const std::string*> softTerms;
     for (const auto& soft : m_softConstraints) {
-        if (soft.rowRule != std::string::npos)
-            softTerms.emplace(soft.rowRule,
+        if (soft.endVariable > soft.firstVariable)
+            softTerms.emplace(soft.firstVariable,
                               soft.activeTerm.empty() ? &soft.term : &soft.activeTerm);
     }
     const auto append = [&](const SizeActivation& row, IData prior) {
@@ -2473,18 +2541,25 @@ void VlRandomizer::clearConstraints() {
     m_rowNames.clear();
     m_rowActivation.clear();
     m_scopeSizes.clear();
-    m_rowRuleOperands.clear();
-    m_rowOperands.clear();
-    m_nextRowRule = 0;
     m_referencedSizes.clear();
     m_constraints.clear();
     m_constraintVarNames.clear();
     m_constraintVarEnds.clear();
     m_constraints_line.clear();
     m_solveBefore.clear();
+    m_functionDefs.clear();
+    m_legacyFunctionArgs.clear();
+    m_hardOrder.clear();
+    m_reads.clear();
+    m_orderNames.clear();
+    m_legacyHard.clear();
+    m_softDisables.clear();
+    m_rowOperands.clear();
     m_softConstraints.clear();
     m_distItems.clear();
     m_distChoices.clear();
+    m_softVariables.clear();
+    m_softVariableBegin = 0;
     m_uniqueArrays.clear();  // Re-registered by constraint setup
     // Keep m_vars for class member randomization
 }
@@ -2502,6 +2577,168 @@ void VlRandomizer::markRandc(const std::string& name) { m_randcMembers.emplace(n
 
 void VlRandomizer::markRandc(const std::string& name, std::set<uint64_t>& history) {
     m_randcMembers[name] = &history;
+}
+
+// Keep the function boundary visible after compiler inlining. A definition denotes the
+// return value, while its actual arguments determine the implicit ordering (18.5.11).
+std::string VlRandomizer::functionTerm(const std::string& result, unsigned width) {
+    const std::string name = "__Vfunc_" + std::to_string(m_functionDefs.size());
+    m_functionDefs.push_back("(define-fun " + name + " () (_ BitVec " + std::to_string(width)
+                             + ") " + result + ")\n");
+    return name;
+}
+
+std::string VlRandomizer::functionTerm(const std::string& result, unsigned width,
+                                       std::initializer_list<std::string> inputs) {
+    const std::string name = functionTerm(result, width);
+    m_legacyFunctionArgs.emplace(name, inputs);
+    return name;
+}
+
+// Older callers passed only SMT strings, including for the actual arguments of a call.
+// Generated constraints now supply the resolved names and priorities directly.
+void VlRandomizer::legacyVarLevels(const std::string& term, size_t depth, VarLevels& levelsr,
+                                   bool activeOnly) const {
+    const char* const delimiters = "() \t\n\r";
+    for (size_t i = term.find_first_not_of(delimiters); i != std::string::npos;) {
+        const size_t end = term.find_first_of(delimiters, i);
+        const std::string token = term.substr(i, end - i);
+        const size_t prev = i ? term.find_last_not_of(" \t\n\r", i - 1) : std::string::npos;
+        const auto call = m_legacyFunctionArgs.find(token);
+        if (prev != std::string::npos && term[prev] == '(') {
+            // An operator (e.g. bvand) can also be an SV variable name. Indexed
+            // operators and bit-vector literals group their parameters under "_".
+            if (token == "_") {
+                const size_t close = term.find(')', end);
+                if (close == std::string::npos) break;
+                i = term.find_first_not_of(delimiters, close + 1);
+                continue;
+            }
+        } else if (call != m_legacyFunctionArgs.end()) {
+            for (const auto& arg : call->second) {
+                legacyVarLevels(arg, depth + 1, levelsr, activeOnly);
+            }
+        } else {
+            const auto var = m_vars.find(token);
+            if (!activeOnly || (var != m_vars.end() && !isFrozenVar(token, *var->second))) {
+                if (levelsr.size() <= depth) levelsr.resize(depth + 1);
+                levelsr[depth].insert(token);
+            }
+        }
+        if (end == std::string::npos) break;
+        i = term.find_first_not_of(delimiters, end);
+    }
+}
+
+VlRandomizer::OrderRange VlRandomizer::takeOrder(OrderNames names) {
+    const size_t begin = m_reads.size();
+    for (const auto& read : names) m_reads.emplace_back(read.first, read.second);
+    for (auto& read : m_orderNames) m_reads.push_back(std::move(read));
+    m_orderNames.clear();
+    return {begin, m_reads.size()};
+}
+
+size_t VlRandomizer::functionLayers(const UniqueReads& extra,
+                                    std::vector<std::vector<std::string>>& layersr,
+                                    std::map<std::string, size_t>& activePhaser) const {
+    if (m_functionDefs.empty()) return 0;
+    std::map<std::string, VarLevels> reads;
+    std::map<std::string, std::set<std::string>> predecessors;
+    std::set<std::string> inputs;
+    const auto add = [&](VarLevels& levels, size_t depth, const std::string& name) {
+        const auto var = m_vars.find(name);
+        if (var == m_vars.end() || isFrozenVar(name, *var->second)) return;
+        if (levels.size() <= depth) levels.resize(depth + 1);
+        levels[depth].insert(name);
+    };
+    const auto copy = [&](VarLevels& to, OrderRange range) {
+        for (size_t j = range.begin; j < range.end; ++j)
+            add(to, m_reads[j].first, m_reads[j].second);
+    };
+    size_t begin = 0;
+    for (size_t i = 0; i < m_constraints.size(); ++i) {
+        const std::string& term = m_constraints[i];
+        VarLevels& to = reads[term];
+        if (i < m_hardOrder.size() && m_hardOrder[i].begin != std::string::npos) {
+            copy(to, m_hardOrder[i]);
+        } else if (m_legacyHard.count(i) || !m_legacyFunctionArgs.empty()) {
+            legacyVarLevels(term, 0, to);
+        } else {
+            for (size_t j = begin; j < m_constraintVarEnds[i]; ++j)
+                add(to, 0, m_constraintVarNames[j]);
+        }
+        begin = m_constraintVarEnds[i];
+    }
+    for (const SoftConstraint& soft : m_softConstraints) {
+        VarLevels& to = reads[soft.term];
+        if (soft.order.begin != std::string::npos) {
+            copy(to, soft.order);
+        } else if (soft.firstVariable == std::string::npos || !m_legacyFunctionArgs.empty()) {
+            legacyVarLevels(soft.term, 0, to);
+        } else {
+            for (size_t pos = soft.firstVariable; pos < soft.endVariable;) {
+                const std::string name{m_softVariables.data() + pos};
+                add(to, 0, name);
+                pos += name.size() + 1;
+            }
+        }
+    }
+    for (const auto& entry : extra) {
+        for (const std::string* namep : entry.second) add(reads[entry.first], 0, *namep);
+    }
+    for (const auto& entry : reads) {
+        const VarLevels& levels = entry.second;
+        for (size_t d = 1; d < levels.size(); ++d) {
+            for (const auto& arg : levels[d]) {
+                inputs.insert(arg);
+                predecessors.emplace(arg, std::set<std::string>{});
+                for (size_t outer = 0; outer < d; ++outer) {
+                    for (const auto& result : levels[outer]) {
+                        // Both occurrences can use the same draw when only calls consume it.
+                        // A direct result depending on itself is still a cycle.
+                        if (outer && result == arg) continue;
+                        predecessors[result].insert(arg);
+                    }
+                }
+            }
+        }
+    }
+    std::map<std::string, size_t> phase;
+    while (!inputs.empty()) {
+        std::vector<std::string> ready;
+        for (const auto& input : inputs) {
+            const auto& deps = predecessors.at(input);
+            if (std::all_of(deps.begin(), deps.end(),
+                            [&](const std::string& dep) { return phase.count(dep); })) {
+                ready.push_back(input);
+            }
+        }
+        if (ready.empty()) {
+            VL_FATAL_MT("", 0, "randomize",
+                        "Circular dependency in constraint function arguments");
+            return 0;
+        }
+        for (const auto& name : ready) {
+            inputs.erase(name);
+            phase[name] = layersr.size();
+        }
+        layersr.push_back(std::move(ready));
+    }
+    // Only constraints involving the current or earlier variables are eligible.
+    // A call itself becomes available in the phase after its last argument.
+    for (const auto& entry : reads) {
+        size_t first = 0;
+        for (size_t d = 0; d < entry.second.size(); ++d) {
+            for (const auto& name : entry.second[d]) {
+                const auto it = phase.find(name);
+                const size_t available
+                    = it == phase.end() ? layersr.size() : it->second + (d != 0);
+                first = std::max(first, available);
+            }
+        }
+        activePhaser[entry.first] = first;
+    }
+    return layersr.size();
 }
 
 void VlRandomizer::solveBefore(const std::string& beforeName, const std::string& afterName) {
@@ -2561,11 +2798,14 @@ const char* VlRandomizer::phasedLogic() const {
 }
 
 bool VlRandomizer::nextPhased(VlRNG& rngr, VlSolverSession& sess,
-                              const std::vector<std::string>& uniqueExprs)
-    VL_REQUIRES(sess.m_mutex) {
+                              const std::vector<std::string>& uniqueExprs,
+                              const UniqueReads& extraOrder) VL_REQUIRES(sess.m_mutex) {
     // Solve layer by layer with ALL constraints, pinning earlier layers
     std::vector<std::vector<std::string>> layers;
+    std::map<std::string, size_t> activePhase;
+    const size_t functionPhases = functionLayers(extraOrder, layers, activePhase);
     if (!buildSolveLayers(layers)) return false;
+    if (functionPhases && layers.size() == functionPhases) layers.emplace_back();
 
     // No layers means no solve_before pair survived
     if (layers.empty()) return nextFlat(rngr, sess, uniqueExprs);
@@ -2574,16 +2814,22 @@ bool VlRandomizer::nextPhased(VlRNG& rngr, VlSolverSession& sess,
     if (!txn.ok()) return false;
     // Retry once with independently selected randc cycles, as nextFlat does.
     bool exhausted = false;
-    if (solvePhases(rngr, sess, layers, uniqueExprs, exhausted, nullptr)) { return true; }
+    if (solvePhases(rngr, sess, layers, uniqueExprs, exhausted, functionPhases, activePhase,
+                    nullptr)) {
+        return true;
+    }
     if (!exhausted) return false;
     sess.os() << "(reset)\n";
     std::set<std::string> restarted;
-    return solvePhases(rngr, sess, layers, uniqueExprs, exhausted, &restarted);
+    return solvePhases(rngr, sess, layers, uniqueExprs, exhausted, functionPhases, activePhase,
+                       &restarted);
 }
 
 bool VlRandomizer::solvePhases(VlRNG& rngr, VlSolverSession& sess,
                                const std::vector<std::vector<std::string>>& layers,
                                const std::vector<std::string>& uniqueExprs, bool& exhaustedr,
+                               size_t functionPhases,
+                               const std::map<std::string, size_t>& activePhase,
                                std::set<std::string>* restartp) VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     std::map<std::string, std::string> solvedValues;  // varName -> SMT value literal
@@ -2601,13 +2847,21 @@ bool VlRandomizer::solvePhases(VlRNG& rngr, VlSolverSession& sess,
         for (const auto& entry : solvedValues) {
             os << "(assert (= " << entry.first << " " << entry.second << "))\n";
         }
-        emitAsserts(os, uniqueExprs, false);
+        std::set<std::string> omit;
+        if (phase < functionPhases) {
+            for (const auto& entry : activePhase) {
+                if (entry.second > phase) omit.insert(entry.first);
+            }
+        }
+        const auto* const omitp = omit.empty() ? nullptr : &omit;
+        emitAsserts(os, uniqueExprs, false, omitp);
 
         // Randc: exclude previously used values
         if (!emitRandcExclusions(sess, restartp)) return false;
 
         // Soft constraints participate in every phase, priority-ordered.
-        relaxSoftConstraints(rngr, sess, isFinalPhase ? nullptr : &layers[phase], &solvedValues);
+        relaxSoftConstraints(rngr, sess, omitp, isFinalPhase ? nullptr : &layers[phase],
+                             &solvedValues);
 
         // Initial check-sat WITHOUT diversity (guaranteed sat if constraints are consistent)
         os << "(check-sat)\n";

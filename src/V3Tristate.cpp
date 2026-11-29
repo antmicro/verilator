@@ -2826,6 +2826,427 @@ public:
 };
 
 //######################################################################
+// IEEE 1800-2023 28.13: a tran passes a supply as strong. A plain wire port
+// connection retains the supply. Keep the two local supply contributions beside
+// the common switch network; connect them across ports, never across switches.
+class TranSupplyStrength final {
+    struct Sense final {
+        // Resolved net read by expressions attached to this terminal
+        AstVar* m_readp;
+        AstVar* m_supplyp;  // Net carrying the local supply-strength contributions
+    };
+    using Links = std::unordered_map<AstVar*, std::vector<AstVar*>>;
+    std::unordered_map<AstVar*, Sense> m_senses;
+
+    static bool scalarNet(AstVar* varp) {
+        if (!varp || varp->width() != 1 || !varp->varType().isPlainNet()) return false;
+        // A typed output without a net kind is a variable (23.2.2.3).
+        return !varp->declDirection().isOutput() || !varp->varType().isPort()
+               || !varp->isDeclTyped();
+    }
+    static AstVar* scalar(AstNode* exprp) {
+        const auto* const refp = VN_CAST(exprp, VarRef);
+        return refp && scalarNet(refp->varp()) ? refp->varp() : nullptr;
+    }
+    static AstConst* bit(FileLine* fl, bool value) {
+        return value ? new AstConst{fl, AstConst::BitTrue{}}
+                     : new AstConst{fl, AstConst::BitFalse{}};
+    }
+    static AstConst* floating(FileLine* fl, int width = 1, int drivenBit = -1) {
+        V3Number z{fl, width, 0};
+        z.setAllBitsZ();
+        if (drivenBit >= 0) z.setBit(drivenBit, 1);
+        return new AstConst{fl, z};
+    }
+    static AstVarRef* read(AstVar* varp) {
+        return new AstVarRef{varp->fileline(), varp, VAccess::READ};
+    }
+    static AstNodeExpr* forward(AstVar* varp) {
+        FileLine* const fl = varp->fileline();
+        return new AstCond{fl, new AstNeqCase{fl, floating(fl), read(varp)}, read(varp),
+                           floating(fl)};
+    }
+    static AstNodeExpr* driveLevel(AstVar* varp, bool one) {
+        FileLine* const fl = varp->fileline();
+        AstNodeExpr* const enabledp
+            = new AstAnd{fl, new AstNeqCase{fl, floating(fl), read(varp)},
+                         one ? static_cast<AstNodeExpr*>(read(varp)) : new AstNot{fl, read(varp)}};
+        return new AstCond{fl, enabledp, bit(fl, one), floating(fl)};
+    }
+    static AstAssignW* drive(AstNodeModule* modp, AstVar* varp, AstNodeExpr* rhsp,
+                             AstNode* delayp = nullptr) {
+        FileLine* const fl = varp->fileline();
+        AstAssignW* const assignp
+            = new AstAssignW{fl, new AstVarRef{fl, varp, VAccess::WRITE}, rhsp, delayp};
+        modp->addStmtsp(new AstAlways{assignp});
+        return assignp;
+    }
+    static AstVar* net(AstNodeModule* modp, AstVar* varp, const string& name, bool flags,
+                       bool port = false) {
+        AstVar* const outp = new AstVar{varp->fileline(), VVarType::WIRE, name, VFlagLogicPacked{},
+                                        flags ? 2 : 1};
+        if (port) {
+            outp->direction(VDirection::INOUT);
+            outp->declDirection(VDirection::INOUT);
+        }
+        modp->addStmtsp(outp);
+        return outp;
+    }
+    static void connect(AstPin* pinp, AstVar* formalp, AstVar* actualp) {
+        FileLine* const fl = pinp->fileline();
+        auto* const freshp
+            = new AstPin{fl, 0, formalp->name(), new AstVarRef{fl, actualp, VAccess::WRITE}};
+        freshp->modVarp(formalp);
+        pinp->addNextHere(freshp);
+    }
+
+public:
+    explicit TranSupplyStrength(AstNetlist* rootp) {
+        std::vector<AstAssignW*> drivers;
+        rootp->foreach([&](AstAssignW* assignp) {
+            AstStrengthSpec* const strengthp = assignp->strengthSpecp();
+            if (strengthp
+                && (strengthp->strength0() == VStrength::SUPPLY
+                    || strengthp->strength1() == VStrength::SUPPLY)
+                && scalar(assignp->lhsp()))
+                drivers.push_back(assignp);
+        });
+        if (drivers.empty()) return;
+        // A supply can reach a switch terminal without attenuation only via ordinary
+        // connections. Follow whole wire-to-wire ports (23.3.3.7), keeping opposite
+        // sides of switches separate. Expressions and variable ports assign values.
+        Links links;
+        std::unordered_set<AstVar*> switchEnds;
+        rootp->foreach([&](AstTran* gatep) {
+            if (gatep->offp() && !gatep->offp()->isZero()) return;
+            AstVar* const leftp = scalar(gatep->ap());
+            AstVar* const rightp = scalar(gatep->bp());
+            if (leftp == rightp) return;
+            if (leftp) switchEnds.insert(leftp);
+            if (rightp) switchEnds.insert(rightp);
+        });
+        if (switchEnds.empty()) return;
+        std::vector<std::pair<AstPin*, AstVar*>> pins;
+        rootp->foreach([&](AstPin* pinp) {
+            AstVar* const formalp = pinp->modVarp();
+            AstVar* const actualp = scalar(pinp->exprp());
+            // Input-only pins sample the resolved local value. Drive-capable
+            // input nets have already been coerced to inout by V3LinkLValue.
+            if (scalarNet(formalp) && (formalp->isInout() || formalp->direction().isOutput())
+                && actualp) {
+                pins.emplace_back(pinp, actualp);
+                links[formalp].push_back(actualp);
+                links[actualp].push_back(formalp);
+            }
+        });
+        std::unordered_set<AstVar*> seen;
+        std::vector<AstVar*> terminals;
+        // Definition-level reachability may include several instances. Generated
+        // nets are instance-local, and each pin connects only its actual instance.
+        for (AstAssignW* const assignp : drivers) {
+            AstVar* const sourcep = scalar(assignp->lhsp());
+            if (!seen.insert(sourcep).second) continue;
+            std::vector<AstVar*> component{sourcep};
+            bool switched = false;
+            for (size_t i = 0; i < component.size(); ++i) {
+                AstVar* const varp = component[i];
+                switched |= switchEnds.count(varp) != 0;
+                for (AstVar* const nextp : links[varp]) {
+                    if (seen.insert(nextp).second) component.push_back(nextp);
+                }
+            }
+            if (switched) terminals.insert(terminals.end(), component.begin(), component.end());
+        }
+        if (terminals.empty()) return;
+        for (AstVar* const varp : terminals) {
+            AstNodeModule* const modp = findParentModule(varp);
+            const bool port = varp->direction().isAny() && !modp->isTop();
+            m_senses.emplace(varp,
+                             Sense{net(modp, varp, varp->name() + "__VtranLocal", false),
+                                   net(modp, varp, varp->name() + "__VtranSupply", true, port)});
+        }
+        rootp->foreach([&](AstNodeVarRef* refp) {
+            if (!refp->access().isReadOnly()) return;
+            const auto it = m_senses.find(refp->varp());
+            if (it == m_senses.end()) return;
+            refp->varp(it->second.m_readp);
+            if (VN_IS(refp, VarXRef)) refp->name(it->second.m_readp->name());
+            if (AstAssignW* const assignp = VN_CAST(refp->backp(), AssignW)) {
+                if (assignp->rhsp() == refp && VN_IS(refp, VarRef)) {
+                    // An output forwarding this sense must also forward its floating state.
+                    refp->replaceWith(forward(it->second.m_readp));
+                    VL_DO_DANGLING(refp->deleteTree(), refp);
+                }
+            }
+        });
+        for (const auto& pin : pins) {
+            AstPin* const pinp = pin.first;
+            const auto formalIt = m_senses.find(pinp->modVarp());
+            if (formalIt == m_senses.end()) continue;
+            const Sense& actual = m_senses.at(pin.second);
+            connect(pinp, formalIt->second.m_supplyp, actual.m_supplyp);
+        }
+        unsigned id = 0;
+        for (AstAssignW* const assignp : drivers) {
+            AstVar* const varp = scalar(assignp->lhsp());
+            const auto it = m_senses.find(varp);
+            if (it == m_senses.end()) continue;
+            FileLine* const fl = assignp->fileline();
+            AstNodeModule* const modp = findParentModule(assignp);
+            AstVar* const driverp = net(modp, varp, "__VtranDrive" + cvtToStr(id++), false);
+            // Evaluate the source and its continuous-assignment delay only once.
+            AstNode* const delayp = assignp->timingControlp();
+            drive(modp, driverp, assignp->rhsp()->unlinkFrBack(),
+                  delayp ? delayp->unlinkFrBack() : nullptr);
+            AstStrengthSpec* const strengthp = assignp->strengthSpecp()->unlinkFrBack();
+            const bool supplyZero = strengthp->strength0() == VStrength::SUPPLY;
+            const bool supplyOne = strengthp->strength1() == VStrength::SUPPLY;
+            const VStrength low
+                = supplyZero ? VStrength{VStrength::STRONG} : strengthp->strength0();
+            const VStrength high
+                = supplyOne ? VStrength{VStrength::STRONG} : strengthp->strength1();
+            if (low == high) {
+                assignp->rhsp(forward(driverp));
+                assignp->strengthSpecp(new AstStrengthSpec{fl, low, high});
+            } else {
+                // Use a uniform-strength driver for each enabled level; the normal
+                // resolver can combine these with competing strengths at other terminals.
+                const bool driveOne = low == VStrength::HIGHZ;
+                const VStrength primary = driveOne ? high : low;
+                assignp->rhsp(driveLevel(driverp, driveOne));
+                assignp->strengthSpecp(new AstStrengthSpec{fl, primary, primary});
+                if (!driveOne && high != VStrength::HIGHZ) {
+                    AstAssignW* const secondp = drive(modp, varp, driveLevel(driverp, true));
+                    secondp->strengthSpecp(new AstStrengthSpec{fl, high, high});
+                }
+            }
+            drive(modp, it->second.m_supplyp,
+                  new AstCond{fl, new AstNeqCase{fl, floating(fl), read(driverp)},
+                              new AstCond{fl, read(driverp), floating(fl, 2, supplyOne ? 1 : -1),
+                                          floating(fl, 2, supplyZero ? 0 : -1)},
+                              floating(fl, 2)});
+            VL_DO_DANGLING(strengthp->deleteTree(), strengthp);
+        }
+        for (AstVar* const varp : terminals) {
+            const Sense& sense = m_senses.at(varp);
+            AstNodeModule* const modp = findParentModule(varp);
+            FileLine* const fl = varp->fileline();
+            AstAssignW* const biasp
+                = drive(modp, sense.m_supplyp, new AstConst{fl, V3Number{fl, 2, 0}});
+            biasp->strengthSpecp(new AstStrengthSpec{fl, VStrength::PULL, VStrength::PULL});
+            drive(modp, sense.m_readp, forward(varp));
+            // Keep each polarity as a separate drive so equal-strength conflicts
+            // use the ordinary net resolver.
+            for (int level = 0; level < 2; ++level) {
+                AstAssignW* const supplyp
+                    = drive(modp, sense.m_readp,
+                            new AstCond{fl, new AstSel{fl, read(sense.m_supplyp), level, 1},
+                                        bit(fl, level != 0), floating(fl)});
+                supplyp->strengthSpecp(
+                    new AstStrengthSpec{fl, VStrength::SUPPLY, VStrength::SUPPLY});
+            }
+        }
+    }
+};
+
+// Fold unconditional scalar switches into a single resolved net. When a switch
+// connects two formal ports, carry that connection into each instance's actual
+// nets. Feeding one resolved value back as a driver would prevent release.
+class TranNets final {
+    // Offsets are normalized packed bit offsets after width checking.
+    using Bit = std::pair<AstVar*, int>;
+    using Ports = std::vector<std::pair<Bit, Bit>>;
+    using Aliases = std::map<Bit, Bit>;
+    std::unordered_map<AstNodeModule*, Ports> m_ports;
+    Aliases m_representative;  // Parent of each merged bit in the current module
+    Aliases m_hierAliases;  // Final representatives used to rewrite hierarchical references
+    std::vector<Bit> m_order;  // Merged bits in connection order
+
+    Bit representative(Bit bit) const {
+        while (true) {
+            const auto it = m_representative.find(bit);
+            if (it == m_representative.end()) return bit;
+            bit = it->second;
+        }
+    }
+    static Bit terminal(AstNodeExpr* exprp, int index) {
+        if (!exprp || index < 0 || index >= exprp->width()) return {};
+        if (AstSel* const selp = VN_CAST(exprp, Sel)) {
+            if (!VN_IS(selp->lsbp(), Const)) return {};
+            return terminal(selp->fromp(), index + selp->lsbConst());
+        }
+        if (AstConcat* const catp = VN_CAST(exprp, Concat)) {
+            const int split = catp->rhsp()->width();
+            return index < split ? terminal(catp->rhsp(), index)
+                                 : terminal(catp->lhsp(), index - split);
+        }
+        const AstVarRef* const refp = VN_CAST(exprp, VarRef);
+        if (!refp) return {};
+        AstVar* const varp = refp->varp();
+        const VVarType type = varp->varType();
+        if (type.isPlainNet()) { return {varp, index}; }
+        return {};
+    }
+    void connect(AstNode* nodep, Bit left, Bit right) {
+        if (!left.first || !right.first) {
+            nodep->v3warn(E_UNSUPPORTED,
+                          "Unsupported: tran connection requires statically selected wire nets");
+            return;
+        }
+        left = representative(left);
+        right = representative(right);
+        if (left == right) return;
+        if ((!left.first->isIO() && right.first->isIO())
+            || (left.first->isIO() == right.first->isIO()
+                && std::make_pair(left.first->name(), left.second)
+                       > std::make_pair(right.first->name(), right.second))) {
+            std::swap(left, right);
+        }
+        m_representative.emplace(right, left);
+        m_order.push_back(right);
+    }
+    static AstNodeExpr* sliceRef(AstNodeVarRef* refp, Bit bit, int width) {
+        AstNodeVarRef* const newp = refp->cloneTree(false);
+        newp->varp(bit.first);
+        if (AstVarXRef* const xrefp = VN_CAST(newp, VarXRef)) xrefp->name(bit.first->name());
+        if (bit.second == 0 && width == bit.first->width()) return newp;
+        return new AstSel{refp->fileline(), newp, bit.second, width};
+    }
+    static void rewriteRef(AstNodeVarRef* refp, const Aliases& aliases) {
+        AstVar* const varp = refp->varp();
+        if (!varp) return;
+        const auto first = aliases.lower_bound({varp, 0});
+        if (first == aliases.end() || first->first.first != varp) return;
+        AstNodeExpr* oldp = refp;
+        int start = 0;
+        int end = varp->width();
+        if (AstSel* const selp = VN_CAST(refp->backp(), Sel)) {
+            if (selp->fromp() == refp && VN_IS(selp->lsbp(), Const) && selp->lsbConst() >= 0
+                && selp->msbConst() < end) {
+                oldp = selp;
+                start = selp->lsbConst();
+                end = start + selp->widthConst();
+            }
+        }
+        auto lookup = [&](int index) {
+            const Bit bit{varp, index};
+            const auto it = aliases.find(bit);
+            return it == aliases.end() ? bit : it->second;
+        };
+        // Keep adjacent bits of the same net as one select on reads and writes.
+        AstNodeExpr* resultp = nullptr;
+        for (int index = start; index < end;) {
+            const Bit bit = lookup(index);
+            int width = 1;
+            while (index + width < end
+                   && lookup(index + width) == Bit{bit.first, bit.second + width})
+                ++width;
+            AstNodeExpr* const slicep = sliceRef(refp, bit, width);
+            resultp = resultp ? new AstConcat{refp->fileline(), slicep, resultp} : slicep;
+            index += width;
+        }
+        resultp->dtypeFrom(oldp);
+        oldp->replaceWith(resultp);
+        VL_DO_DANGLING(oldp->deleteTree(), oldp);
+    }
+    void collapse(AstNodeModule* modp) {
+        std::vector<AstTran*> gates;
+        modp->foreach([&](AstTran* gatep) {
+            if (!gatep->offp() || gatep->offp()->isZero()) {
+                connect(gatep, terminal(gatep->ap(), 0), terminal(gatep->bp(), 0));
+            } else if (!gatep->offp()->isOne()) {
+                gatep->v3warn(E_UNSUPPORTED, "Unsupported: tranif0 with a variable control");
+            }
+            gates.push_back(gatep);
+        });
+        for (AstTran* gatep : gates) VL_DO_DANGLING(gatep->unlinkFrBack()->deleteTree(), gatep);
+        modp->foreach([&](AstCell* cellp) {
+            const auto it = m_ports.find(cellp->modp());
+            if (it == m_ports.end()) return;
+            std::unordered_map<AstVar*, AstPin*> pins;
+            for (AstPin* const pinp : cellp->pinspList()) pins.emplace(pinp->modVarp(), pinp);
+            const auto actual = [&](AstVar* formalp) -> AstNodeExpr* {
+                AstPin*& pinp = pins[formalp];
+                if (!pinp) {
+                    pinp = new AstPin{cellp->fileline(), formalp->pinNum(), formalp->name(),
+                                      nullptr};
+                    pinp->modVarp(formalp);
+                    cellp->addPinsp(pinp);
+                }
+                if (!pinp->exprp()) {
+                    // An open switch terminal still participates in the child circuit. Give
+                    // each instance its own floating net for drivers returning through it.
+                    FileLine* const flp = pinp->fileline();
+                    AstVar* const wirep
+                        = new AstVar{flp, VVarType::WIRE,
+                                     "__VtranOpen__" + cellp->name() + "__" + formalp->name(),
+                                     formalp->dtypep()};
+                    cellp->addNextHere(wirep);
+                    pinp->exprp(new AstVarRef{flp, wirep, VAccess::WRITE});
+                }
+                return VN_CAST(pinp->exprp(), NodeExpr);
+            };
+            for (const auto& pair : it->second) {
+                AstNodeExpr* const leftp = actual(pair.first.first);
+                AstNodeExpr* const rightp = actual(pair.second.first);
+                connect(cellp, terminal(leftp, pair.first.second),
+                        terminal(rightp, pair.second.second));
+            }
+        });
+        if (m_order.empty()) return;
+        Aliases aliases;
+        std::unordered_set<AstVar*> affected;
+        for (const Bit& bit : m_order) {
+            aliases.emplace(bit, representative(bit));
+            affected.insert(bit.first);
+        }
+        // Work on a snapshot so replacement references are not rewritten again.
+        std::vector<AstVarRef*> refs;
+        modp->foreach([&](AstVarRef* refp) {
+            if (affected.count(refp->varp())) refs.push_back(refp);
+        });
+        for (AstVarRef* refp : refs) rewriteRef(refp, aliases);
+        for (const Bit& bit : m_order) {
+            const Bit target = aliases.at(bit);
+            m_hierAliases.emplace(bit, target);
+            AstVar* const aliasp = bit.first;
+            if (aliasp->isIO()) {
+                if (modp->isTop()) {
+                    aliasp->v3warn(E_UNSUPPORTED,
+                                   "Unsupported: tran between external model ports");
+                }
+                m_ports[modp].emplace_back(bit, target);
+            } else {
+                FileLine* const fl = aliasp->fileline();
+                auto makeBit = [&](Bit which, VAccess access) -> AstNodeExpr* {
+                    AstNodeExpr* const refp = new AstVarRef{fl, which.first, access};
+                    if (which.first->width() == 1) return refp;
+                    return new AstSel{fl, refp, which.second, 1};
+                };
+                modp->addStmtsp(new AstAlways{new AstAssignW{fl, makeBit(bit, VAccess::WRITE),
+                                                             makeBit(target, VAccess::READ)}});
+            }
+        }
+        m_representative.clear();
+        m_order.clear();
+    }
+
+public:
+    explicit TranNets(AstNetlist* rootp) {
+        if (!rootp->exists([](const AstTran*) { return true; })) return;
+        TranSupplyStrength{rootp};
+        std::vector<AstNodeModule*> modules;
+        for (AstNodeModule* const modp : rootp->modulespList()) modules.push_back(modp);
+        for (auto it = modules.rbegin(); it != modules.rend(); ++it) collapse(*it);
+        std::vector<AstVarXRef*> refs;
+        rootp->foreach([&](AstVarXRef* refp) {
+            const auto it = m_hierAliases.lower_bound({refp->varp(), 0});
+            if (it != m_hierAliases.end() && it->first.first == refp->varp()) refs.push_back(refp);
+        });
+        for (AstVarXRef* refp : refs) rewriteRef(refp, m_hierAliases);
+    }
+};
+
 // Tristate class functions
 
 // A two-state value is always driven. These four-state operators can produce
@@ -2843,6 +3264,7 @@ bool V3Tristate::isDrivenResult(const AstNodeExpr* exprp) {
 
 void V3Tristate::tristateAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
+    { TranNets{nodep}; }
     { TristateVisitor{nodep}; }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("tristate", 0, dumpTreeEitherLevel() >= 3);
 }

@@ -2498,6 +2498,7 @@ public:
     }
     bool isWor() const { return (m_e == TRIOR); }
     bool isWiredNet() const { return (m_e == TRIOR || m_e == TRIAND); }
+    bool isPlainNet() const { return (m_e == WIRE || m_e == TRIWIRE || m_e == PORT); }
     bool isWireNet() const { return (m_e == WIRE); }
     bool isPort() const { return (m_e == PORT); }
     bool isContAssignable() const {  // In Verilog, always ok in SystemVerilog

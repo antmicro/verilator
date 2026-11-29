@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_gate_tran_ports_unsup.v:7:36: Unsupported: tran between external model ports
+    7 | module t (inout wire a, inout wire b);
+      |                                    ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

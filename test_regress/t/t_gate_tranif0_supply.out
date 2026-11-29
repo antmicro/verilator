@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_gate_tranif0_supply.v:5:11: Unsupported: tranif0 with a variable control
+                                                  : ... note: In instance 't.pair1.leaf'
+    5 |   tranif0 gate(a,b,control_net);
+      |           ^~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

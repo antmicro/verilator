@@ -121,6 +121,9 @@ class V3HierInputWriter final {
 public:
     explicit V3HierInputWriter(std::ostream* osp)
         : m_os{*osp} {}
+    void writeBindOrigin(const string& origin) {
+        m_os << "--hierarchical-bind-origin " << origin << "\n";
+    }
     void writeFileLib(const string& prefix, const VFileLibName& file) {
         if (file.libname() != m_libname) {
             m_libname = file.libname();
@@ -136,6 +139,7 @@ public:
 
 static void V3HierWriteCommonInputs(const V3HierBlock* hblockp, V3HierInputWriter& writer,
                                     bool forMkJson) {
+    for (const string& origin : v3Global.opt.hierBindOrigins()) { writer.writeBindOrigin(origin); }
     const string topModuleFile = hblockp ? hblockp->vFileIfNecessary() : "";
     if (!forMkJson) {
         for (const VFileLibName& vfile : v3Global.opt.vFiles()) writer.writeFileLib("", vfile);

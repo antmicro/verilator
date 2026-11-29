@@ -584,18 +584,35 @@ public:
     string name() const override VL_MT_STABLE { return m_name; }  // * = Bind Target name
     void name(const string& name) override { m_name = name; }
 };
+class AstBindOrigin final : public AstNode {
+    // From V3LinkCells to V3Param. A surviving generated directive enables its bound cells.
+    int m_origin;
+    string m_hierKey;  // Source identity passed to hierarchical subruns when selected
+public:
+    AstBindOrigin(FileLine* fl, int origin, const string& hierKey)
+        : ASTGEN_SUPER_BindOrigin(fl)
+        , m_origin{origin}
+        , m_hierKey{hierKey} {}
+    ASTGEN_MEMBERS_AstBindOrigin;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    int origin() const { return m_origin; }
+    const string& hierKey() const { return m_hierKey; }
+};
 class AstBindTarget final : public AstNode {
     // From V3LinkCells to V3Param. At least one of these paths must survive elaboration.
     string m_leafName;
     int m_first;  // First candidate bind path ID, inclusive
     int m_last;  // Last candidate bind path ID, inclusive
     std::vector<int> m_effects;  // Declaration installed by each candidate, in path order
+    int m_origin;  // Nonzero when a generate in another module selects this directive
 public:
-    AstBindTarget(FileLine* fl, const string& leafName, int first, int last)
+    AstBindTarget(FileLine* fl, const string& leafName, int first, int last, int origin = 0)
         : ASTGEN_SUPER_BindTarget(fl)
         , m_leafName{leafName}
         , m_first{first}
-        , m_last{last} {}
+        , m_last{last}
+        , m_origin{origin} {}
     ASTGEN_MEMBERS_AstBindTarget;
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
@@ -604,6 +621,7 @@ public:
     const std::vector<int>& effects() const { return m_effects; }
     int first() const { return m_first; }
     int last() const { return m_last; }
+    int origin() const { return m_origin; }
 };
 class AstCFunc final : public AstNode {
     // C++ function
@@ -3547,6 +3565,7 @@ class AstGenIf final : public AstNodeGen {
     // @astgen op1 := condp : AstNodeExpr
     // @astgen op2 := thensp : List[AstNode]
     // @astgen op3 := elsesp : List[AstNode]
+    int m_bindOrigin = 0;  // Generate-selected directive in another module
 public:
     AstGenIf(FileLine* fl, AstNodeExpr* condp, AstNode* thensp, AstNode* elsesp)
         : ASTGEN_SUPER_GenIf(fl) {
@@ -3555,6 +3574,10 @@ public:
         this->addElsesp(elsesp);
     }
     ASTGEN_MEMBERS_AstGenIf;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    int bindOrigin() const { return m_bindOrigin; }
+    void bindOrigin(int id) { m_bindOrigin = id; }
 };
 
 // === AstNodeModule ===

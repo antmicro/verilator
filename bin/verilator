@@ -487,6 +487,7 @@ detailed descriptions of these arguments.
     --getenv <var>              Get environment variable with defaults
     --help                      Show this help
     --hierarchical              Enable hierarchical Verilation
+    --hierarchical-bind-origin <key>  Internal use only for --hierarchical
     --hierarchical-block <block>  Internal use only for --hierarchical
     --hierarchical-child <block>  Internal use only for --hierarchical
     --hierarchical-coerced-input <port>  Internal use only for --hierarchical

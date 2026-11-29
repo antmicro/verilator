@@ -1256,6 +1256,11 @@ Summary:
    :option:`/*verilator&32;hier_block*/` metacomment is ignored. See
    :ref:`Hierarchical Verilation`.
 
+.. option:: --hierarchical-bind-origin <key>
+
+   Internal use only, for :vlopt:`--hierarchical`. Identifies a generated bind
+   directive selected during elaboration of the full design.
+
 .. option:: --hierarchical-block <block>
 
    Internal use only, for :vlopt:`--hierarchical`.

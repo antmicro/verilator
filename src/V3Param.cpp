@@ -3283,10 +3283,11 @@ public:
 class ParamState final {
 public:
     // STATE - across all visitors
-    std::map<const AstNodeModule*, std::vector<AstBindTarget*>> m_bindTargets;
     std::vector<AstClass*> m_paramClasses;  // Parameterized classes
     std::vector<AstDot*> m_dots;  // Dot references to process
+    std::map<const AstNodeModule*, std::vector<AstBindTarget*>> m_bindTargets;
     BindMatches m_bindMatches;  // Selected terminal paths on elaborated instances
+    std::set<int> m_globalBindOrigins;  // Bind directives selected in any elaborated module
     // Work queue keyed by (!isIface, level) so interfaces are always processed
     // before non-interfaces.  This ensures interface clones have their types
     // properly widthed before any module that references those types.
@@ -3320,6 +3321,14 @@ class ParamVisitor final : public VNVisitor {
     using VarsByName = std::unordered_map<std::string, AstVar*>;
     // Persists across modules; one specialized interface clone serves every module bound to it
     std::unordered_map<const AstNodeModule*, VarsByName> m_ifaceParams;
+
+    // A bind may target a module elaborated before the generate containing its directive.
+    struct PendingBind final {
+        AstNodeModule* modp;
+        AstGenIf* ifp;
+        string generateHierName;
+    };
+    std::vector<PendingBind> m_pendingBinds;
 
     // STATE - for current visit position (use VL_RESTORER)
     AstNodeModule* m_modp = nullptr;  // Module iterating
@@ -3379,7 +3388,7 @@ class ParamVisitor final : public VNVisitor {
             }
         }
     }
-    void processWorkQ() {
+    void processWorkQ(bool finishBinds = false) {
         UASSERT(!m_iterateModule, "Should not nest");
         std::multimap<ParamState::WQKey, AstNodeModule*> workQueue;
         m_generateHierName = "";
@@ -3392,18 +3401,30 @@ class ParamVisitor final : public VNVisitor {
                 m_state.m_workQueueNext.emplace(ParamState::WQKey{true, classp->level()}, classp);
             }
             if (workQueue.empty()) std::swap(workQueue, m_state.m_workQueueNext);
-            if (workQueue.empty()) break;
-
-            const auto itm = workQueue.cbegin();
-            AstNodeModule* const modp = itm->second;
-            workQueue.erase(itm);
+            PendingBind bind{};
+            AstNodeModule* modp;
+            if (!workQueue.empty()) {
+                const auto itm = workQueue.cbegin();
+                modp = itm->second;
+                workQueue.erase(itm);
+            } else {
+                if (!finishBinds || m_pendingBinds.empty()) break;
+                const auto it = std::find_if(
+                    m_pendingBinds.begin(), m_pendingBinds.end(), [&](const PendingBind& entry) {
+                        return m_state.m_globalBindOrigins.count(entry.ifp->bindOrigin());
+                    });
+                if (it == m_pendingBinds.end()) break;
+                bind = *it;
+                m_pendingBinds.erase(it);
+                modp = bind.modp;
+            }
             m_processor.visitModp(modp);
             // Starting a new module, so what was learned about the last one no longer holds.
             v3Global.rootp()->clearContainingModules();
 
             // Process once; note user2 will be cleared on specialization, so we will do the
             // specialized module if needed
-            if (!modp->user2SetOnce()) {
+            if (bind.ifp || !modp->user2SetOnce()) {
                 UINFO(9, "processWorkQ module begin mod='"
                              << modp->name() << "' orig='" << modp->origName() << "'"
                              << " someInstanceName='" << modp->someInstanceName() << "'"
@@ -3424,9 +3445,18 @@ class ParamVisitor final : public VNVisitor {
                     VL_RESTORER(m_modIfaceRefsDone);
                     m_modp = modp;
                     m_modIfaceRefsDone = false;
-                    iterateDefParams(modp->stmtsp());
-                    iterateChildren(modp);
-                    selectBindPins(modp);
+                    if (bind.ifp) {
+                        VL_RESTORER_COPY(m_generateHierName);
+                        m_generateHierName = bind.generateHierName;
+                        iterateAndNextNull(bind.ifp->thensp());
+                        AstNode* const cellsp = bind.ifp->thensp()->unlinkFrBackWithNext();
+                        bind.ifp->replaceWith(cellsp);
+                        bind.ifp->deleteTree();
+                    } else {
+                        iterateDefParams(modp->stmtsp());
+                        iterateChildren(modp);
+                        selectBindPins(modp);
+                    }
                 }
             }
 
@@ -4033,6 +4063,11 @@ class ParamVisitor final : public VNVisitor {
     }
 
     // Make sure all parameters are constantified
+    void visit(AstBindOrigin* nodep) override {
+        m_state.m_globalBindOrigins.insert(nodep->origin());
+        if (!nodep->hierKey().empty()) v3Global.opt.addHierBindOrigin(nodep->hierKey());
+        VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+    }
     void visit(AstBindTarget* nodep) override {
         if (!nodep->user2SetOnce()) m_state.m_bindTargets[m_modp].push_back(nodep);
     }
@@ -4342,6 +4377,10 @@ class ParamVisitor final : public VNVisitor {
                                                   // NOT recurse the body.
         V3Const::constifyGenerateParamsEdit(nodep->condp());  // condp may change
         if (const AstConst* const constp = VN_CAST(nodep->condp(), Const)) {
+            if (nodep->bindOrigin() && !constp->isZero()) {
+                m_pendingBinds.push_back({m_modp, nodep, m_generateHierName});
+                return;
+            }
             if (AstNode* const keepp = (constp->isZero() ? nodep->elsesp() : nodep->thensp())) {
                 keepp->unlinkFrBackWithNext();
                 nodep->replaceWith(keepp);
@@ -4482,6 +4521,12 @@ public:
 
         // Relies on modules already being in top-down-order
         iterate(netlistp);
+        if (!m_pendingBinds.empty()) {
+            // Sources and targets may be in unrelated branches. Once ordinary instances
+            // are elaborated, specialize bound children of selected directives normally.
+            processWorkQ(true);
+            for (const PendingBind& bind : m_pendingBinds) bind.ifp->unlinkFrBack()->deleteTree();
+        }
     }
     ~ParamVisitor() override = default;
     ParamProcessor& processor() { return m_processor; }
@@ -4716,6 +4761,8 @@ void ParamTop::checkBindTargets(AstNetlist* rootp) const {
         const auto targets = m_state.m_bindTargets.find(modp);
         if (targets == m_state.m_bindTargets.end()) continue;
         for (const AstBindTarget* const targetp : targets->second) {
+            if (targetp->origin() && !m_state.m_globalBindOrigins.count(targetp->origin()))
+                continue;
             bool found = false;
             for (int num = targetp->first(); num <= targetp->last() && !found; ++num) {
                 const std::string name = "__Vbind" + cvtToStr(num);

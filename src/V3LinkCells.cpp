@@ -29,6 +29,7 @@
 
 #include "V3Control.h"
 #include "V3Graph.h"
+#include "V3Os.h"
 #include "V3Param.h"
 #include "V3Parse.h"
 #include "V3Stats.h"
@@ -730,8 +731,9 @@ class LinkCellsVisitor final : public VNVisitor {
         cellp->addParamsp(pinp);
         return pinp;
     }
-    using BindEffects = std::map<AstNodeModule*, int>;
-    void bindApply(AstBind* nodep, AstNode* targetp, const BindWalk& walk, int origin) {
+    using BindEffects = std::map<std::pair<AstNodeModule*, bool>, int>;
+    void bindApply(AstBind* nodep, AstNode* targetp, const BindWalk& walk, int origin,
+                   int globalOrigin) {
         FileLine* const fl = nodep->fileline();
         const int path = ++m_bindNum;
         const std::string activeName = "__Vbind" + cvtToStr(path);
@@ -777,7 +779,10 @@ class LinkCellsVisitor final : public VNVisitor {
         // A directive can reach several instances of this module. Only share its own
         // cells: independently written declarations may have different names or bindings.
         for (BindBound& bound : m_bindBounds[targetModp]) {
-            if (bound.targetp != targetp || bound.targetps.count(walk.back().cellp)) { continue; }
+            if (bound.ifp->bindOrigin() != globalOrigin || bound.targetp != targetp
+                || bound.targetps.count(walk.back().cellp)) {
+                continue;
+            }
             bound.ifp->condp(new AstLogOr{fl, bound.ifp->condp()->unlinkFrBack(),
                                           new AstParseRef{fl, activeName}});
             bound.targetps.insert(walk.back().cellp);
@@ -785,12 +790,24 @@ class LinkCellsVisitor final : public VNVisitor {
         }
         AstGenIf* const ifp = new AstGenIf{fl, new AstParseRef{fl, activeName},
                                            nodep->cellsp()->cloneTree(true), nullptr};
+        ifp->bindOrigin(globalOrigin);
         // The AstBind is deleted after this visitor
         m_bindBounds[targetModp].push_back({ifp, targetp, {walk.back().cellp}});
         targetModp->addStmtsp(ifp);
         VL_RESTORER(m_modp);
         m_modp = targetModp;
         iterateAndNextNull(ifp->thensp());
+    }
+
+    // A partition may no longer contain the module that selected this directive.
+    // Identify its source independently of the order in which subruns read modules.
+    string hierBindKey(const AstBind* nodep) const {
+        string key = m_modp->libname() + ":" + m_modp->origName() + ":" + nodep->cellsp()->name();
+        for (const FileLine* fl = nodep->fileline(); fl; fl = fl->parent()) {
+            key += ":" + V3Os::filenameRealPath(fl->filename()) + ":" + cvtToStr(fl->firstLineno())
+                   + ":" + cvtToStr(fl->firstColumn());
+        }
+        return VHashSha512{key}.digestSymbol24();
     }
 
     void bindTarget(AstBind* nodep, AstNode* pathp, BindEffects& effects) {
@@ -824,37 +841,56 @@ class LinkCellsVisitor final : public VNVisitor {
                         walks.end());
         }
         const bool moduleTarget = comps.size() == 1 && !comps[0].selp && nodep->name().empty();
+        bool generated = false;
+        for (AstNode* pp = nodep->aboveLoopp(); pp != m_modp; pp = pp->aboveLoopp()) {
+            if (VN_IS(pp, NodeGen)) {
+                generated = true;
+                break;
+            }
+        }
+        int globalOrigin = 0;
+        bool selectedInPlan = false;
+        if (generated
+            && ((!walks.empty() && rootModp != m_modp) || (walks.empty() && moduleTarget))) {
+            globalOrigin = ++m_bindNum;
+            FileLine* const fl = nodep->fileline();
+            if (!v3Global.opt.hierBlocks().empty()) {
+                selectedInPlan = v3Global.opt.hierBindOrigins().count(hierBindKey(nodep));
+            } else {
+                const string key = v3Global.opt.hierarchical() ? hierBindKey(nodep) : "";
+                nodep->addNextHere(new AstBindOrigin{fl, globalOrigin, key});
+            }
+        }
         if (!walks.empty() || !moduleTarget) {
             if (!walks.empty()) {
                 // V3Param checks that an instance is the target after the generates
                 AstBindTarget* const targetp
                     = new AstBindTarget{nodep->fileline(), comps.back().name, m_bindNum + 1,
-                                        static_cast<int>(m_bindNum + walks.size())};
-                // Keep the validation marker beside the directive when a generate decides
-                // whether it exists. Its first target pin is enabled in that source flavor only.
-                int origin = 0;
-                if (rootModp == m_modp) {
-                    for (AstNode* pp = nodep->aboveLoopp(); pp != m_modp; pp = pp->aboveLoopp()) {
-                        if (VN_IS(pp, NodeGen)) {
-                            origin = m_bindNum + 1;
-                            break;
-                        }
-                    }
-                }
+                                        static_cast<int>(m_bindNum + walks.size()), globalOrigin};
+                // Keep the marker beside a directive selected locally by a generate.
+                const int origin = generated && !globalOrigin ? m_bindNum + 1 : 0;
                 if (origin) {
                     nodep->addNextHere(targetp);
                 } else {
                     rootModp->addStmtsp(targetp);
                 }
                 for (const BindWalk& bindWalk : walks) {
-                    targetp->addEffect(
-                        effects.emplace(bindWalk.back().modp, m_bindNum + 1).first->second);
-                    bindApply(nodep, pathp, bindWalk, origin);
+                    // Relative and external generated directives can be selected in different
+                    // scopes.
+                    const auto key = std::make_pair(bindWalk.back().modp, globalOrigin != 0);
+                    targetp->addEffect(effects.emplace(key, m_bindNum + 1).first->second);
+                    bindApply(nodep, pathp, bindWalk, origin, selectedInPlan ? 0 : globalOrigin);
                 }
             } else if (m_bindArray) {
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: bind to an element of a multidimensional instance"
                               " array");
+            } else if (generated) {
+                // An unselected hierarchy need not contain this target. There is no
+                // candidate path, so the marker diagnoses it if its generate is selected.
+                const int id = ++m_bindNum;
+                nodep->addNextHere(
+                    new AstBindTarget{nodep->fileline(), comps.back().name, id, id});
             } else {
                 nodep->v3error("Cannot resolve hierarchical bind target");
             }
@@ -871,7 +907,15 @@ class LinkCellsVisitor final : public VNVisitor {
             m_modp = modp;
             m_fromBind = true;
             // Important that this adds to end, as next iterate assumes does all cells
-            modp->addStmtsp(cellsp);
+            if (globalOrigin) {
+                FileLine* const fl = nodep->fileline();
+                AstGenIf* const ifp
+                    = new AstGenIf{fl, new AstConst{fl, AstConst::BitTrue{}}, cellsp, nullptr};
+                ifp->bindOrigin(selectedInPlan ? 0 : globalOrigin);
+                modp->addStmtsp(ifp);
+            } else {
+                modp->addStmtsp(cellsp);
+            }
             iterateAndNextNull(cellsp);
         }
     }

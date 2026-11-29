@@ -35,7 +35,7 @@ def printfll():
 
 def cstr():
     files = "src/*.c* src/*.h include/*.c* include/*.h examples/*/*.c* test_regress/t/*.c* test_regress/t/*.h"
-    cmd = "cd " + test.root + " && grep -n -P 'c_str|begin|end' " + files + " | sort"
+    cmd = "cd " + test.root + " && grep -n -E 'c_str|begin|end' " + files + " | sort"
     grep = test.run_capture(cmd, check=False)
     names = {}
     for line in grep.splitlines():
@@ -52,7 +52,7 @@ def cstr():
 def vsnprintf():
     # Note do not do test_regress, as VPI files need to compile without verilatedos.h
     files = "src/*.c* src/*.h include/*.c* include/*.h examples/*/*.c*"
-    cmd = "cd " + test.root + " && grep -n -P '(snprintf|vsnprintf)' " + files + " | sort"
+    cmd = "cd " + test.root + " && grep -n -E '(snprintf|vsnprintf)' " + files + " | sort"
     grep = test.run_capture(cmd, check=False)
     names = {}
     for line in grep.splitlines():
@@ -68,7 +68,7 @@ def vsnprintf():
 def final():
     # Note do not do test_regress, as VPI files need to compile without verilatedos.h
     files = "src/*.c* src/*.h include/*.c* include/*.h"
-    cmd = "cd " + test.root + " && grep -n -P '(class|struct)' " + files + " | sort"
+    cmd = "cd " + test.root + " && grep -n -E '(class|struct)' " + files + " | sort"
     grep = test.run_capture(cmd, check=False)
     names = {}
     for line in grep.splitlines():

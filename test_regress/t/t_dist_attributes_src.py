@@ -31,12 +31,13 @@ if not os.path.exists(test.root + "/src/obj_dbg/compile_commands.json"):
 if not have_clang_check():
     test.skip("No libclang installed")
 
-# some of the files are only used in Verilation
-# and are only in "include" folder
+# VlcMain includes VlcTop.cpp. V3Const is compiled from its generated source.
 srcfiles = test.glob_some(test.root +
                           "/src/*.cpp") + test.glob_some(test.root +
                                                          "/src/obj_dbg/V3Const__gen.cpp")
-srcfiles = [f for f in srcfiles if re.search(r'\/(V3Const|Vlc\w*|\w*_test|\w*_sc|\w*.yy).cpp$', f)]
+srcfiles = [
+    f for f in srcfiles if re.search(r'/(V3Const__gen|VlcMain|\w*_test|\w*_sc|\w*\.yy)\.cpp$', f)
+]
 srcfiles_str = " ".join(srcfiles)
 
 test.run(logfile=test.run_log_filename,

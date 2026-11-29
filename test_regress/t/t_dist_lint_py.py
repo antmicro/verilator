@@ -18,4 +18,16 @@ if not os.path.exists(test.root + "/.git"):
 
 test.run(cmd=["cd " + test.root + " && " + os.environ["MAKE"] + " lint-py"])
 
+# The make target must report an earlier type error even when its last file passes.
+bad = test.obj_dir + "/bad_annotation.py"
+good = test.obj_dir + "/good_annotation.py"
+test.write_wholefile(bad, '# mypy\nvalue: int = "wrong"\n')
+test.write_wholefile(good, '# mypy\nvalue: int = 1\n')
+programs = " ".join(os.path.relpath(path, test.root) for path in (bad, good))
+test.run(cmd=[f'cd "{test.root}" && {os.environ["MAKE"]} lint-py-mypy PY_PROGRAMS="{programs}"'],
+         logfile=test.run_log_filename,
+         fails='any')
+test.file_grep(test.run_log_filename, r'bad_annotation.py:2: error:')
+test.file_grep(test.run_log_filename, r'mypy .*good_annotation.py')
+
 test.passes()

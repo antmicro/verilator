@@ -77,4 +77,12 @@ test.run(
 
 test.files_identical(test.run_log_filename, test.golden_filename)
 
+invalid_source = test.obj_dir + "/invalid.cpp"
+invalid_log = test.obj_dir + "/invalid.log"
+test.write_wholefile(invalid_source, "int missing_initializer = ;\n")
+test.run(cmd=["python3", aroot + "/nodist/clang_check_attributes", "--jobs=1", invalid_source],
+         logfile=invalid_log,
+         fails=True)
+test.file_grep(invalid_log, r'%Error: parsing failed: .*invalid\.cpp')
+
 test.passes()

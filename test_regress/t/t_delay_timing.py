@@ -12,8 +12,10 @@ import vltest_bootstrap
 test.scenarios('simulator')
 test.top_filename = "t/t_delay.v"
 
-test.compile(verilator_flags2=['--binary -Wno-ZERODLY'])
+test.compile(verilator_flags2=[
+    "--binary --top-module t_timing_clock", "t/t_timing_clock.v", "-Wno-ZERODLY"
+])
 
-test.execute()
+test.execute(check_finished=True)
 
 test.passes()

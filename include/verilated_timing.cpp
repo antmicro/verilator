@@ -130,7 +130,8 @@ void VlDelayScheduler::resume() {
         m_zeroDelayesSwap.clear();
         return;
     }
-    bool resumed = false;
+    // Processes resumed in Inactive may have written a design signal.
+    bool resumed = std::exchange(m_activePending, false);
 
     while (!m_queue.empty() && (m_queue.cbegin()->first == m_context.time())) {
         VlCoroutineHandle handle = std::move(m_queue.begin()->second);
@@ -157,6 +158,7 @@ void VlDelayScheduler::resumeZeroDelay() {
         m_zeroDelayesSwap.clear();
         return;
     }
+    m_activePending |= !m_zeroDelayed.empty();
     m_zeroDelayesSwap.swap(m_zeroDelayed);
     for (VlCoroutineHandle& handle : m_zeroDelayesSwap) handle.resume();
     m_zeroDelayesSwap.clear();

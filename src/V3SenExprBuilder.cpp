@@ -57,7 +57,7 @@ bool SenExprBuilder::isNullableRef(const AstNodeExpr* const refp) {
     return VN_IS(dtypep, ClassRefDType) || (ifaceDtypep && ifaceDtypep->isVirtual());
 }
 
-std::vector<const AstNodeExpr*> SenExprBuilder::nullableBases(const AstNodeExpr* exprp) {
+std::vector<const AstNodeExpr*> SenExprBuilder::nullableBases(const AstNode* exprp) {
     std::vector<const AstNodeExpr*> bases;
     exprp->foreach([&](const AstNode* nodep) {
         const AstNodeExpr* fromp = nullptr;
@@ -125,7 +125,7 @@ AstNodeExpr* SenExprBuilder::wrapExprWithNullChecks(FileLine* flp, AstNodeExpr* 
     return condp;
 }
 
-AstNodeExpr* SenExprBuilder::getCurr(AstNodeExpr* exprp) {
+AstNodeExpr* SenExprBuilder::getCurr(AstNodeExpr* exprp, bool predicate) {
     // For simple expressions like varrefs or selects, just use them directly
     if (isSimpleExpr(exprp)) return exprp->cloneTree(false);
 
@@ -140,10 +140,13 @@ AstNodeExpr* SenExprBuilder::getCurr(AstNodeExpr* exprp) {
 
     // Add pre update if it does not exist yet in this round
     if (m_hasPreUpdate.emplace(*currp).second) {
-        m_results.m_preUpdates.push_back(wrapStmtWithNullChecks(
-            flp,
-            new AstAssign{flp, new AstVarRef{flp, currp, VAccess::WRITE}, exprp->cloneTree(false)},
-            bases));
+        AstNodeExpr* valuep = exprp->cloneTree(false);
+        const bool sequenced = predicate && VN_IS(exprp, ExprStmt) && !bases.empty();
+        if (sequenced) valuep = guardExpr(valuep);
+        AstNodeStmt* updatep
+            = new AstAssign{flp, new AstVarRef{flp, currp, VAccess::WRITE}, valuep};
+        if (!sequenced) updatep = wrapStmtWithNullChecks(flp, updatep, bases);
+        m_results.m_preUpdates.push_back(updatep);
     }
     return new AstVarRef{flp, currp, VAccess::READ};
 }
@@ -272,8 +275,7 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
                            1};
         return {new AstLogAnd{flp, notFinishp, firedp}, false};
     }
-    case VEdgeType::ET_TRUE:  //
-        return {currp(), false};
+    case VEdgeType::ET_TRUE: return {getCurr(senp, /* predicate: */ true), false};
     default:  // LCOV_EXCL_START
         senItemp->v3fatalSrc("Unknown edge type");
         return {nullptr, false};
@@ -303,6 +305,29 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::build(const AstSenTree* senTreep) 
 }
 
 AstNodeExpr* SenExprBuilder::guardExpr(AstNodeExpr* exprp) {
+    if (AstExprStmt* const seqp = VN_CAST(exprp, ExprStmt)) {
+        // A lowered call writes its result temporary before the next statement
+        // or final expression reads it. Guard each step at its point of use.
+        if (nullableBases(seqp).empty()) return seqp;
+        FileLine* const flp = seqp->fileline();
+        AstNodeExpr* resultp = guardExpr(seqp->resultp()->unlinkFrBack());
+        std::vector<AstNodeStmt*> stmts;
+        while (AstNodeStmt* const stmtp = seqp->stmtsp()) {
+            stmts.push_back(stmtp->unlinkFrBack());
+        }
+        AstNodeStmt* pendingp = nullptr;
+        for (auto it = stmts.rbegin(); it != stmts.rend(); ++it) {
+            const auto bases = nullableBases(*it);
+            pendingp = AstNode::addNext(*it, pendingp);
+            if (!bases.empty() || it + 1 == stmts.rend()) {
+                resultp
+                    = wrapExprWithNullChecks(flp, new AstExprStmt{flp, pendingp, resultp}, bases);
+                pendingp = nullptr;
+            }
+        }
+        VL_DO_DANGLING(seqp->deleteTree(), exprp);
+        return resultp;
+    }
     return wrapExprWithNullChecks(exprp->fileline(), exprp, nullableBases(exprp));
 }
 

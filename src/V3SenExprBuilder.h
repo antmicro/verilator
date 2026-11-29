@@ -61,7 +61,7 @@ private:
     static bool isNullableRef(const AstNodeExpr* refp) VL_MT_DISABLED;
     // Bases of member accesses and method calls through nullable references, in traversal
     // order. makeNullGuard walks this backwards so an outer base is checked before a nested one.
-    static std::vector<const AstNodeExpr*> nullableBases(const AstNodeExpr* exprp) VL_MT_DISABLED;
+    static std::vector<const AstNodeExpr*> nullableBases(const AstNode* exprp) VL_MT_DISABLED;
     static AstNodeExpr* makeNullGuard(FileLine* flp,
                                       const std::vector<const AstNodeExpr*>& bases) VL_MT_DISABLED;
     // Wrap a statement with null checks: if (base1 != null && base2 != null) stmt
@@ -74,7 +74,7 @@ private:
                            const std::vector<const AstNodeExpr*>& bases) VL_MT_DISABLED;
 
     AstVarScope* createTemp(AstNodeExpr* exprp) VL_MT_DISABLED;
-    AstNodeExpr* getCurr(AstNodeExpr* exprp) VL_MT_DISABLED;
+    AstNodeExpr* getCurr(AstNodeExpr* exprp, bool predicate = false) VL_MT_DISABLED;
     AstVarScope* getPrev(AstNodeExpr* exprp) VL_MT_DISABLED;
     std::pair<AstNodeExpr*, bool> createTerm(const AstSenItem* senItemp) VL_MT_DISABLED;
 

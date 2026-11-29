@@ -51,6 +51,8 @@ module t;
     select_value = 1;
     check_bus(4'b1011, 4'b1000);
     deassign {a, b};
+    select_value = 0;
+    check_bus(4'b1011, 4'b1000);
     store = 1;
     check_bus(4'b0011, 4'b0011);
     $display("*-* All Finished *-*");

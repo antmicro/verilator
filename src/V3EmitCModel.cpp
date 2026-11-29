@@ -631,11 +631,8 @@ class EmitCModel final : public EmitCFunc {
                         + "::hierName() const { return vlSymsp->name(); }\n");
         putns(modp, "const char* " + EmitCUtil::topClassName() + "::modelName() const { return \""
                         + EmitCUtil::topClassName() + "\"; }\n");
-        const int threads = v3Global.opt.hierChild()
-                                ? v3Global.opt.threads()
-                                : std::max(v3Global.opt.threads(), v3Global.opt.hierThreads());
         putns(modp, "unsigned " + EmitCUtil::topClassName() + "::threads() const { return "
-                        + cvtToStr(threads) + "; }\n");
+                        + cvtToStr(v3Global.opt.modelThreads()) + "; }\n");
         putns(modp, "void " + EmitCUtil::topClassName()
                         + "::prepareClone() const { contextp()->prepareClone(); }\n");
         putns(modp, "void " + EmitCUtil::topClassName() + "::atClone() const {\n");

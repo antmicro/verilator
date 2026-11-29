@@ -17,12 +17,18 @@ test.top_filename = "t/t_hier_block.v"
 test.clean_objs()
 
 test.compile(verilator_flags2=[
-    't/t_hier_block.cpp', '--stats', '--hierarchical', '--Wno-TIMESCALEMOD', '--CFLAGS',
-    '"-pipe -DCPP_MACRO=cplusplus"', '--binary', '--coverage-line'
+    '--top-module', 't_hier_block_binary', 't/t_hier_block_binary.v', 't/t_hier_block.cpp',
+    '--stats', '--hierarchical', '--Wno-TIMESCALEMOD', '--CFLAGS', '"-pipe -DCPP_MACRO=cplusplus"',
+    '--binary', '--coverage-line'
 ])
 
+# Only the outer make may build the hierarchical libraries and executable.
+test.file_grep_not(test.obj_dir + "/" + test.vm_prefix + "__hierMkArgs.f",
+                   r'"--?(?:binary|build)"')
+
 # Coverage is written after final, so the blocks' counters must still be valid
-test.execute(all_run_flags=["+verilator+coverage+file+" + test.obj_dir + "/coverage.dat"])
+test.execute(check_finished=True,
+             all_run_flags=["+verilator+coverage+file+" + test.obj_dir + "/coverage.dat"])
 test.file_grep(test.obj_dir + "/coverage.dat", r"Vsub1/sub1.sv.*' [1-9]\d*$")
 
 test.file_grep(test.obj_dir + "/Vsub0/sub0.sv", r'^\s+\/\/\s+timeprecision\s+(\d+)ps;', 1)

@@ -2344,7 +2344,12 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (AstConst* const cp = VN_CAST(pinp->exprp(), Const)) {
             maskp = getNonZConstp(cp);
         } else {
-            V3Inst::pinReconnectSimple(pinp, m_cellp, true);
+            // A static select's drive mask belongs to the selected bit of the source.
+            // Buffer other computed expressions so they are evaluated only once.
+            const AstSel* const selp = VN_CAST(pinp->exprp(), Sel);
+            if (!selp || !VN_IS(selp->fromp(), NodeVarRef) || !VN_IS(selp->lsbp(), Const)) {
+                V3Inst::pinReconnectSimple(pinp, m_cellp, true);
+            }
             AstNodeExpr* const datap = VN_AS(pinp->exprp(), NodeExpr);
             for (int i = 0; i < width; ++i) {
                 AstNodeExpr* bitp = datap->cloneTreePure(false);
@@ -2355,11 +2360,18 @@ class TristateVisitor final : public TristateBaseVisitor {
                 maskp = maskp ? new AstConcat{flp, drivenp, maskp} : drivenp;
             }
         }
-        AstPin* const enPinp = new AstPin{flp, pinp->pinNum(), enPortp->name(), maskp};
+        // Keep this adapter distinct from the enable created for a data-pin temporary.
+        AstVar* const sensep = new AstVar{flp, VVarType::MODULETEMP,
+                                          "__VinputSense" + cvtToStr(m_unique++), enPortp->dtypep()};
+        sensep->isContinuously(true);
+        m_cellp->addNextHere(sensep);
+        m_cellp->addNextHere(new AstAlways{new AstAssignW{
+            flp, new AstVarRef{flp, sensep, VAccess::WRITE}, maskp}});
+        AstPin* const enPinp = new AstPin{flp, pinp->pinNum(), enPortp->name(),
+                                         new AstVarRef{flp, sensep, VAccess::READ}};
         enPinp->modVarp(enPortp);
         enPinp->user2Or(U2_BOTH);
         pinp->addNextHere(enPinp);
-        V3Inst::pinReconnectSimple(enPinp, m_cellp, true);
         pinp->user2Or(U2_BOTH);
     }
     void visit(AstPin* nodep) override {

@@ -263,6 +263,10 @@ module t_constraint_assoc_arr_basic;
     success = my_array.randomize();
     if (success == 0) $stop;
     my_array.self_check();
+    my_array.string_index_arr.delete("Alice");
+    success = my_array.randomize();
+    `checkd(success, 0);
+    `checkd(my_array.string_index_arr.exists("Alice"), 0);
 
     my_1d_array = new();
     success = my_1d_array.randomize();

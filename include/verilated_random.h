@@ -163,6 +163,8 @@ public:
     // Used by randomize(null) to pin a var to its existing value.
     virtual void emitConcreteValue(std::ostream& s) const { emitConcreteValue(s, 0); }
     void emitConcreteValue(std::ostream& s, int index) const;
+    static void emitBits(std::ostream& s, int width, const void* datap);
+    static void setBits(int width, void* datap, const std::string& value);
     virtual int totalWidth() const;
     mutable std::shared_ptr<const ArrayInfoMap> m_arrVarsRefp;
     void setArrayInfo(const std::shared_ptr<const ArrayInfoMap>& arrVarsRefp) const {
@@ -185,6 +187,32 @@ public:
         return arr_vars.find(base_name + "0") != arr_vars.end();
     }
 };
+template <typename Array>
+const auto& vlRandAssocDefault(const Array& array, const char* filename, int lineno) {
+    if (!array.hasExplicitDefault()) {
+        VL_WARN_MT(filename, lineno, "",
+                   "Reading a nonexistent associative array entry"
+                   " (IEEE 1800-2023 7.8.6)");
+    }
+    return array.atDefault();
+}
+
+// A symbolic lookup ranges over the keys that exist, and reads the native default
+// elsewhere. The default may itself be an associative array.
+struct VlRandAssocIndex final {
+    std::string term;
+    int width;
+};
+
+template <typename Key>
+struct VlRandAssocKnownIndex final {
+    Key value;
+};
+template <typename Key>
+VlRandAssocKnownIndex<Key> vlRandAssocKnownIndex(const Key& key) {
+    return {key};
+}
+
 // SMT key width per associative-array level (string = 128, integral = 8 * sizeof).
 template <typename T>
 struct VlRandomAssocKeyWidths final {
@@ -657,7 +685,7 @@ public:
 
     // process_key: Handle integral keys (<= 32-bit)
     template <typename T_Key>
-    typename std::enable_if<std::is_integral<T_Key>::value && (sizeof(T_Key) <= 4)>::type
+    static typename std::enable_if<std::is_integral<T_Key>::value && (sizeof(T_Key) <= 4)>::type
     process_key(const T_Key& key, std::string& indexed_name, std::vector<size_t>& integral_index,
                 const std::string& base_name, size_t& idx_width) {
         integral_index.push_back(static_cast<size_t>(key));
@@ -668,7 +696,7 @@ public:
 
     // process_key: Handle integral keys (> 32-bit), split into 2 x 32-bit segments
     template <typename T_Key>
-    typename std::enable_if<std::is_integral<T_Key>::value && (sizeof(T_Key) > 4)>::type
+    static typename std::enable_if<std::is_integral<T_Key>::value && (sizeof(T_Key) > 4)>::type
     process_key(const T_Key& key, std::string& indexed_name, std::vector<size_t>& integral_index,
                 const std::string& base_name, size_t& idx_width) {
         constexpr size_t segment_bits = 32;
@@ -689,7 +717,7 @@ public:
 
     // process_key: Handle wide keys (VlWide-like), segment is 32-bit per element
     template <typename T_Key>
-    typename std::enable_if<VlIsVlWide<T_Key>::value>::type
+    static typename std::enable_if<VlIsVlWide<T_Key>::value>::type
     process_key(const T_Key& key, std::string& indexed_name, std::vector<size_t>& integral_index,
                 const std::string& base_name, size_t& idx_width) {
         std::ostringstream hex_stream;
@@ -709,7 +737,7 @@ public:
 
     // process_key: Handle string key, encoded as 128-bit hex
     template <typename T_Key>
-    typename std::enable_if<std::is_same<T_Key, std::string>::value>::type
+    static typename std::enable_if<std::is_same<T_Key, std::string>::value>::type
     process_key(const T_Key& key, std::string& indexed_name, std::vector<size_t>& integral_index,
                 const std::string& base_name, size_t& idx_width) {
         // Convert the input string to its ASCII hexadecimal representation
@@ -739,14 +767,23 @@ public:
 
     // process_key: Unsupported key type fallback
     template <typename T_Key>
-    typename std::enable_if<!std::is_integral<T_Key>::value
-                            && !std::is_same<T_Key, std::string>::value
-                            && !VlIsVlWide<T_Key>::value>::type
+    static typename std::enable_if<!std::is_integral<T_Key>::value
+                                   && !std::is_same<T_Key, std::string>::value
+                                   && !VlIsVlWide<T_Key>::value>::type
     process_key(const T_Key& key, std::string& indexed_name, std::vector<size_t>& integral_index,
                 const std::string& base_name, size_t& idx_width) {
         VL_FATAL_MT(__FILE__, __LINE__, "randomize",
                     "Unsupported: Only integral and string index of associative array is "
                     "supported currently.");
+    }
+
+    template <typename Key>
+    static std::string assocStructKeyName(const Key& key) {
+        std::string ignored;
+        std::vector<size_t> words;
+        size_t width = 0;
+        process_key(key, ignored, words, "", width);
+        return assocStructKeySuffix(words, width);
     }
 
     // Mark a variable as rand_mode-disabled: solver keeps it in m_vars
@@ -1092,14 +1129,7 @@ public:
         if ((dimension > 0) && (!var.empty())) {
             for (auto it = var.begin(); it != var.end(); ++it) {
                 const T_Key& key = it->first;
-                const T_Value& value = it->second;
-
-                std::string indexed_name;
-                std::vector<size_t> integral_index;
-                size_t idx_width = 0;
-
-                process_key(key, indexed_name, integral_index, name, idx_width);
-                const std::string result = assocStructKeySuffix(integral_index, idx_width);
+                const std::string result = assocStructKeyName(key);
                 record_struct_arr(var.atWrite(key), name + "." + result, dimension - 1, indices,
                                   idxWidths, randmodeIdx);
             }
@@ -1111,12 +1141,7 @@ public:
         for (auto it = var.begin(); it != var.end(); ++it) {
             const T_Key& key = it->first;
 
-            std::string indexed_name;
-            std::vector<size_t> integral_index;
-            size_t idx_width = 0;
-
-            process_key(key, indexed_name, integral_index, name, idx_width);
-            const std::string result = assocStructKeySuffix(integral_index, idx_width);
+            const std::string result = assocStructKeyName(key);
             update_struct_arr(var.atWrite(key), name + "." + result);
         }
     }
@@ -1599,6 +1624,92 @@ public:
     void dump() const;
 #endif
 };
+// Emit only the values in the native array. Packed values use SMT array selects;
+// fields of unpacked structs have individually registered solver names.
+struct VlRandAssocOrder final {
+    VlRandomizer* genp = nullptr;
+    unsigned depth = 0;
+};
+template <typename Getter>
+struct VlRandAssocLookup final {
+    const std::string& field;
+    const Getter& get;
+    int width;
+    const char* filename;
+    int lineno;
+
+    VlRandAssocOrder order;
+
+    template <typename Key>
+    std::string childName(const std::string& name, const Key& key) const {
+        if (name.empty()) return "";
+        if (!field.empty()) return name + "." + VlRandomizer::assocStructKeyName(key);
+        std::ostringstream os;
+        os << "(select " << name << ' ';
+        VlRandomVar::emitBits(os, sizeof(Key) * 8, &key);
+        os << ')';
+        return os.str();
+    }
+    template <typename V>
+    void emit(std::ostream& os, const V& value, const std::string& name, bool) const {
+        if (name.empty()) {
+            VlRandomVar::emitBits(os, width, &get(value));
+        } else if (order.genp) {
+            os << order.genp->orderReference(name + field, order.depth);
+        } else {
+            os << name << field;
+        }
+    }
+    template <typename Array, typename StateKey, typename... Rest>
+    void emit(std::ostream& os, const Array& array, const std::string& name, bool concretePath,
+              const VlRandAssocKnownIndex<StateKey>& index, const Rest&... rest) const {
+        const typename Array::key_type key = index.value;
+        if (array.exists(key)) {
+            emit(os, array.at(key), childName(name, key), concretePath, rest...);
+        } else {
+            const auto& missing
+                = concretePath ? vlRandAssocDefault(array, filename, lineno) : array.atDefault();
+            emit(os, missing, "", concretePath, rest...);
+        }
+    }
+    template <typename Array, typename... Rest>
+    void emit(std::ostream& os, const Array& array, const std::string& name, bool concretePath,
+              const VlRandAssocIndex& index, const Rest&... rest) const {
+        // A disabled rand variable contributes its current value as an SMT literal.
+        if (!index.term.empty() && index.term.front() == '#') {
+            typename Array::key_type key{};
+            VlRandomVar::setBits(index.width, &key, index.term);
+            emit(os, array, name, concretePath, vlRandAssocKnownIndex(key), rest...);
+            return;
+        }
+        os << "(let ((__VassocKey " << index.term << ")) ";
+        for (const auto& entry : array) {
+            os << "(ite (= __VassocKey ";
+            VlRandomVar::emitBits(os, index.width, &entry.first);
+            os << ") ";
+            emit(os, entry.second, childName(name, entry.first), false, rest...);
+            os << ' ';
+        }
+        emit(os, array.atDefault(), "", false, rest...);
+        os << std::string(array.size() + 1, ')');
+    }
+};
+template <typename Array, typename Getter, typename... Indices>
+std::string vlRandAssocSelect(const Array& array, const std::string& name, int width,
+                              const std::string& field, const Getter& get, const char* filename,
+                              int lineno, VlRandAssocOrder order, const Indices&... indices) {
+    std::ostringstream os;
+    const VlRandAssocLookup<Getter> lookup{field, get, width, filename, lineno, order};
+    lookup.emit(os, array, name, true, indices...);
+    return os.str();
+}
+template <typename Array, typename Getter, typename... Indices>
+std::string vlRandAssocSelect(const Array& array, const std::string& name, int width,
+                              const std::string& field, const Getter& get, const char* filename,
+                              int lineno, const Indices&... indices) {
+    return vlRandAssocSelect(array, name, width, field, get, filename, lineno, VlRandAssocOrder{},
+                             indices...);
+}
 
 //=============================================================================
 

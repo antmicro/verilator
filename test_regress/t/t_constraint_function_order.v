@@ -111,17 +111,40 @@ class Explicit;
   constraint c { solve x before y; x == y; y == 1; }
 endclass
 
+class StructRead;
+  typedef struct {bit x; bit other;} pair_t;
+  rand pair_t entries[int];
+  rand bit result;
+  int key;
+  function automatic bit id(bit x); return x; endfunction
+  constraint c { result == id(entries[key].x); result == 1; }
+  function void check();
+    int success, failure;
+    entries[3] = '{default:0};
+    key = 3;
+    repeat (64) begin
+      if (bit'(randomize())) begin
+        if (!entries[3].x || !result) $stop;
+        ++success;
+      end else ++failure;
+    end
+    if (success == 0 || failure == 0) $stop;
+  endfunction
+endclass
+
 module t;
   function automatic bit identity(bit x);
     return x;
   endfunction
 
   task automatic check_reads;
+    StructRead fields = new;
     ConditionalRead cond = new;
     StateRead states = new;
     NestedReads reads = new;
     Explicit explicit_order = new;
     UniqueRead unique_read = new;
+    fields.check();
     if (!bit'(cond.randomize()) || !cond.b) $stop;
     cond.b.rand_mode(0);
     cond.reverse = 1;

@@ -2806,6 +2806,10 @@ class ConstraintExprVisitor final : public VNVisitor {
                 structp->markConstrainedRand(true);
             }
         }
+        if (outermost && editIntegralAssocSelect(nodep)) {
+            VL_DO_DANGLING(pushDeletep(origp), origp);
+            return;
+        }
         // Mark Random for structArray
         if (VN_IS(nodep->fromp(), ArraySel) || VN_IS(nodep->fromp(), DynArraySel)
             || VN_IS(nodep->fromp(), QueueSel)) {
@@ -2868,11 +2872,100 @@ class ConstraintExprVisitor final : public VNVisitor {
             m_nestedAccessp->addVarNamePart(herep, indexName(indexp));
         }
     }
+    bool editIntegralAssocSelect(AstNodeExpr* nodep) {
+        if (m_nestedAccessp || !nodep->dtypep()->skipRefp()->isIntegralOrPacked()) return false;
+        AstNodeExpr* rootp = nodep;
+        std::string field;
+        while (AstStructSel* const fieldp = VN_CAST(rootp, StructSel)) {
+            field = "." + fieldp->name() + field;
+            rootp = fieldp->fromp();
+        }
+        if (m_structSel && field.empty()) return false;
+        AstNodeExpr* const indexedp = rootp;
+        std::vector<AstAssocSel*> selects;
+        while (AstAssocSel* const selp = VN_CAST(rootp, AssocSel)) {
+            if (!selp->bitp()->dtypep()->skipRefp()->isIntegralOrPacked()) break;
+            selects.push_back(selp);
+            rootp = selp->fromp();
+        }
+        if (selects.empty()) return false;
+
+        FileLine* const fl = nodep->fileline();
+        AstNodeExpr* const arrayp = rootp->cloneTreePure(false);
+        castDerivedMembers(arrayp);
+        AstNodeExpr* namep = new AstConst{fl, AstConst::String{}, ""};
+        if (rootp->user1()) {
+            AstNodeExpr* const termp
+                = VN_AS(iterateSubtreeReturnEdits(rootp->unlinkFrBack()), NodeExpr);
+            if (AstCond* const gatep = VN_CAST(termp, Cond)) {
+                // A frozen array still has to be indexed by the value chosen for the key.
+                AstNodeExpr* const oldp = gatep->elsep();
+                oldp->replaceWith(namep);
+                VL_DO_DANGLING(oldp->deleteTree(), oldp);
+            } else {
+                VL_DO_DANGLING(namep->deleteTree(), namep);
+            }
+            namep = termp;
+        }
+        AstCExpr* const callp = new AstCExpr{fl};
+        callp->dtypep(nodep->findStringDType());
+        callp->add("vlRandAssocSelect(");
+        callp->add(arrayp);
+        callp->add(", ");
+        callp->add(namep);
+        callp->add(", " + std::to_string(nodep->width()));
+        callp->add(", ");
+        callp->add(new AstConst{fl, AstConst::String{}, field});
+        callp->add(", [](const auto& __Ventry) -> const auto& { return ");
+        if (field.empty()) {
+            callp->add("__Ventry");
+        } else {
+            AstNodeExpr* const entryp = new AstCExpr{fl, AstCExpr::Pure{}, "__Ventry"};
+            entryp->dtypeFrom(indexedp);
+            AstNodeExpr* const readp = nodep->cloneTree(false);
+            AstNodeExpr* basep = readp;
+            while (AstStructSel* const selp = VN_CAST(basep, StructSel)) basep = selp->fromp();
+            basep->replaceWith(entryp);
+            VL_DO_DANGLING(basep->deleteTree(), basep);
+            callp->add(readp);
+        }
+        callp->add("; }, ");
+        callp->add(new AstConst{fl, AstConst::String{}, fl->filename()});
+        callp->add(".c_str(), " + std::to_string(fl->lineno()));
+        if (m_orderp && !field.empty()) {
+            runtimeOrder();
+            callp->add(", VlRandAssocOrder{&");
+            callp->add(new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp,
+                                     VAccess::READWRITE});
+            callp->add(", " + cvtToStr(m_callDepth) + "}");
+        }
+        for (auto it = selects.rbegin(); it != selects.rend(); ++it) {
+            AstNodeExpr* const indexp = (*it)->bitp()->unlinkFrBack();
+            if (V3Randomize::isRandomIndex(indexp)) {
+                const int keyWidth = indexp->width();
+                callp->add(", VlRandAssocIndex{");
+                VL_RESTORER(m_structSel);
+                m_structSel = false;
+                callp->add(VN_AS(iterateSubtreeReturnEdits(indexp), NodeExpr));
+                callp->add(", " + std::to_string(keyWidth) + "}");
+            } else {
+                castDerivedMembers(indexp);
+                callp->add(", vlRandAssocKnownIndex(");
+                callp->add(indexp);
+                callp->add(")");
+            }
+        }
+        callp->add(")");
+        nodep->replaceWith(callp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        return true;
+    }
+
     void visitAssocSelect(AstNodeSel* nodep) {
-        if (editFormat(nodep)) return;
+        if (editFormat(nodep) || editIntegralAssocSelect(nodep)) return;
         FileLine* const fl = nodep->fileline();
         // Keep a pre-edit clone for the rand_mode hoist below.
-        AstNodeExpr* const origp = nodep->cloneTree(false);
+        AstNodeSel* const origp = nodep->cloneTree(false);
         AstNodeExpr* const bitp = nodep->bitp();
         const AstNodeDType* const keyDtp = bitp->dtypep()->skipRefp();
         const bool keyIsPackedString = VN_IS(bitp, CvtPackString);
@@ -2932,6 +3025,28 @@ class ConstraintExprVisitor final : public VNVisitor {
             }
         }
         if (newp && m_structSel && newp->name() == "(select %s %s)") { newp->name("%s.%s"); }
+        if (newp && origp->dtypep()->skipRefp()->isIntegralOrPacked() && !m_structSel
+            && !m_deferRandModeHoist && !V3Randomize::isRandomIndex(origp->bitp())) {
+            // Only existing keys are randomized (IEEE 1800-2023 18.4). Read the
+            // array's native default when a state index selects a missing entry.
+            AstNodeSel* const readp = origp->cloneTreePure(false);
+            castDerivedMembers(readp);
+            AstCMethodHard* const existsp
+                = new AstCMethodHard{fl, readp->fromp()->cloneTreePure(false),
+                                     VCMethod::ASSOC_EXISTS, readp->bitp()->cloneTreePure(false)};
+            existsp->dtypeSetBit();
+            AstCExpr* const defaultp = new AstCExpr{fl};
+            defaultp->dtypeFrom(readp);
+            defaultp->add("vlRandAssocDefault(");
+            defaultp->add(readp->fromp()->unlinkFrBack());
+            defaultp->add(", ");
+            defaultp->add(new AstConst{fl, AstConst::String{}, fl->filename()});
+            defaultp->add(".c_str(), " + std::to_string(fl->lineno()) + ")");
+            VL_DO_DANGLING(readp->deleteTree(), readp);
+            VNRelinker relinker;
+            newp->unlinkFrBack(&relinker);
+            relinker.relink(new AstCond{fl, existsp, newp, getConstFormat(defaultp)});
+        }
         if (!newp || !hoistRandModeOverSelectAndMember(newp, origp)) {
             VL_DO_DANGLING(origp->deleteTree(), origp);
         }

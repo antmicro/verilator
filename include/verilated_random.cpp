@@ -759,8 +759,9 @@ void VlRandomVar::emitElement(std::ostream& s, int /*j*/) const { s << ' ' << m_
 // randomize(null) to pin a var via `(assert (= var #b...))`. Binary (#b)
 // rather than hex (#x) sidesteps SMT-LIB's hex-width-multiple-of-4 rule.
 void VlRandomVar::emitConcreteValue(std::ostream& s, int index) const {
-    const int w = width();
-    const void* const dp = datap(index);
+    emitBits(s, width(), datap(index));
+}
+void VlRandomVar::emitBits(std::ostream& s, int w, const void* dp) {
     s << "#b";
     for (int i = w - 1; i >= 0; --i) {
         int bit = 0;
@@ -821,28 +822,29 @@ static void parseSMTNum(int obits, WDataOutP owp, const std::string& val) {
     }
 }
 void VlRandomVar::set(const std::string& idx, const std::string& val) const {
-    VlWide<VL_WQ_WORDS_E> qowp;
-    VL_SET_WQ(qowp, 0ULL);
-    WDataOutP owp = qowp;
-    const int obits = width();
     VlWide<VL_WQ_WORDS_E> qiwp;
     VL_SET_WQ(qiwp, 0ULL);
     if (!idx.empty()) parseSMTNum(64, qiwp, idx);
-    const int nidx = qiwp[0];
-    if (obits > VL_QUADSIZE) owp = WDataOutP::external(reinterpret_cast<EData*>(datap(nidx)));
+    setBits(width(), datap(qiwp[0]), val);
+}
+void VlRandomVar::setBits(int obits, void* dp, const std::string& val) {
+    VlWide<VL_WQ_WORDS_E> qowp;
+    VL_SET_WQ(qowp, 0ULL);
+    WDataOutP owp = qowp;
+    if (obits > VL_QUADSIZE) owp = WDataOutP::external(reinterpret_cast<EData*>(dp));
     parseSMTNum(obits, owp, val);
 
     if (obits <= VL_BYTESIZE) {
-        CData* const p = static_cast<CData*>(datap(nidx));
+        CData* const p = static_cast<CData*>(dp);
         *p = VL_CLEAN_II(obits, obits, owp[0]);
     } else if (obits <= VL_SHORTSIZE) {
-        SData* const p = static_cast<SData*>(datap(nidx));
+        SData* const p = static_cast<SData*>(dp);
         *p = VL_CLEAN_II(obits, obits, owp[0]);
     } else if (obits <= VL_IDATASIZE) {
-        IData* const p = static_cast<IData*>(datap(nidx));
+        IData* const p = static_cast<IData*>(dp);
         *p = VL_CLEAN_II(obits, obits, owp[0]);
     } else if (obits <= VL_QUADSIZE) {
-        QData* const p = static_cast<QData*>(datap(nidx));
+        QData* const p = static_cast<QData*>(dp);
         *p = VL_CLEAN_QQ(obits, obits, VL_SET_QW(owp));
     } else {
         _vl_clean_inplace_w(obits, owp);

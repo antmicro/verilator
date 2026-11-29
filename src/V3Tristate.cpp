@@ -2296,6 +2296,39 @@ class TristateVisitor final : public TristateBaseVisitor {
     //                     __out(to-resolver-only)
     //     const inout  Spec says illegal
     //     const output Unsupported; Illegal?
+    // A child that only tests an input for Z consumes its value and drive mask.
+    // It supplies no return driver. Sense each bit of the same buffered expression.
+    void connectSensedInput(AstPin* pinp, AstVar* enPortp) {
+        FileLine* const flp = pinp->fileline();
+        enPortp->varType2In();
+        const int width = enPortp->width();
+        if (!pinp->exprp()) {
+            V3Number z{pinp, width};
+            z.setAllBitsZ();
+            pinp->exprp(new AstConst{flp, z});
+        }
+        AstNodeExpr* maskp = nullptr;
+        if (AstConst* const cp = VN_CAST(pinp->exprp(), Const)) {
+            maskp = getNonZConstp(cp);
+        } else {
+            V3Inst::pinReconnectSimple(pinp, m_cellp, true);
+            AstNodeExpr* const datap = VN_AS(pinp->exprp(), NodeExpr);
+            for (int i = 0; i < width; ++i) {
+                AstNodeExpr* bitp = datap->cloneTreePure(false);
+                if (width != 1) bitp = new AstSel{flp, bitp, i, 1};
+                V3Number z{pinp, 1};
+                z.setAllBitsZ();
+                AstNodeExpr* const drivenp = new AstNeqCase{flp, new AstConst{flp, z}, bitp};
+                maskp = maskp ? new AstConcat{flp, drivenp, maskp} : drivenp;
+            }
+        }
+        AstPin* const enPinp = new AstPin{flp, pinp->pinNum(), enPortp->name(), maskp};
+        enPinp->modVarp(enPortp);
+        enPinp->user2Or(U2_BOTH);
+        pinp->addNextHere(enPinp);
+        V3Inst::pinReconnectSimple(enPinp, m_cellp, true);
+        pinp->user2Or(U2_BOTH);
+    }
     void visit(AstPin* nodep) override {
         if (m_graphing) {
             if (nodep->user2() & U2_GRAPHING) return;  // This pin is already expanded
@@ -2307,6 +2340,12 @@ class TristateVisitor final : public TristateBaseVisitor {
                 V3Inst::pinReconnectSimple(nodep, m_cellp, false);
                 iteratePinGuts(nodep);
                 return;  // No __en signals on this pin
+            }
+            // The top wrapper's enable is driven by the external model user.
+            if (!m_modp->isTop() && nodep->modVarp()->declDirection().isInput()
+                && !m_varAux(nodep->modVarp()).outVarp) {
+                connectSensedInput(nodep, enModVarp);
+                return;
             }
             // Tristate exists:
             UINFO(9, dbgState() << nodep);

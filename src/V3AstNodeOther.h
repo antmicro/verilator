@@ -2225,6 +2225,18 @@ public:
     AstVarScope* createTemp(const string& name, unsigned width);
     AstVarScope* createTemp(const string& name, AstNodeDType* dtypep);
 };
+class AstTran final : public AstNode {
+    // An ideal bidirectional pass switch. The terminals share drivers while connected.
+    // @astgen op1 := ap : AstNodeExpr
+    // @astgen op2 := bp : AstNodeExpr
+public:
+    AstTran(FileLine* fl, AstNodeExpr* ap, AstNodeExpr* bp)
+        : ASTGEN_SUPER_Tran(fl) {
+        this->ap(ap);
+        this->bp(bp);
+    }
+    ASTGEN_MEMBERS_AstTran;
+};
 class AstTypeTable final : public AstNode {
     // Container for hash of standard data types
     // @astgen op1 := typesp : List[AstNodeDType]

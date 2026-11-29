@@ -5723,7 +5723,7 @@ gateDecl<nodep>:
         |       yNMOS     delay_controlE gateBufif1List ';'     { $$ = $3; DELAY_LIST($3, $2); }
         |       yPMOS     delay_controlE gateBufif0List ';'     { $$ = $3; DELAY_LIST($3, $2); }
         //
-        |       yTRAN delay_controlE gateUnsupList ';'          { $$ = $3; GATEUNSUP($3, "tran"); }
+        |       yTRAN delay_controlE gateTranList ';'            { $$ = $3; if ($2) BBUNSUP($1, "Unsupported: delayed tran"); DEL($2); }
         |       yRCMOS delay_controlE gateUnsupList ';'         { $$ = $3; GATEUNSUP($3, "rcmos"); }
         |       yCMOS delay_controlE gateUnsupList ';'          { $$ = $3; GATEUNSUP($3, "cmos"); }
         |       yRNMOS delay_controlE gateBufif1List ';'       { $$ = $3; resistiveMosStrength($3, "rnmos"); DELAY_LIST($3, $2); }
@@ -5790,6 +5790,17 @@ gatePullupList<nodep>:
 gatePulldownList<nodep>:
                 gatePulldown                            { $$ = $1; }
         |       gatePulldownList ',' gatePulldown       { $$ = $1->addNext($3); }
+        ;
+gateTranList<nodep>:
+                gateTran                                { $$ = $1; }
+        |       gateTranList ',' gateTran                { $$ = $1->addNext($3); }
+        ;
+gateTran<nodep>:
+                gateFront variable_lvalue ',' variable_lvalue ')'
+                        { if ($1) BBUNSUP($<fl>1, "Unsupported: array of tran gates");
+                          $$ = new AstImplicit{$<fl>1, $2->cloneTree(false)};
+                          $<implicitp>$->addExprsp($4->cloneTree(false));
+                          $$->addNext(new AstTran{$<fl>1, $2, $4}); DEL($1); }
         ;
 gateUnsupList<nodep>:
                 gateUnsup                               { $$ = $1; }

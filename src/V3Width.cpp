@@ -1703,6 +1703,11 @@ class WidthVisitor final : public VNVisitor {
         }
     }
 
+    void visit(AstTran* nodep) override {
+        if (nodep->didWidthAndSet()) return;
+        userIterate(nodep->ap(), WidthVP{SELF, BOTH}.p());
+        userIterate(nodep->bp(), WidthVP{SELF, BOTH}.p());
+    }
     void visit(AstAlias* nodep) override {
         if (!nodep->didWidthAndSet()) {
             userIterateAndNext(nodep->itemsp(), WidthVP{SELF, BOTH}.p());

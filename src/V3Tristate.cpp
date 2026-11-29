@@ -2701,10 +2701,119 @@ public:
 };
 
 //######################################################################
+// Fold unconditional scalar switches into a single resolved net. When a switch
+// connects two formal ports, carry that connection into each instance's actual
+// nets. Feeding one resolved value back as a driver would prevent release.
+class TranNets final {
+    using Ports = std::vector<std::pair<AstVar*, AstVar*>>;
+    std::unordered_map<AstNodeModule*, Ports> m_ports;
+    std::unordered_map<AstVar*, AstVar*> m_representative;
+    std::unordered_map<AstVar*, AstVar*> m_hierAliases;
+    std::vector<AstVar*> m_order;
+
+    AstVar* representative(AstVar* varp) const {
+        while (true) {
+            const auto it = m_representative.find(varp);
+            if (it == m_representative.end()) return varp;
+            varp = it->second;
+        }
+    }
+    static AstVar* terminal(AstNodeExpr* exprp) {
+        const AstVarRef* const refp = VN_CAST(exprp, VarRef);
+        if (!refp || !refp->varp() || refp->width() != 1) return nullptr;
+        AstVar* const varp = refp->varp();
+        const VVarType type = varp->varType();
+        return type == VVarType::WIRE || type == VVarType::TRIWIRE || type == VVarType::PORT
+                   ? varp
+                   : nullptr;
+    }
+    void connect(AstNode* nodep, AstNodeExpr* ap, AstNodeExpr* bp) {
+        AstVar* leftp = terminal(ap);
+        AstVar* rightp = terminal(bp);
+        if (!leftp || !rightp) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: tran connection requires scalar wire nets");
+            return;
+        }
+        leftp = representative(leftp);
+        rightp = representative(rightp);
+        if (leftp == rightp) return;
+        // Keep a formal port so that parent drivers participate in the resolution.
+        if ((!leftp->isIO() && rightp->isIO())
+            || (leftp->isIO() == rightp->isIO() && leftp->name() > rightp->name())) {
+            std::swap(leftp, rightp);
+        }
+        m_representative.emplace(rightp, leftp);
+        m_order.push_back(rightp);
+    }
+    void collapse(AstNodeModule* modp) {
+        std::vector<AstTran*> gates;
+        modp->foreach([&](AstTran* gatep) {
+            connect(gatep, gatep->ap(), gatep->bp());
+            gates.push_back(gatep);
+        });
+        for (AstTran* gatep : gates) VL_DO_DANGLING(gatep->unlinkFrBack()->deleteTree(), gatep);
+        modp->foreach([&](AstCell* cellp) {
+            const auto it = m_ports.find(cellp->modp());
+            if (it == m_ports.end()) return;
+            std::unordered_map<AstVar*, AstPin*> pins;
+            for (AstPin* const pinp : cellp->pinspList()) pins.emplace(pinp->modVarp(), pinp);
+            for (const auto& pair : it->second) {
+                const auto a = pins.find(pair.first);
+                const auto b = pins.find(pair.second);
+                if (a == pins.end() || b == pins.end() || !a->second->exprp()
+                    || !b->second->exprp()) {
+                    cellp->v3warn(E_UNSUPPORTED, "Unsupported: open port in a tran network");
+                    continue;
+                }
+                connect(cellp, VN_CAST(a->second->exprp(), NodeExpr),
+                        VN_CAST(b->second->exprp(), NodeExpr));
+            }
+        });
+        if (m_order.empty()) return;
+        modp->foreach([&](AstVarRef* refp) {
+            AstVar* const varp = representative(refp->varp());
+            if (varp != refp->varp()) refp->varp(varp);
+        });
+        for (AstVar* const aliasp : m_order) {
+            AstVar* const varp = representative(aliasp);
+            m_hierAliases.emplace(aliasp, varp);
+            if (aliasp->isIO()) {
+                if (modp->isTop()) {
+                    aliasp->v3warn(E_UNSUPPORTED, "Unsupported: tran between external model ports");
+                }
+                m_ports[modp].emplace_back(aliasp, varp);
+            } else {
+                // Keep the local alias readable at its original hierarchical path.
+                FileLine* const fl = aliasp->fileline();
+                modp->addStmtsp(new AstAlways{new AstAssignW{
+                    fl, new AstVarRef{fl, aliasp, VAccess::WRITE},
+                    new AstVarRef{fl, varp, VAccess::READ}}});
+            }
+        }
+        m_representative.clear();
+        m_order.clear();
+    }
+
+public:
+    explicit TranNets(AstNetlist* rootp) {
+        if (!rootp->exists([](const AstTran*) { return true; })) return;
+        std::vector<AstNodeModule*> modules;
+        for (AstNodeModule* const modp : rootp->modulespList()) modules.push_back(modp);
+        for (auto it = modules.rbegin(); it != modules.rend(); ++it) collapse(*it);
+        rootp->foreach([&](AstVarXRef* refp) {
+            const auto it = m_hierAliases.find(refp->varp());
+            if (it == m_hierAliases.end()) return;
+            refp->varp(it->second);
+            refp->name(it->second->name());
+        });
+    }
+};
+
 // Tristate class functions
 
 void V3Tristate::tristateAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
+    { TranNets{nodep}; }
     { TristateVisitor{nodep}; }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("tristate", 0, dumpTreeEitherLevel() >= 3);
 }

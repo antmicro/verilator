@@ -1,0 +1,8 @@
+%Error-UNSUPPORTED: t/t_gate_tran_syntax_unsup.v:9:3: Unsupported: delayed tran
+    9 |   tran #1 (a[0], b[0]);
+      |   ^~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_gate_tran_syntax_unsup.v:10:8: Unsupported: array of tran gates
+   10 |   tran switches[1:0] (a, b);
+      |        ^~~~~~~~
+%Error: Exiting due to

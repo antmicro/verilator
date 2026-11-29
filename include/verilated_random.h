@@ -28,15 +28,79 @@
 
 #include "verilated.h"
 
+#include <algorithm>
+#include <functional>
 #include <initializer_list>
 #include <iomanip>
 #include <iostream>
 #include <ostream>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 //=============================================================================
+
+// Keep original array storage alive during a solve. A size-phase shrink can
+// otherwise destroy a referenced element before the element phase reports UNSAT.
+class VlRandArraySnapshot final {
+    template <typename T>
+    static void apply(T& dst, const T& src) {
+        dst = src;
+    }
+    template <typename T, size_t N>
+    static void apply(VlUnpacked<T, N>& dst, const VlUnpacked<T, N>& src) {
+        for (size_t i = 0; i < N; ++i) apply(dst[i], src[i]);
+    }
+    template <typename T, size_t N>
+    static void apply(VlQueue<T, N>& dst, const VlQueue<T, N>& src) {
+        dst.resize(src.size());
+        for (int i = 0; i < src.size(); ++i) apply(dst.atWrite(i), src.at(i));
+    }
+    template <typename K, typename T>
+    static void apply(VlAssocArray<K, T>& dst, const VlAssocArray<K, T>& src) {
+        for (auto it = dst.begin(); it != dst.end();) {
+            const auto curr = it++;
+            if (!src.exists(curr->first)) dst.erase(curr->first);
+        }
+        for (const auto& entry : src) apply(dst.atWrite(entry.first), entry.second);
+    }
+    struct Entry VL_NOT_FINAL {
+        // Another array can drop the last HDL handle to this member's owner during commit.
+        const VlClassRef<VlClass> m_owner;
+        explicit Entry(VlClass* ownerp)
+            : m_owner{ownerp} {}
+        virtual ~Entry() = default;
+        virtual void finish(bool success) = 0;
+    };
+    template <typename T>
+    struct Array final : Entry {
+        T& m_live;  // Array to restore if randomization fails
+        T m_original;
+        Array(VlClass* ownerp, T& live)
+            : Entry{ownerp}
+            , m_live{live}
+            , m_original{std::move(live)} {
+            m_live = m_original;
+        }
+        void finish(bool success) override {
+            if (success) apply(m_original, m_live);
+            m_live = std::move(m_original);
+        }
+    };
+    std::unordered_map<const void*, std::unique_ptr<Entry>> m_entries;
+
+public:
+    template <typename T>
+    void save(VlClass* ownerp, T& live) {
+        auto& entry = m_entries[std::addressof(live)];
+        if (!entry) entry.reset(new Array<T>{ownerp, live});
+    }
+    void finish(bool success) {
+        for (const auto& entry : m_entries) entry.second->finish(success);
+        m_entries.clear();
+    }
+};
 
 // VlRandomExpr and subclasses represent expressions for the constraint solver.
 class ArrayInfo final {
@@ -90,7 +154,8 @@ public:
     virtual void emitElement(std::ostream& s, int j) const;
     // Emit the current runtime value as an SMT bit-vector literal (#b...).
     // Used by randomize(null) to pin a var to its existing value.
-    virtual void emitConcreteValue(std::ostream& s) const;
+    virtual void emitConcreteValue(std::ostream& s) const { emitConcreteValue(s, 0); }
+    void emitConcreteValue(std::ostream& s, int index) const;
     virtual int totalWidth() const;
     mutable std::shared_ptr<const ArrayInfoMap> m_arrVarsRefp;
     void setArrayInfo(const std::shared_ptr<const ArrayInfoMap>& arrVarsRefp) const {
@@ -269,6 +334,8 @@ class VlRandomizer VL_NOT_FINAL {
     std::vector<const VlRandomVar*> m_randomConstraintVars;
     std::set<std::string> m_disabledVars;  // Variables with rand_mode off (skip write-back)
                                            // variables
+    std::unordered_map<const void*, std::string> m_objectFieldNames;  // First name for each field
+    std::set<std::string> m_objectFields;  // Rebind to the allocated array objects on each solve
     ArrayInfoMap m_arr_vars;  // Tracks each element in array structures for iteration
     // Arrays whose elements must be distinct grouped by unique constraint
     std::map<uint32_t, std::unordered_set<std::string>> m_uniqueArrays;
@@ -276,18 +343,31 @@ class VlRandomizer VL_NOT_FINAL {
     const VlQueue<CData>* m_static_randmodep = nullptr;  // Static rand_mode state (shared)
     std::unordered_set<std::string> m_staticVars;  // Names of static rand vars
     int m_index = 0;  // Internal counter for key generation
-    std::set<std::string> m_randcVarNames;  // Names of randc variables for cyclic tracking
+    // A class member's history has the same lifetime as its registered storage.
+    // Other randc registrations use the generator's local history.
+    std::map<std::string, std::set<uint64_t>*> m_randcMembers;
     std::map<std::string, std::set<uint64_t>>
         m_randcUsedValues;  // Previously used values per randc var (exclusion-based cycling)
     size_t m_randcConstraintHash = 0;  // Hash of constraints when history was valid
     std::vector<std::pair<std::string, std::string>>
         m_solveBefore;  // Solve-before ordering pairs (beforeVar, afterVar)
     bool m_checkOnly = false;  // Set for randomize(null)
+    // A copied inline generator shares the registered size storage until its solver returns.
+    struct RowSize final {
+        IData size;
+        std::function<void(IData)> resize;
+    };
+    std::map<std::string, std::shared_ptr<RowSize>> m_rowSizes;
+    std::map<const void*, std::string> m_rowNames;  // Multiple paths can refer to the same row
+    bool m_rowPhase = false;
+    bool m_sizePhase = false;  // Solving for the array sizes, the arrays have their old sizes
+    std::set<std::string> m_sizePhaseVars;  // Arrays being resized in this solve
     bool isFrozenVar(const std::string& name,
                      const VlRandomVar& var) const;  // true if this var is currently frozen
     bool hasFrozenVar() const;  // true if any var is currently rand_mode(0)-frozen
 
     // PRIVATE METHODS
+    void recordObjectFields(const std::string& name);
     void randomConstraint(std::ostream& os, VlRNG& rngr, int bits,
                           const std::vector<std::string>* layerVarsp = nullptr);
     // Fetch the model and write it into the registered variables.
@@ -310,8 +390,9 @@ class VlRandomizer VL_NOT_FINAL {
     std::vector<int> readUnsatAssumptions(VlSolverSession& sess);
     void reportUnsatSetup(VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);
     void reportUnsatCore(VlSolverSession& sess);
-    void emitRandcExclusions(std::ostream& os) const;  // Emit randc exclusion constraints
-    void recordRandcValues();  // Record solved randc values for future exclusion
+    bool emitRandcExclusions(VlSolverSession& sess, std::set<std::string>* restartp) const;
+    void recordRandcValues(const std::set<std::string>* restartp);
+    bool hasRandcHistory() const;
     size_t hashConstraints(const std::vector<std::string>& extras) const;
     bool nextRandomize(VlRNGReseeds& rngr, bool checkOnly);
     // "(distinct ...)" expression per unique-constrained array
@@ -371,7 +452,8 @@ class VlRandomizer VL_NOT_FINAL {
                     const std::vector<std::string>& uniqueExprs);
     bool solvePhases(VlRNG& rngr, VlSolverSession& sess,
                      const std::vector<std::vector<std::string>>& layers,
-                     const std::vector<std::string>& uniqueExprs, bool& exhaustedr);
+                     const std::vector<std::string>& uniqueExprs, bool& exhaustedr,
+                     std::set<std::string>* restartp);
     bool solvePhaseValues(VlSolverSession& sess, VlRNG& rngr,
                           const std::vector<std::string>& layerVars,
                           std::map<std::string, std::string>& solvedValuesr);
@@ -492,6 +574,14 @@ public:
     // Clear disabled state for a variable
     void clear_var_disabled(const std::string& name) { m_disabledVars.erase(name); }
 
+    // The array slot can be removed or replaced between calls.
+    template <typename T>
+    void write_object_var(T& field, int width, const std::string& name, int dimensions,
+                          uint32_t mode = std::numeric_limits<uint32_t>::max()) {
+        write_var(field, width, name.c_str(), dimensions, mode);
+        recordObjectFields(name);
+    }
+
     // ---  write_var to register variables  ---
     // Register scalar variable (non-struct, basic type)
     template <typename T>
@@ -499,7 +589,9 @@ public:
                             void>::type
     write_var(T& var, int width, const std::string& name, int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
-        if (m_vars.find(name) != m_vars.end()) return;
+        // A handle in the access path may refer to another object than at the last call
+        const auto it = m_vars.find(name);
+        if (it != m_vars.end() && it->second->datap(0) == &var) return;
         // TODO: make_unique once VlRandomizer is per-instance not per-ref
         m_vars[name]
             = std::make_shared<const VlRandomVar>(name, width, &var, dimension, randmodeIdx);
@@ -963,6 +1055,42 @@ public:
     void disable_soft(const std::string& varName);
     void clearConstraints();
     void clearAll();  // Clear both constraints and variables
+    void sizePhase(bool flag, std::initializer_list<const char*> sizes = {}) {
+        m_sizePhase = flag;
+        m_sizePhaseVars.clear();
+        m_sizePhaseVars.insert(sizes.begin(), sizes.end());
+        m_rowPhase = false;
+    }
+    bool outerSizePhase() const { return m_sizePhase && !m_rowPhase; }
+    void beginRowSizes() { m_rowPhase = true; }
+    bool solveRowSizes(VlRNGReseeds& rngr) {
+        if (!next(rngr)) return false;
+        for (const auto& entry : m_rowSizes) entry.second->resize(entry.second->size);
+        return true;
+    }
+    template <typename T, size_t N>
+    std::string objectFieldSize(VlQueue<T, N>& row, bool enabled = true) {
+        if (!m_rowPhase || !enabled) return "(_ bv" + std::to_string(row.size()) + " 32)";
+        // The first visit names the physical field, so aliased handles share its size.
+        const std::string& key
+            = m_rowNames.emplace(&row, "__Vobject_size_" + std::to_string(m_rowNames.size()))
+                  .first->second;
+        auto& state = m_rowSizes[key];
+        if (!state) {
+            state = std::make_shared<RowSize>(
+                RowSize{static_cast<IData>(row.size()), [&row](IData size) { row.resize(size); }});
+            write_var(state->size, 32, key, 0);
+            hard("(__Vbv (bvsge " + key + " #x00000000))");
+            if (N) hard("(__Vbv (bvule " + key + " (_ bv" + std::to_string(N) + " 32)))");
+        }
+        return key;
+    }
+    bool sizingAny(std::initializer_list<const char*> sizes) const {
+        return m_sizePhase && std::any_of(sizes.begin(), sizes.end(), [this](const char* sizep) {
+                   return m_sizePhaseVars.count(sizep);
+               });
+    }
+    void markRandc(const std::string& name, std::set<uint64_t>& history);
     void markRandc(const std::string& name);  // Mark variable as randc for cyclic tracking
     void solveBefore(const std::string& beforeName,
                      const std::string& afterName);  // Register solve-before ordering

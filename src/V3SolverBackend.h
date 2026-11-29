@@ -53,9 +53,34 @@ union RandomizeMode final {
     uint64_t asUQuad;  // Representation as int to be stored in nodep->user*
 };
 
+// Declaration names in the solver namespace and its generated state fields.
+class RandomizeVarNames final {
+    std::unordered_map<const AstVar*, std::string> m_shadowNames;
+
+public:
+    explicit RandomizeVarNames(AstNetlist* nodep);
+    std::string name(const AstVar* varp) const {
+        const auto it = m_shadowNames.find(varp);
+        return it == m_shadowNames.end() ? varp->name() : it->second;
+    }
+    std::string name(const AstNodeExpr* exprp) const {
+        if (const AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef))
+            return name(refp->varp());
+        if (const AstMemberRef* const memberp = VN_CAST(exprp, MemberRef))
+            return name(memberp->varp());
+        return exprp->name();
+    }
+};
+
 // The rand_mode/constraint_mode state arrays created by the front end
 class RandModeVars final {
     // MEMBERS
+    struct ConstraintOrigin final {
+        AstConstraint* declp;
+        std::vector<AstVar*> path;
+        AstConstraintIf* guardp;
+    };
+    std::unordered_map<const AstConstraint*, ConstraintOrigin> m_constraintOrigins;
     // Static constraint_mode array per root class
     std::unordered_map<AstClass*, AstVar*> m_staticConstraintModeVars;
     // Static rand_mode array per root class
@@ -63,12 +88,24 @@ class RandModeVars final {
 
 public:
     // METHODS
+    const RandomizeVarNames varNames;
+    explicit RandModeVars(AstNetlist* nodep)
+        : varNames{nodep} {}
     void addStaticConstraintModeVar(AstClass* classp, AstVar* varp) {
         m_staticConstraintModeVars.emplace(classp, varp);
     }
     void addStaticRandModeVar(AstClass* classp, AstVar* varp) {
         m_staticRandModeVars.emplace(classp, varp);
     }
+    // A global copy uses the mode of the original constraint in its owning object.
+    void addConstraintOrigin(AstConstraint* copyp, AstConstraint* declp, AstVar* rootp,
+                             const std::vector<AstVar*>& path, AstConstraintIf* guardp);
+    bool isNestedConstraint(const AstConstraint* constrp) const {
+        return m_constraintOrigins.count(constrp);
+    }
+    AstNodeStmt* wrapIfOwner(const AstConstraint* constrp, AstNodeStmt* stmtp) const;
+    AstNodeStmt* wrapConstraintMode(AstClass* classp, AstConstraint* constrp,
+                                    AstNodeStmt* stmtp) const VL_MT_DISABLED;
     // Static constraint_mode array of classp, or of its nearest base class with one
     AstVar* staticConstraintModeVarp(AstClass* classp) const VL_MT_DISABLED;
     // Static rand_mode array of classp, or of its nearest base class with one

@@ -407,6 +407,30 @@ public:
 //######################################################################
 // Link class functions
 
+static bool plainNet(const AstVar* varp) {
+    return varp && (varp->varType() == VVarType::WIRE || varp->varType() == VVarType::TRIWIRE
+                    || varp->varType() == VVarType::PORT);
+}
+
+// Return the nets in a collapsible port actual. Only constant selects participate.
+static bool collectPortNets(const AstNode* exprp, std::vector<AstVar*>& nets) {
+    if (const AstReplicate* const repp = VN_CAST(exprp, Replicate)) {
+        // The parser wraps a concatenation in a one-element replication.
+        return repp->countp()->isOne() && collectPortNets(repp->srcp(), nets);
+    }
+    if (const AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+        return collectPortNets(concatp->lhsp(), nets) && collectPortNets(concatp->rhsp(), nets);
+    }
+    while (const AstNodePreSel* const selp = VN_CAST(exprp, NodePreSel)) {
+        if (!VN_IS(selp->rhsp(), Const) || (selp->thsp() && !VN_IS(selp->thsp(), Const))) return false;
+        exprp = selp->fromp();
+    }
+    const AstVarRef* const refp = VN_CAST(exprp, VarRef);
+    if (!refp || !plainNet(refp->varp())) return false;
+    nets.push_back(refp->varp());
+    return true;
+}
+
 // A local continuous driver or a child inout can drive back through an input port
 // when the port and its external connections are collapsible nets (IEEE 23.3.3.1).
 static void coerceInputNets(AstNetlist* rootp) {
@@ -414,26 +438,17 @@ static void coerceInputNets(AstNetlist* rootp) {
     std::unordered_set<AstVar*> nonNetActual;
     std::unordered_set<AstVar*> connectedToNet;
     std::vector<AstVar*> driven;
-    const auto plainNet = [](const AstVar* varp) {
-        return varp && (varp->varType() == VVarType::WIRE || varp->varType() == VVarType::TRIWIRE
-                        || varp->varType() == VVarType::PORT);
-    };
     rootp->foreach([&](AstPin* pinp) {
         AstVar* const portp = pinp->modVarp();
         if (!portp || pinp->param() || (!portp->isInput() && !portp->isInout())) return;
-        const AstNode* actualExprp = pinp->exprp();
-        // A constant bit- or part-select preserves the connection to the parent net.
-        while (const AstNodePreSel* const selp = VN_CAST(actualExprp, NodePreSel)) {
-            if (!VN_IS(selp->rhsp(), Const) || (selp->thsp() && !VN_IS(selp->thsp(), Const))) break;
-            actualExprp = selp->fromp();
+        std::vector<AstVar*> nets;
+        if (!collectPortNets(pinp->exprp(), nets)) {
+            if (portp->isInput()) nonNetActual.insert(portp);
+            return;
         }
-        const AstVarRef* const refp = VN_CAST(actualExprp, VarRef);
-        AstVar* const actualp = refp ? refp->varp() : nullptr;
-        if (portp->isInput()) {
-            if (plainNet(actualp)) connectedToNet.insert(portp);
-            else nonNetActual.insert(portp);
-        }
-        if (plainNet(actualp) && actualp->isInput()) {
+        if (portp->isInput()) connectedToNet.insert(portp);
+        for (AstVar* const actualp : nets) {
+            if (!actualp->isInput()) continue;
             parents[portp].push_back(actualp);
             if (portp->isInout()) driven.push_back(portp);
         }

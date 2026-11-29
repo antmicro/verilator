@@ -4,14 +4,25 @@
 
 module leaf(input bit clk, start, long_start);
   int samples, failures, long_failures;
+  class marker;
+    bit hit;
+  endclass
   // Instance selection also controls unnamed assertions.
   assert property (@(posedge clk) 1) ++samples;
   pending: assert property (@(posedge clk) start |=> 0) else ++failures;
   assert property (@(posedge clk) long_start |-> ##12 0) else ++long_failures;
+  if (1) begin : nested
+    int hits;
+    watched: assert property (@(posedge clk) 1) ++hits;
+  end
 endmodule
 
 module branch(input bit clk, start, long_start);
   int samples;
+  covergroup samples_cg @(posedge clk);
+    coverpoint samples;
+  endgroup
+  samples_cg cg = new;
   assert property (@(posedge clk) 1) ++samples;
   leaf child(clk, start, long_start);
 endmodule
@@ -33,8 +44,11 @@ module t;
   endtask
 
   initial begin
+    $assertoff(0, a.child.nested.watched);
     start = 1;
     tick();
+    if (a.child.nested.hits != 0 || b.child.nested.hits != 1) $stop;
+    $asserton(0, a.child.nested.watched);
     // Kill an attempt in a descendant and start a fresh attempt on the next edge.
     #1;
     control.kill_a();

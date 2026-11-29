@@ -234,7 +234,7 @@ AstConsArrayItem* AstConsArray::itemsp() const VL_MT_STABLE {
     return VN_DBG_AS(op2p(), ConsArrayItem);
 }
 
-// Walk through parents. A preceding sibling can itself be a class or module.
+// Find the containing module without treating preceding siblings as ancestors.
 // Returns nullptr if not found.
 inline AstNodeModule* findParentModule(AstNode* nodep) {
     for (AstNode* curp = nodep; curp; curp = curp->aboveLoopp()) {

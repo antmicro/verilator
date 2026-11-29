@@ -2778,16 +2778,29 @@ class TranNets final {
             if (it == m_ports.end()) return;
             std::unordered_map<AstVar*, AstPin*> pins;
             for (AstPin* const pinp : cellp->pinspList()) pins.emplace(pinp->modVarp(), pinp);
-            for (const auto& pair : it->second) {
-                const auto a = pins.find(pair.first);
-                const auto b = pins.find(pair.second);
-                if (a == pins.end() || b == pins.end() || !a->second->exprp()
-                    || !b->second->exprp()) {
-                    cellp->v3warn(E_UNSUPPORTED, "Unsupported: open port in a tran network");
-                    continue;
+            const auto actual = [&](AstVar* formalp) -> AstNodeExpr* {
+                AstPin*& pinp = pins[formalp];
+                if (!pinp) {
+                    pinp = new AstPin{cellp->fileline(), formalp->pinNum(), formalp->name(), nullptr};
+                    pinp->modVarp(formalp);
+                    cellp->addPinsp(pinp);
                 }
-                connect(cellp, VN_CAST(a->second->exprp(), NodeExpr),
-                        VN_CAST(b->second->exprp(), NodeExpr));
+                if (!pinp->exprp()) {
+                    // An open switch terminal still participates in the child circuit. Give
+                    // each instance its own floating net for drivers returning through it.
+                    FileLine* const flp = pinp->fileline();
+                    AstVar* const wirep = new AstVar{
+                        flp, VVarType::WIRE, "__VtranOpen__" + cellp->name() + "__" + formalp->name(),
+                        formalp->dtypep()};
+                    cellp->addNextHere(wirep);
+                    pinp->exprp(new AstVarRef{flp, wirep, VAccess::WRITE});
+                }
+                return VN_CAST(pinp->exprp(), NodeExpr);
+            };
+            for (const auto& pair : it->second) {
+                AstNodeExpr* const leftp = actual(pair.first);
+                AstNodeExpr* const rightp = actual(pair.second);
+                connect(cellp, leftp, rightp);
             }
         });
         if (m_order.empty()) return;

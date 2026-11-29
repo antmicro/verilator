@@ -985,14 +985,23 @@ class ConstraintExprVisitor final : public VNVisitor {
     // Bottom-up user1 propagation on inlined expression tree
     void propagateUser1InlineRecurse(AstNodeExpr* nodep) {
         if (VN_IS(nodep, NodeVarRef)) {
-            nodep->user1(VN_AS(nodep, NodeVarRef)->varp()->rand().isRandomizable());
+            // A std::randomize argument carries the call site's mark, not a rand qualifier.
+            nodep->user1(nodep->user1()
+                         || VN_AS(nodep, NodeVarRef)->varp()->rand().isRandomizable());
             return;
         }
         if (VN_IS(nodep, Const)) {
             nodep->user1(false);
             return;
         }
-        int anyChild = false;  // Used as bool
+        bool anyChild = false;
+        if (AstNodeFTaskRef* const callp = VN_CAST(nodep, NodeFTaskRef)) {
+            for (AstArg* argp = callp->argsp(); argp; argp = VN_AS(argp->nextp(), Arg)) {
+                if (!argp->exprp()) continue;
+                propagateUser1InlineRecurse(argp->exprp());
+                anyChild |= argp->exprp()->user1();
+            }
+        }
         if (AstNodeExpr* const cp = VN_CAST(nodep->op1p(), NodeExpr)) {
             propagateUser1InlineRecurse(cp);
             anyChild |= cp->user1();
@@ -2809,6 +2818,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         const bool rootAlias = eqp && VN_IS(eqp->rhsp(), ThisRef);
         if (foldOwner
             && (handleGuard || rootAlias || nodep->user4()
+                || (!nodep->condp()->user1()
+                    && nodep->exists([](AstNodeFTaskRef*) { return true; }))
                 || (!nodep->condp()->user1() && nodep->exists([](AstCMethodHard* methodp) {
                        AstNodeExpr* indexp = nullptr;
                        return SmtUtil::rowBasep(methodp, indexp)
@@ -3652,6 +3663,16 @@ class ConstraintExprVisitor final : public VNVisitor {
         const V3TaskConnects tconnects
             = V3Task::taskConnects(nodep, funcp->declsp(), nullptr, false);
 
+        // Preserve the actual arguments separately from the inlined return expression.
+        // Even an unused argument establishes ordering (IEEE 1800-2023 18.5.11).
+        std::vector<AstNodeExpr*> inputs;
+        for (const auto& connection : tconnects) {
+            AstArg* const argp = connection.second;
+            if (!argp || !argp->exprp() || !argp->exprp()->user1()) continue;
+            inputs.push_back(VN_AS(iterateSubtreeReturnEdits(argp->exprp()->cloneTree(false)),
+                                   NodeExpr));
+        }
+
         // Substitute params with args in the return expression.
         // Track the root via a local pointer: when the root itself is a VarRef to a port
         // (e.g. body `F = d;`), the cloned root has no back pointer, so foreach's
@@ -3678,9 +3699,27 @@ class ConstraintExprVisitor final : public VNVisitor {
 
         inlinedp->dtypep(nodep->dtypep());
         propagateUser1InlineRecurse(inlinedp);
-        nodep->replaceWith(inlinedp);
+        if (inputs.empty()) {
+            nodep->replaceWith(inlinedp);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            iterate(inlinedp);
+            return;
+        }
+        FileLine* const fl = nodep->fileline();
+        AstCExpr* const termp = new AstCExpr{fl};
+        termp->dtypep(nodep->findStringDType());
+        termp->add(new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp,
+                                 VAccess::READWRITE});
+        termp->add(".functionTerm(");
+        termp->add(VN_AS(iterateSubtreeReturnEdits(inlinedp), NodeExpr));
+        termp->add(", " + cvtToStr(nodep->width()) + ", {");
+        for (AstNodeExpr* inputp : inputs) {
+            if (inputp != inputs.front()) termp->add(", ");
+            termp->add(inputp);
+        }
+        termp->add("})");
+        nodep->replaceWith(termp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
-        iterate(inlinedp);
     }
     // Statements among the items need no lowering: the hoisted conditional disable-softs, the
     // registrations of a foreach body, and those that earlier items were lowered to

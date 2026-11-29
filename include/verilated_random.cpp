@@ -906,11 +906,10 @@ void VlRandomizer::randomConstraint(std::ostream& os, VlRNG& rngr, int bits,
 
 size_t VlRandomizer::hashConstraints(const std::vector<std::string>& extras) const {
     size_t h = 0;
-    for (const auto& c : m_constraints) {
-        h ^= std::hash<std::string>{}(c) + 0x9e3779b9 + (h << 6) + (h >> 2);
-    }
-    for (const auto& c : extras) {
-        h ^= std::hash<std::string>{}(c) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    for (const auto* terms : {&m_functionDefs, &m_constraints, &extras}) {
+        for (const auto& c : *terms) {
+            h ^= std::hash<std::string>{}(c) + 0x9e3779b9 + (h << 6) + (h >> 2);
+        }
     }
     for (const auto& var : m_vars) {
         h ^= std::hash<std::string>{}(var.first) + 0x9e3779b9 + (h << 6) + (h >> 2);
@@ -1007,7 +1006,7 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
 
     // Pinned vars make phase ordering moot; skip phased path in check-only.
     bool result;
-    if (!m_checkOnly && !m_solveBefore.empty()) {
+    if (!m_checkOnly && (!m_solveBefore.empty() || !m_functionDefs.empty())) {
         result = nextPhased(rngr, sess, uniqueExprs);
     } else {
         result = nextFlat(rngr, sess, uniqueExprs);
@@ -1075,13 +1074,15 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
             os << "))\n";
         }
     }
+    for (const auto& def : m_functionDefs) os << def;
 }
 
 void VlRandomizer::emitAsserts(std::ostream& os, const std::vector<std::string>& extras,
-                               bool named) const {
+                               bool named, const std::set<std::string>* omitp) const {
     for (const std::string& domain : m_varDomains) os << "(assert (= #b1 " << domain << "))\n";
     int j = 0;
     for (const std::string& constraint : m_constraints) {
+        if (omitp && omitp->count(constraint)) continue;
         if (named) {
             os << "(assert (! (= #b1 " << constraint << ") :named __Vcons" << j++ << "))\n";
         } else {
@@ -1089,6 +1090,7 @@ void VlRandomizer::emitAsserts(std::ostream& os, const std::vector<std::string>&
         }
     }
     for (const std::string& extra : extras) {
+        if (omitp && omitp->count(extra)) continue;
         if (named) {
             os << "(assert (! (= #b1 " << extra << ") :named __Vcons" << j++ << "))\n";
         } else {
@@ -1529,16 +1531,20 @@ void VlRandomizer::solveDiversityXor(VlRNG& rngr, VlSolverSession& sess)
 }
 
 // Re-add softs highest-priority first, dropping incompatible ones.
-void VlRandomizer::relaxSoftConstraints(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
+void VlRandomizer::relaxSoftConstraints(VlSolverSession& sess, const std::set<std::string>* omitp)
+    VL_REQUIRES(sess.m_mutex) {
     if (m_softConstraints.empty()) return;
     std::iostream& os = sess.os();
     os << "(push 1)\n";
-    for (const auto& s : m_softConstraints) os << "(assert (= #b1 " << s << "))\n";
+    for (const auto& s : m_softConstraints) {
+        if (!omitp || !omitp->count(s)) os << "(assert (= #b1 " << s << "))\n";
+    }
     os << "(check-sat)\n";
     const VlSolverStatus status = sess.readStatus();
     if (status == VlSolverStatus::SAT || status == VlSolverStatus::FAIL) return;
     os << "(pop 1)\n";
     for (auto it = m_softConstraints.rbegin(); it != m_softConstraints.rend(); ++it) {
+        if (omitp && omitp->count(*it)) continue;
         os << "(push 1)\n";
         os << "(assert (= #b1 " << *it << "))\n";
         os << "(check-sat)\n";
@@ -1800,7 +1806,15 @@ void VlRandomizer::disable_soft(const std::string& varName) {
     // IEEE 1800-2023 18.5.13: Remove all soft constraints referencing the variable
     m_softConstraints.erase(
         std::remove_if(m_softConstraints.begin(), m_softConstraints.end(),
-                       [&](const std::string& c) { return c.find(varName) != std::string::npos; }),
+                       [&](const std::string& c) {
+                           if (c.find(varName) != std::string::npos) return true;
+                           if (m_functionArgs.empty()) return false;
+                           VarLevels levels;
+                           functionVarLevels(c, 0, levels, false);
+                           return std::any_of(levels.begin(), levels.end(), [&](const auto& vars) {
+                               return vars.count(varName);
+                           });
+                       }),
         m_softConstraints.end());
 }
 
@@ -1847,6 +1861,8 @@ void VlRandomizer::clearConstraints() {
     m_constraintVarEnds.clear();
     m_constraints_line.clear();
     m_solveBefore.clear();
+    m_functionDefs.clear();
+    m_functionArgs.clear();
     m_softConstraints.clear();
     m_uniqueArrays.clear();  // Re-registered by constraint setup
     // Keep m_vars for class member randomization
@@ -1862,6 +1878,109 @@ void VlRandomizer::clearAll() {
 }
 
 void VlRandomizer::markRandc(const std::string& name) { m_randcVarNames.insert(name); }
+
+// Keep the function boundary visible after compiler inlining. A definition denotes the
+// return value, while its actual arguments determine the implicit ordering (18.5.11).
+std::string VlRandomizer::functionTerm(const std::string& result, unsigned width,
+                                       std::initializer_list<std::string> inputs) {
+    const std::string name = "__Vfunc_" + std::to_string(m_functionDefs.size());
+    m_functionDefs.push_back("(define-fun " + name + " () (_ BitVec " + std::to_string(width)
+                             + ") " + result + ")\n");
+    m_functionArgs.emplace(name, inputs);
+    return name;
+}
+
+// Solver variable names and the reserved function names are complete SMT atoms.
+void VlRandomizer::functionVarLevels(const std::string& term, size_t depth,
+                                     VarLevels& levelsr, bool activeOnly) const {
+    const char* const delimiters = "() \t\n\r";
+    for (size_t i = term.find_first_not_of(delimiters); i != std::string::npos;) {
+        const size_t end = term.find_first_of(delimiters, i);
+        const std::string token = term.substr(i, end - i);
+        const size_t prev = i ? term.find_last_not_of(" \t\n\r", i - 1) : std::string::npos;
+        const auto call = m_functionArgs.find(token);
+        if (prev != std::string::npos && term[prev] == '(') {
+            // An operator (e.g. bvand) can also be an SV variable name. Indexed
+            // operators and bit-vector literals group their parameters under "_".
+            if (token == "_") {
+                const size_t close = term.find(')', end);
+                if (close == std::string::npos) break;
+                i = term.find_first_not_of(delimiters, close + 1);
+                continue;
+            }
+        } else if (call != m_functionArgs.end()) {
+            for (const auto& arg : call->second) {
+                functionVarLevels(arg, depth + 1, levelsr, activeOnly);
+            }
+        } else {
+            const auto var = m_vars.find(token);
+            if (!activeOnly || (var != m_vars.end() && !isFrozenVar(token, *var->second))) {
+                if (levelsr.size() <= depth) levelsr.resize(depth + 1);
+                levelsr[depth].insert(token);
+            }
+        }
+        if (end == std::string::npos) break;
+        i = term.find_first_not_of(delimiters, end);
+    }
+}
+
+size_t VlRandomizer::functionLayers(const std::vector<std::string>& extra,
+                                    std::vector<std::vector<std::string>>& layersr,
+                                    std::map<std::string, size_t>& activePhaser) const {
+    if (m_functionDefs.empty()) return 0;
+    std::map<std::string, VarLevels> reads;
+    std::map<std::string, std::set<std::string>> predecessors;
+    std::set<std::string> inputs;
+    for (const auto* terms : {&m_constraints, &m_softConstraints, &extra}) {
+        for (const auto& term : *terms) {
+            VarLevels& levels = reads[term];
+            functionVarLevels(term, 0, levels);
+            for (size_t d = 1; d < levels.size(); ++d) {
+                for (const auto& arg : levels[d]) {
+                    inputs.insert(arg);
+                    predecessors.emplace(arg, std::set<std::string>{});
+                    for (size_t outer = 0; outer < d; ++outer) {
+                        for (const auto& result : levels[outer]) predecessors[result].insert(arg);
+                    }
+                }
+            }
+        }
+    }
+    std::map<std::string, size_t> phase;
+    while (!inputs.empty()) {
+        std::vector<std::string> ready;
+        for (const auto& input : inputs) {
+            const auto& deps = predecessors.at(input);
+            if (std::all_of(deps.begin(), deps.end(),
+                            [&](const std::string& dep) { return phase.count(dep); })) {
+                ready.push_back(input);
+            }
+        }
+        if (ready.empty()) {
+            VL_FATAL_MT("", 0, "randomize", "Circular dependency in constraint function arguments");
+            return 0;
+        }
+        for (const auto& name : ready) {
+            inputs.erase(name);
+            phase[name] = layersr.size();
+        }
+        layersr.push_back(std::move(ready));
+    }
+    // Only constraints involving the current or earlier variables are eligible.
+    // A call itself becomes available in the phase after its last argument.
+    for (const auto& entry : reads) {
+        size_t first = 0;
+        for (size_t d = 0; d < entry.second.size(); ++d) {
+            for (const auto& name : entry.second[d]) {
+                const auto it = phase.find(name);
+                const size_t available = it == phase.end() ? layersr.size() : it->second + (d != 0);
+                first = std::max(first, available);
+            }
+        }
+        activePhaser[entry.first] = first;
+    }
+    return layersr.size();
+}
 
 void VlRandomizer::solveBefore(const std::string& beforeName, const std::string& afterName) {
     m_solveBefore.emplace_back(beforeName, afterName);
@@ -1924,7 +2043,10 @@ bool VlRandomizer::nextPhased(VlRNG& rngr, VlSolverSession& sess,
     VL_REQUIRES(sess.m_mutex) {
     // Solve layer by layer with ALL constraints, pinning earlier layers
     std::vector<std::vector<std::string>> layers;
+    std::map<std::string, size_t> activePhase;
+    const size_t functionPhases = functionLayers(uniqueExprs, layers, activePhase);
     if (!buildSolveLayers(layers)) return false;
+    if (functionPhases && layers.size() == functionPhases) layers.emplace_back();
 
     // No layers means no solve_before pair survived
     if (layers.empty()) return nextFlat(rngr, sess, uniqueExprs);
@@ -1933,16 +2055,20 @@ bool VlRandomizer::nextPhased(VlRNG& rngr, VlSolverSession& sess,
     if (!txn.ok()) return false;
     // Retry once with the randc cycle cleared, as nextFlat does
     bool exhausted = false;
-    if (solvePhases(rngr, sess, layers, uniqueExprs, exhausted)) return true;
+    if (solvePhases(rngr, sess, layers, uniqueExprs, exhausted, functionPhases, activePhase)) {
+        return true;
+    }
     if (!exhausted) return false;
     m_randcUsedValues.clear();
     sess.os() << "(reset)\n";
-    return solvePhases(rngr, sess, layers, uniqueExprs, exhausted);
+    return solvePhases(rngr, sess, layers, uniqueExprs, exhausted, functionPhases, activePhase);
 }
 
 bool VlRandomizer::solvePhases(VlRNG& rngr, VlSolverSession& sess,
                                const std::vector<std::vector<std::string>>& layers,
-                               const std::vector<std::string>& uniqueExprs, bool& exhaustedr)
+                               const std::vector<std::string>& uniqueExprs, bool& exhaustedr,
+                               size_t functionPhases,
+                               const std::map<std::string, size_t>& activePhase)
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     std::map<std::string, std::string> solvedValues;  // varName -> SMT value literal
@@ -1960,13 +2086,20 @@ bool VlRandomizer::solvePhases(VlRNG& rngr, VlSolverSession& sess,
         for (const auto& entry : solvedValues) {
             os << "(assert (= " << entry.first << " " << entry.second << "))\n";
         }
-        emitAsserts(os, uniqueExprs, false);
+        std::set<std::string> omit;
+        if (phase < functionPhases) {
+            for (const auto& entry : activePhase) {
+                if (entry.second > phase) omit.insert(entry.first);
+            }
+        }
+        const auto* const omitp = omit.empty() ? nullptr : &omit;
+        emitAsserts(os, uniqueExprs, false, omitp);
 
         // Randc: exclude previously used values
         emitRandcExclusions(os);
 
         // Soft constraints participate in every phase, priority-ordered.
-        relaxSoftConstraints(sess);
+        relaxSoftConstraints(sess, omitp);
 
         // Initial check-sat WITHOUT diversity (guaranteed sat if constraints are consistent)
         os << "(check-sat)\n";

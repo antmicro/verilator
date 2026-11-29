@@ -289,6 +289,15 @@ class VlRandomizer VL_NOT_FINAL {
     size_t m_randcConstraintHash = 0;  // Hash of constraints when history was valid
     std::vector<std::pair<std::string, std::string>>
         m_solveBefore;  // Solve-before ordering pairs (beforeVar, afterVar)
+    // Definitions are emitted in evaluation order so a function may use a nested call.
+    std::vector<std::string> m_functionDefs;
+    std::map<std::string, std::vector<std::string>> m_functionArgs;
+    using VarLevels = std::vector<std::set<std::string>>;
+    void functionVarLevels(const std::string& term, size_t depth, VarLevels& levelsr,
+                           bool activeOnly = true) const;
+    size_t functionLayers(const std::vector<std::string>& extra,
+                          std::vector<std::vector<std::string>>& layersr,
+                          std::map<std::string, size_t>& activePhaser) const;
     bool m_checkOnly = false;  // Set for randomize(null)
     // A copied inline generator shares the registered size storage until its solver returns.
     struct RowSize final {
@@ -324,7 +333,7 @@ class VlRandomizer VL_NOT_FINAL {
         return result;
     }
     // Assert the maximal compatible soft-constraint set onto the open session.
-    void relaxSoftConstraints(VlSolverSession& sess);
+    void relaxSoftConstraints(VlSolverSession& sess, const std::set<std::string>* omitp = nullptr);
     // Indices of the "__Va<N>" literals named by (get-unsat-assumptions).
     std::vector<int> readUnsatAssumptions(VlSolverSession& sess);
     void reportUnsatSetup(VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);
@@ -337,7 +346,8 @@ class VlRandomizer VL_NOT_FINAL {
     std::vector<std::string> buildUniqueExprs() const;
     void emitDefines(std::ostream& os) const;
     void emitDeclares(std::ostream& os, bool pinCurrent) const;
-    void emitAsserts(std::ostream& os, const std::vector<std::string>& extras, bool named) const;
+    void emitAsserts(std::ostream& os, const std::vector<std::string>& extras, bool named,
+                     const std::set<std::string>* omitp = nullptr) const;
     bool nextFlat(VlRNG& rngr, VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);
 
     // --- UniGen2 (a near-uniform constrained randomization sampler) fields ---
@@ -390,7 +400,8 @@ class VlRandomizer VL_NOT_FINAL {
                     const std::vector<std::string>& uniqueExprs);
     bool solvePhases(VlRNG& rngr, VlSolverSession& sess,
                      const std::vector<std::vector<std::string>>& layers,
-                     const std::vector<std::string>& uniqueExprs, bool& exhaustedr);
+                     const std::vector<std::string>& uniqueExprs, bool& exhaustedr,
+                     size_t functionPhases, const std::map<std::string, size_t>& activePhase);
     bool solvePhaseValues(VlSolverSession& sess, VlRNG& rngr,
                           const std::vector<std::string>& layerVars,
                           std::map<std::string, std::string>& solvedValuesr);
@@ -978,6 +989,8 @@ public:
 
     // varNames are the solver variables the constraint names, kept without copying until
     // clearConstraints(), so they must live that long (the generated code passes literals)
+    std::string functionTerm(const std::string& result, unsigned width,
+                             std::initializer_list<std::string> inputs);
     void hard(std::string constraint, std::initializer_list<const char*> varNames = {},
               const char* filename = "", uint32_t linenum = 0, const char* source = "");
     void soft(std::string constraint, const char* filename = "", uint32_t linenum = 0,

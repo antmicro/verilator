@@ -8310,7 +8310,10 @@ class WidthVisitor final : public VNVisitor {
         nodep->dtypeFrom(m_vup->dtypep());
     }
     void visit(AstCReturn* nodep) override { nodep->v3fatalSrc("Should not exist yet"); }
-    void visit(AstConstraintRef* nodep) override { userIterateChildren(nodep, nullptr); }
+    void visit(AstConstraintRef* nodep) override {
+        // The receiver is a self-determined expression, including an indexed class handle.
+        userIterate(nodep->fromp(), WidthVP{SELF, BOTH}.p());
+    }
     void visit(AstDisplay* nodep) override {
         assertAtStatement(nodep);
         if (nodep->filep()) iterateCheckFileDesc(nodep, nodep->filep(), BOTH);

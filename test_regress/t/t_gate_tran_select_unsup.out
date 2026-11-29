@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_gate_tran_select_unsup.v:8:8: Unsupported: tran connection requires statically selected wire nets
+                                                    : ... note: In instance 't'
+    8 |   tran (term, bus[index]);
+      |        ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

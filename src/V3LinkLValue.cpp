@@ -156,6 +156,14 @@ class LinkLValueVisitor final : public VNVisitor {
             }
         }
     }
+    void visit(AstTran* nodep) override {
+        VL_RESTORER(m_setRefLvalue);
+        m_setRefLvalue = VAccess::READWRITE;
+        iterate(nodep->ap());
+        iterate(nodep->bp());
+        m_setRefLvalue = VAccess::READ;
+        iterateNull(nodep->offp());
+    }
     void visit(AstAlias* nodep) override {
         VL_RESTORER(m_setRefLvalue);
         m_setRefLvalue = VAccess::READWRITE;
@@ -418,11 +426,7 @@ static bool constantPortSelect(AstNodePreSel* selp) {
     return VN_IS(selp->rhsp(), Const) && (!selp->thsp() || VN_IS(selp->thsp(), Const));
 }
 
-static bool plainNet(const AstVar* varp) {
-    return varp
-           && (varp->varType() == VVarType::WIRE || varp->varType() == VVarType::TRIWIRE
-               || varp->varType() == VVarType::PORT);
-}
+static bool plainNet(const AstVar* varp) { return varp && varp->varType().isPlainNet(); }
 
 // Return the nets in a collapsible port actual. Only constant selects participate.
 static bool collectPortNets(AstNode* exprp, std::vector<AstVar*>& nets) {

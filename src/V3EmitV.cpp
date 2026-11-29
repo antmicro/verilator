@@ -389,6 +389,17 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         iterateAndNextConstNull(nodep->rhsp());
         if (!m_suppressSemi) puts(";\n");
     }
+    void visit(AstTran* nodep) override {
+        putbs(nodep->offp() ? "tranif0 (" : "tran (");
+        iterateConst(nodep->ap());
+        puts(", ");
+        iterateConst(nodep->bp());
+        if (nodep->offp()) {
+            puts(", ");
+            iterateConst(nodep->offp());
+        }
+        puts(");\n");
+    }
     void visit(AstAlias* nodep) override {
         putbs("alias ");
         iterateConst(nodep->itemsp());

@@ -26,9 +26,9 @@
 %Error-UNSUPPORTED: t/t_parse_unsup.v:37:9: Unsupported: Verilog 1995 gate primitive: rcmos
    37 |   rcmos (a, b, c, d);
       |         ^
-%Error-UNSUPPORTED: t/t_parse_unsup.v:38:11: Unsupported: Verilog 1995 gate primitive: tranif0
-   38 |   tranif0 (a, b, c);
-      |           ^
+%Error-UNSUPPORTED: t/t_parse_unsup.v:38:12: Unsupported: Verilog 1995 gate primitive: rtranif0
+   38 |   rtranif0 (a, b, c);
+      |            ^
 %Error-UNSUPPORTED: t/t_parse_unsup.v:39:8: Unsupported: Verilog 1995 gate primitive: cmos
    39 |   cmos (a, b, c, d);
       |        ^

@@ -1253,12 +1253,17 @@ public:
 class AstRelease final : public AstNodeStmt {
     // Procedural 'release' statement
     // @astgen op1 := lhsp : AstNodeExpr
+    bool m_continuouslyDriven = false;  // Released element has a projected continuous driver
 public:
     AstRelease(FileLine* fl, AstNodeExpr* lhsp)
         : ASTGEN_SUPER_Release(fl) {
         this->lhsp(lhsp);
     }
     ASTGEN_MEMBERS_AstRelease;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    bool continuouslyDriven() const { return m_continuouslyDriven; }
+    void continuouslyDriven(bool flag) { m_continuouslyDriven = flag; }
 };
 class AstRepeat final : public AstNodeStmt {
     // @astgen op1 := countp : AstNodeExpr

@@ -48,7 +48,7 @@ module t;
   } unpacked_pulled;
   pulled_stream_port member_pull (.pad(unpacked_pulled.pad));
 
-  // Pulled ports must also diagnose unsupported unpacked element connections.
+  // A constant unpacked element accepts a pulled output.
   wire [8:0] pulled_elements [1:0];
   pulled_stream_port element_pull (.pad(pulled_elements[0]));
 
@@ -56,7 +56,7 @@ module t;
   wire [6:0] pulled_array [3:0];
   pulled_array_port slice_pull (.pad(pulled_array[2:1]));
 
-  // Without a pull diagnostic, these destinations must still report unsupported LHSs.
+  // Unpulled members and slices still diagnose their unsupported destinations.
   struct {
     logic [8:0] pad;
   } unpacked_unpulled;

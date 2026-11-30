@@ -2544,6 +2544,12 @@ class ConstVisitor final : public VNVisitor {
             && !VN_IS(nodep, AssignDly)) {
             // X = X.  Quite pointless, though X <= X may override another earlier assignment
             if (VN_IS(nodep, AssignW)) {
+                if (VN_AS(nodep->lhsp(), VarRef)->varp()->tristateDriveMask()) {
+                    // With tied inout ports, a strength may only inherit its own enable.
+                    // Without another contributing driver that strength is high impedance.
+                    replaceZero(nodep->rhsp());
+                    return true;
+                }
                 if (!v3Global.opt.pedantic())
                     nodep->v3error(
                         "Wire inputs its own output, creating circular logic (wire x=x)");

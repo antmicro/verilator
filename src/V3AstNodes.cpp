@@ -4072,6 +4072,14 @@ AstNodeDType* AstRefDType::subDTypep() const VL_MT_STABLE {
     if (typedefp()) return typedefp()->subDTypep();
     return refDTypep();  // Maybe nullptr
 }
+void AstRelease::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (continuouslyDriven()) str << " continuouslyDriven";
+}
+void AstRelease::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, continuouslyDriven);
+    dumpJsonGen(str);
+}
 void AstRtmdDTAtom::dump(std::ostream& str) const {
     Super::dump(str);
     str << " [" << keyword().ascii() << " w" << bits();

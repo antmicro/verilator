@@ -2551,6 +2551,7 @@ class AstVar final : public AstNode {
     // @astgen ptr := m_forceRdVarp : Optional[AstVar]  // [AfterForce] Generated force read signal
     // @astgen ptr := m_forceTargetp : Optional[AstVar] // [Tristate->linkDotScope] Collapsed force
     // target
+    // @astgen ptr := m_vpiDriveTargetp : Optional[AstVar]  // Public storage for this sampled mask
     // @astgen ptr := m_forceEnVarp : Optional[AstVar]  // [AfterForce] Generated force enable
     // @astgen ptr := m_hdlForceVecp : Optional[AstVar] // [AfterForce] HDL forces on public data
     // @astgen ptr := m_forceValVarp : Optional[AstVar]  // [AfterForce] Generated force value
@@ -2633,6 +2634,7 @@ class AstVar final : public AstNode {
     bool m_ignorePostWrite : 1;  // Ignore writes in 'Post' blocks during ordering
     bool m_ignoreSchedWrite : 1;  // Ignore writes in scheduling (for special optimizations)
     bool m_dfgTriLowered : 1;  // Signal/temporary introduced by tristate lowering
+    bool m_tristateDriveMask : 1;  // Per-strength drive enable synthesized by tristate lowering
     bool m_dfgAllowMultidriveTri : 1;  // Allow DFG MULTIDRIVEN warning for intentional tri nets
     bool m_globalConstrained : 1;  // Global constraint per IEEE 1800-2023 18.5.8
     bool m_isStdRandomizeArg : 1;  // A std::randomize argument or its separately solved array size
@@ -2706,6 +2708,7 @@ class AstVar final : public AstNode {
         m_ignorePostWrite = false;
         m_ignoreSchedWrite = false;
         m_dfgTriLowered = false;
+        m_tristateDriveMask = false;
         m_dfgAllowMultidriveTri = false;
         m_globalConstrained = false;
         m_isStdRandomizeArg = false;
@@ -2916,6 +2919,8 @@ public:
     void forceRdVarp(AstVar* const nodep) { m_forceRdVarp = nodep; }
     AstVar* hdlForceVecp() const { return m_hdlForceVecp; }
     void hdlForceVecp(AstVar* varp) { m_hdlForceVecp = varp; }
+    AstVar* vpiDriveTargetp() const { return m_vpiDriveTargetp; }
+    void vpiDriveTargetp(AstVar* targetp) { m_vpiDriveTargetp = targetp; }
     AstVar* forceEnVarp() const { return m_forceEnVarp; }
     void forceEnVarp(AstVar* const nodep) { m_forceEnVarp = nodep; }
     AstVar* forceValVarp() const { return m_forceValVarp; }
@@ -2937,6 +2942,8 @@ public:
     void setIgnoreSchedWrite() { m_ignoreSchedWrite = true; }
     bool dfgTriLowered() const { return m_dfgTriLowered; }
     void setDfgTriLowered() { m_dfgTriLowered = true; }
+    bool tristateDriveMask() const { return m_tristateDriveMask; }
+    void setTristateDriveMask() { m_tristateDriveMask = true; }
     bool dfgAllowMultidriveTri() const { return m_dfgAllowMultidriveTri; }
     void setDfgAllowMultidriveTri() { m_dfgAllowMultidriveTri = true; }
     void globalConstrained(bool flag) { m_globalConstrained = flag; }

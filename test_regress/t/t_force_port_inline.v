@@ -37,6 +37,12 @@ module top;
       o_c
   );
 
+  // The target belongs to another instance, but the force RHS senses a local
+  // resolved net and must continue to follow its driver.
+  bit drive_sense = 0;
+  tri sense;
+  assign sense = drive_sense ? 1'b0 : 1'bz;
+
   logic clk = 1'b0;
   always #1 clk = ~clk;
   int cyc = 0;
@@ -56,7 +62,7 @@ module top;
     end
     else if (cyc == 2) begin
       force sub_v.i = 8'h02;
-      force sub_v.m = 8'h03;
+      force sub_v.m = (sense === 1'bz) ? 8'h03 : 8'h53;
       force sub_v.o = 8'h04;
       force sub_c.i = 8'h20;
       force sub_c.m = 8'h30;
@@ -72,8 +78,10 @@ module top;
       `checkh(sub_c.m, 8'h30);
       `checkh(sub_c.o, 8'h40);
       `checkh(o_c, 8'h40);
+      drive_sense <= 1;
     end
     else if (cyc == 4) begin
+      `checkh(sub_v.m, 8'h53);
       release sub_v.i;
       release sub_v.m;
       release sub_v.o;

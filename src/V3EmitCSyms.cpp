@@ -1599,6 +1599,15 @@ EmitCSyms::TextStmts EmitCSyms::getSymCtorStmts() {
                 const AstVar* const varp = svd.m_varp;
                 const VarDims dims = dimsFor(svd);
 
+                // Register the data and mask at construction, before VPI startup callbacks.
+                if (const AstVar* const targetp = varp->vpiDriveTargetp()) {
+                    const std::string inst = "vlSymsp->" + instName(scopep) + ".";
+                    const std::string target = inst + varName(targetp);
+                    residual.emplace_back("vlSymsp->__VvpiDeposits.addDriveMask(&" + target + ", &"
+                                          + inst + varName(varp) + ", sizeof(" + target + "));");
+                    continue;
+                }
+
                 // Actual force-control declarations fold into the base variable's insert.
                 if (svd.m_isForceControl) continue;
 

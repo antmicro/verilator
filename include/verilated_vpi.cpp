@@ -73,6 +73,31 @@ struct VlVpiDeposits::Store final {
     std::map<const void*, Entry> entries;
 };
 
+struct VlVpiDeposits::DriveMasks final {
+    struct Range final {
+        uint8_t* maskp;
+        size_t bytes;
+    };
+    std::map<uintptr_t, Range> byAddress;
+};
+
+void VlVpiDeposits::addDriveMask(const void* datap, void* maskp, size_t bytes) {
+    if (!m_driveMasksp) m_driveMasksp.reset(new DriveMasks);
+    m_driveMasksp->byAddress.emplace(reinterpret_cast<uintptr_t>(datap),
+                                     DriveMasks::Range{static_cast<uint8_t*>(maskp), bytes});
+}
+
+void* VlVpiDeposits::driveMaskp(const void* datap) const {
+    if (!m_driveMasksp) return nullptr;
+    const uintptr_t address = reinterpret_cast<uintptr_t>(datap);
+    const auto& ranges = m_driveMasksp->byAddress;
+    auto it = ranges.upper_bound(address);
+    if (it == ranges.begin()) return nullptr;
+    --it;
+    const size_t offset = address - it->first;
+    return offset < it->second.bytes ? it->second.maskp + offset : nullptr;
+}
+
 VlVpiDeposits::VlVpiDeposits() = default;
 VlVpiDeposits::~VlVpiDeposits() = default;
 
@@ -543,6 +568,10 @@ public:
             m_bitOffset = vop->m_bitOffset;
             // Not copying m_prevDatap, must be nullptr
         }
+    }
+    VerilatedVpioVar(const VerilatedVpioVar* vop, void* datap)
+        : VerilatedVpioVar{vop} {
+        m_varDatap = datap;
     }
     ~VerilatedVpioVar() override {
         if (m_prevDatap) VL_DO_CLEAR(delete[] m_prevDatap, m_prevDatap = nullptr);
@@ -3950,6 +3979,23 @@ void vpi_get_value(vpiHandle object, p_vpi_value valuep) {
     VL_VPI_ERROR_(__FILE__, __LINE__, "%s: Unsupported vpiHandle '%p'", __func__, object);
 }
 
+// A successful deposit drives the same bits that were converted to native storage.
+static void vl_vpi_mark_driven(const VerilatedVpioVar* vop, unsigned index = 0, unsigned num = 1,
+                               bool leftIsLow = true) {
+    const auto* const storep = vop->scopep()->symsp()->vpiDepositsp();
+    if (!storep) return;
+    auto* const basep = static_cast<uint8_t*>(storep->driveMaskp(vop->readDatap()));
+    if (!basep) return;
+    const unsigned size = vop->size();
+    for (unsigned i = 0; i < num; ++i) {
+        VerilatedVpioVar mask{vop, basep + index * vop->entSize()};
+        VerilatedVpiImp::setAllBitsToValue(&mask, 1);
+        index = leftIsLow    ? index == (size - 1) ? 0 : index + 1
+                : index == 0 ? size - 1
+                             : index - 1;
+    }
+}
+
 vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_p*/,
                         PLI_INT32 flags) {
     VL_DEBUG_IF_PLI(VL_DBG_MSGF("- vpi: vpi_put_value %p %p\n", object, valuep););
@@ -4181,6 +4227,7 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
             before.assign(rawp, rawp + baseSignalVop->varp()->entSize());
         }
         const auto finishWrite = [&]() {
+            if (forceFlag != vpiForceFlag) vl_vpi_mark_driven(baseSignalVop);
             if (depositsp) depositsp->capture(baseSignalVop, std::move(before));
             // A VPI force captures its value independently of later legacy mask writes.
             if (vecp && forceFlag == vpiForceFlag && valuep->format != vpiRealVal) {
@@ -4771,6 +4818,9 @@ void vl_put_value_array(vpiHandle object, p_vpi_arrayvalue arrayvalue_p, const P
     const bool leftIsLow = vop->rangep()->left() == vop->rangep()->low();
     const int index
         = leftIsLow ? index_p[0] - vop->rangep()->left() : vop->rangep()->left() - index_p[0];
+
+    VerilatedVpiImp::evalNeeded(true);
+    vl_vpi_mark_driven(vop, index, num, leftIsLow);
 
     if (arrayvalue_p->format == vpiShortIntVal) {
         const PLI_UINT16* shortintsp

@@ -136,20 +136,6 @@
                       t/t_lint_always_comb_multidriven_bad.v:200:15: ... Location of other write
   200 |   always_comb nest_union.un.val1 = d;
       |               ^~~~~~~~~~
-%Warning-MULTIDRIVEN: t/t_lint_always_comb_multidriven_bad.v:21:14: Bit [0] of signal 't.out6' have multiple combinational drivers. This can cause performance degradation.
-                      t/t_lint_always_comb_multidriven_bad.v:40:20: ... Location of offending driver
-   40 |   always_comb out6 = d;
-      |                    ^
-                      t/t_lint_always_comb_multidriven_bad.v:41:20: ... Location of offending driver
-   41 |   always_comb out6 = 1'b0;   
-      |                    ^
-%Warning-MULTIDRIVEN: t/t_lint_always_comb_multidriven_bad.v:20:14: Bit [0] of signal 't.out5' have multiple combinational drivers. This can cause performance degradation.
-                      t/t_lint_always_comb_multidriven_bad.v:37:20: ... Location of offending driver
-   37 |   always_comb out5 = 1'b0;
-      |                    ^
-                      t/t_lint_always_comb_multidriven_bad.v:38:20: ... Location of offending driver
-   38 |   always_comb out5 = d;   
-      |                    ^
 %Warning-MULTIDRIVEN: t/t_lint_always_comb_multidriven_bad.v:19:14: Bit [0] of signal 't.out4' have multiple combinational drivers. This can cause performance degradation.
                       t/t_lint_always_comb_multidriven_bad.v:34:20: ... Location of offending driver
    34 |   always_comb out4 = 1'b0;
@@ -163,5 +149,19 @@
       |               ^
                       t/t_lint_always_comb_multidriven_bad.v:29:20: ... Location of offending driver
    29 |   always_comb out2 = 1'b0;   
+      |                    ^
+%Warning-MULTIDRIVEN: t/t_lint_always_comb_multidriven_bad.v:20:14: Bit [0] of signal 't.out5' have multiple combinational drivers. This can cause performance degradation.
+                      t/t_lint_always_comb_multidriven_bad.v:37:20: ... Location of offending driver
+   37 |   always_comb out5 = 1'b0;
+      |                    ^
+                      t/t_lint_always_comb_multidriven_bad.v:38:20: ... Location of offending driver
+   38 |   always_comb out5 = d;   
+      |                    ^
+%Warning-MULTIDRIVEN: t/t_lint_always_comb_multidriven_bad.v:21:14: Bit [0] of signal 't.out6' have multiple combinational drivers. This can cause performance degradation.
+                      t/t_lint_always_comb_multidriven_bad.v:40:20: ... Location of offending driver
+   40 |   always_comb out6 = d;
+      |                    ^
+                      t/t_lint_always_comb_multidriven_bad.v:41:20: ... Location of offending driver
+   41 |   always_comb out6 = 1'b0;   
       |                    ^
 %Error: Exiting due to

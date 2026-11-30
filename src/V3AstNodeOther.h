@@ -2497,6 +2497,7 @@ class AstVar final : public AstNode {
     bool m_trace : 1;  // Trace this variable
     bool m_isLatched : 1;  // Not assigned in all control paths of combo always
     bool m_isForceable : 1;  // May be forced/released externally from user C code
+    bool m_hasCollapsedOutputForce : 1;  // Output net shares its actual net's force state
     bool m_isForcedByCode : 1;  // May be forced/released from AstAssignForce/AstRelease
     bool m_isReadByDpi : 1;  // This variable can be read by a DPI Export
     bool m_isWrittenByDpi : 1;  // This variable can be written by a DPI Export
@@ -2565,6 +2566,7 @@ class AstVar final : public AstNode {
         m_trace = false;
         m_isLatched = false;
         m_isForceable = false;
+        m_hasCollapsedOutputForce = false;
         m_isForcedByCode = false;
         m_isReadByDpi = false;
         m_isWrittenByDpi = false;
@@ -2766,6 +2768,8 @@ public:
     void untypedParam(bool flag) { m_untypedParam = flag; }
     void trace(bool flag) { m_trace = flag; }
     void isLatched(bool flag) { m_isLatched = flag; }
+    bool hasCollapsedOutputForce() const { return m_hasCollapsedOutputForce; }
+    void setCollapsedOutputForce() { m_hasCollapsedOutputForce = true; }
     bool isForceable() const { return m_isForceable; }
     AstVar* forceRdVarp() const { return m_forceRdVarp; }
     void forceRdVarp(AstVar* const nodep) { m_forceRdVarp = nodep; }
@@ -2827,6 +2831,12 @@ public:
     bool isIfaceParam() const { return m_isIfaceParam; }
     bool isSignal() const { return varType().isSignal(); }
     bool isNet() const { return varType().isNet(); }
+    // A packed output defaults to a wire only with an implicit data type.
+    bool isPlainOutputNet() const {
+        return declDirection().isOutput() && dtypep()->skipRefp()->isIntegralOrPacked()
+               && (varType() == VVarType::WIRE || varType() == VVarType::TRIWIRE
+                   || (varType().isPort() && !isDeclTyped()));
+    }
     bool isNetOrImplicitInout() const {
         return isNet() || (varType().isPort() && declDirection() == VDirection::INOUT);
     }

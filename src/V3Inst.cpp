@@ -98,8 +98,10 @@ class InstVisitor final : public VNVisitor {
         // A whole-net inout connection shares its force state on the resolved bus.
         const AstVarRef* const actualp = VN_CAST(exprp, VarRef);
         const bool collapsedForce
-            = modVarp->declDirection() == VDirection::INOUT && modVarp->isForced() && actualp
-              && actualp->varp()->isNet() && actualp->varp()->isForced();
+            = (modVarp->declDirection() == VDirection::INOUT || modVarp->hasCollapsedOutputForce())
+              && modVarp->isForced() && actualp
+              && (actualp->varp()->isNetOrImplicitInout() || actualp->varp()->isPlainOutputNet())
+              && actualp->varp()->isForced();
         // An input port stays a variable of its own if its module is not inlined, so the
         // instances can share their code; V3Inline and V3Coalesce remove the rest. A
         // --lib-create wrapper calls into the library and an interface has no code of its

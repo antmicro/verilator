@@ -2685,7 +2685,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 nodep->addNextHere(newp);
                 // We'll iterate on the new AstPull later
             }
-            if (nodep->isInout() || m_varAux(nodep).hierDriver) {
+            if (nodep->isInout() || nodep->hasCollapsedOutputForce() || m_varAux(nodep).hierDriver) {
                 //|| varp->isOutput()
                 // Note unconnected output only changes behavior vs. previous
                 // versions and causes outputs that don't come from anywhere to
@@ -2786,14 +2786,33 @@ class TristateVisitor final : public TristateBaseVisitor {
     void linkForceEnables(AstNetlist* netlistp,
                           std::vector<std::pair<AstNodeModule*, AstAlias*>>& aliases) {
         if (!v3Global.hasForceableSignals()) return;
+        // A whole output net collapses across compatible connections (IEEE 1800-2023
+        // 23.3.3.7). Each instance of a module uses the same split-port interface.
+        std::set<AstVar*> incompatibleOutputs;
+        netlistp->foreach([&](AstPin* pinp) {
+            AstVar* const portp = pinp->modVarp();
+            if (!portp || !portp->isPlainOutputNet()) return;
+            const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
+            if (!refp || !(refp->varp()->isNetOrImplicitInout() || refp->varp()->isPlainOutputNet())
+                || refp->varp()->isWiredNet() || refp->dtypep() != portp->dtypep()) {
+                incompatibleOutputs.insert(portp);
+            }
+        });
+        std::set<AstVar*> outputPorts;
         std::map<AstVar*, std::vector<AstVar*>> neighbors;
         std::vector<AstPin*> pins;
         netlistp->foreach([&](AstPin* pinp) {
             AstVar* const portp = pinp->modVarp();
             AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
-            if (!portp || !portp->isInout() || !refp || !refp->varp()->isNet()) return;
-            neighbors[portp].push_back(refp->varp());
-            neighbors[refp->varp()].push_back(portp);
+            if (!portp || !refp) return;
+            AstVar* const actualp = refp->varp();
+            if (!(actualp->isNetOrImplicitInout() || actualp->isPlainOutputNet())) return;
+            if (!portp->isInout()) {
+                if (!portp->isPlainOutputNet() || incompatibleOutputs.count(portp)) return;
+                outputPorts.insert(portp);
+            }
+            neighbors[portp].push_back(actualp);
+            neighbors[actualp].push_back(portp);
             pins.push_back(pinp);
         });
         std::vector<AstVar*> work;
@@ -2804,6 +2823,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         for (size_t i = 0; i < work.size(); ++i) {
             AstVar* const varp = work[i];
             if (m_forceEnVars.count(varp)) continue;
+            if (outputPorts.count(varp)) varp->setCollapsedOutputForce();
             varp->setForcedByCode();
             // The resolved signal can be the force target even when the HDL named a port.
             // Expose the effective, forced value to VPI just as V3LinkLValue does.
@@ -2812,7 +2832,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
             AstNodeModule* const ownerp = findParentModule(varp);
             AstVar* enp;
-            if (varp->isInout() && !ownerp->isTop()) {
+            if ((varp->isInout() || varp->hasCollapsedOutputForce()) && !ownerp->isTop()) {
                 enp = new AstVar{varp->fileline(), VVarType::MODULETEMP,
                                  varp->name() + "__VforceSenseEn", varp->dtypep()};
                 ownerp->addStmtsp(enp);

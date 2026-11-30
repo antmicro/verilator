@@ -649,6 +649,11 @@ public:
             for (AstNode* const blockp : scopep->blockspList()) {
                 blockp->foreach([blockp](const AstVarRef* refp) {
                     if (!refp->access().isWriteOrRW()) return;
+                    // A variable's default static initialization precedes every process.
+                    if (VN_IS(blockp, InitialStatic)) {
+                        const AstAssign* const initp = VN_CAST(refp->backp(), Assign);
+                        if (initp && initp->lhsp() == refp && VN_IS(initp->rhsp(), CReset)) return;
+                    }
                     AstVarScope* const vscp = refp->varScopep();
                     if (!vscp) return;
                     if (!vscp->user3p()) {

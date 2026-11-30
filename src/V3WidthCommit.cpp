@@ -481,16 +481,20 @@ private:
         // As have not optimized SenTrees yet, an 'always .*' will be on first and only SenItem
         if (nodep->sentreep() && nodep->sentreep()->sensesp()
             && nodep->sentreep()->sensesp()->isComboStar()) {
-            // With timing controls it cannot be combinational logic, make the sensitivity
-            // explicit. Otherwise V3Active schedules it as combinational logic.
-            AstSenItem* itemsp = nullptr;
+            // A combinational process can run again while its inputs are stable. Preserve
+            // the triggering events when another execution could suspend or produce output.
             std::unordered_set<const AstNodeFTask*> seen;
-            const bool timing
-                = v3Global.opt.timing().isSetTrue() && hasTimingControl(nodep->stmtsp(), seen);
-            if (timing) itemsp = comboStarSenItems(nodep);
-            const bool noReads = timing ? !itemsp : nodep->forall([&](const AstNodeVarRef* refp) {
-                return !refp->access().isReadOrRW();
-            });
+            const bool needsEvents
+                = (v3Global.opt.timing().isSetTrue() && hasTimingControl(nodep->stmtsp(), seen))
+                  || nodep->exists([](AstNode* stmtp) {
+                         return stmtp->isOutputter()
+                                || (VN_IS(stmtp, NodeFTaskRef) && !stmtp->isPure());
+                     });
+            AstSenItem* const itemsp = needsEvents ? comboStarSenItems(nodep) : nullptr;
+            const bool noReads
+                = needsEvents ? !itemsp : nodep->forall([](const AstNodeVarRef* refp) {
+                      return !refp->access().isReadOrRW();
+                  });
             if (itemsp) {
                 pushDeletep(nodep->sentreep()->sensesp()->unlinkFrBack());
                 nodep->sentreep()->addSensesp(itemsp);

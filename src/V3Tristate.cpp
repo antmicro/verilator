@@ -1379,12 +1379,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         // drive strengths when partial resolution would erase their ordering.
         const bool exportStrengths
             = outvarp && !nodep->isTop()
-              && (invarp->declDirection().isInout()
-                  || (invarp->declDirection().isOutput()
-                      && invarp->dtypep()->skipRefp()->isIntegralOrPacked()
-                      && (invarp->varType() == VVarType::WIRE
-                          || invarp->varType() == VVarType::TRIWIRE
-                          || (invarp->varType().isPort() && !invarp->isDeclTyped()))))
+              && (invarp->declDirection().isInout() || invarp->isPlainOutputNet())
               && std::any_of(refsp->begin(), refsp->end(), [](const RefStrength& ref) {
                      return ref.m_strength != VStrength::STRONG;
                  });
@@ -3121,6 +3116,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         VL_RESTORER(m_logicp);
         m_logicp = nodep;
+        if (m_graphing) markInputSenseSources(nodep->rhsp());
         iterate(nodep->rhsp());
         if (m_graphing) {
             associateLogic(nodep->rhsp(), nodep);
@@ -3159,7 +3155,8 @@ class TristateVisitor final : public TristateBaseVisitor {
                 nodep->addNextHere(newp);
                 // We'll iterate on the new AstPull later
             }
-            if (nodep->isInout() || m_varAux(nodep).hierDriver) {
+            if (nodep->isInout() || nodep->hasCollapsedOutputForce()
+                || m_varAux(nodep).hierDriver) {
                 //|| varp->isOutput()
                 // Note unconnected output only changes behavior vs. previous
                 // versions and causes outputs that don't come from anywhere to
@@ -3253,6 +3250,27 @@ class TristateVisitor final : public TristateBaseVisitor {
     void visit(AstNode* nodep) override {
         iterateChildren(nodep);
         checkUnhandled(nodep);
+    }
+
+    void prepareForceNet(AstVar* varp) {
+        varp->setForcedByCode();
+        // The resolved signal can be the force target even when the HDL named a port.
+        // Expose the effective, forced value to VPI just as V3LinkLValue does.
+        if (v3Global.opt.vpi() && (varp->isSigPublic() || varp->isSigModPublic())) {
+            varp->setForceable();
+        }
+        AstNodeModule* const ownerp = findParentModule(varp);
+        AstVar* enp;
+        if ((varp->isInout() || varp->hasCollapsedOutputForce()) && !ownerp->isTop()) {
+            enp = new AstVar{varp->fileline(), VVarType::MODULETEMP,
+                             varp->name() + "__VforceSenseEn", varp->dtypep()};
+            ownerp->addStmtsp(enp);
+        } else {
+            enp = getCreateEnVarp(varp, varp->isInout() && ownerp->isTop());
+        }
+        enp->isContinuously(true);
+        enp->setForcedByCode();
+        m_forceEnVars.emplace(varp, enp);
     }
 
     // A force on either side of a collapsed inout acts on both the resolved value and
@@ -3355,14 +3373,30 @@ class TristateVisitor final : public TristateBaseVisitor {
     void linkForceEnables(AstNetlist* netlistp,
                           std::vector<std::pair<AstNodeModule*, AstAlias*>>& aliases) {
         if (!v3Global.hasForceableSignals()) return;
+        // A whole output net collapses only at a compatible actual (IEEE 1800-2023 23.3.3.7).
+        std::set<AstVar*> outputPorts;
         std::map<AstVar*, std::vector<AstVar*>> neighbors;
         std::vector<AstPin*> pins;
+        std::vector<AstPin*> directionalPins;
         netlistp->foreach([&](AstPin* pinp) {
             AstVar* const portp = pinp->modVarp();
+            if (!portp || !(portp->isInout() || portp->isPlainOutputNet())) return;
             AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
-            if (!portp || !portp->isInout() || !refp || !refp->varp()->isNet()) return;
-            neighbors[portp].push_back(refp->varp());
-            neighbors[refp->varp()].push_back(portp);
+            AstVar* const actualp = refp ? refp->varp() : nullptr;
+            const bool net
+                = actualp && (actualp->isNetOrImplicitInout() || actualp->isPlainOutputNet());
+            if (!portp->isInout()) {
+                outputPorts.insert(portp);
+                if (!net || actualp->isWiredNet() || refp->dtypep() != portp->dtypep()) {
+                    neighbors[portp];
+                    directionalPins.push_back(pinp);
+                    return;
+                }
+            } else if (!net) {
+                return;
+            }
+            neighbors[portp].push_back(actualp);
+            neighbors[actualp].push_back(portp);
             pins.push_back(pinp);
         });
         std::vector<AstVar*> work;
@@ -3373,25 +3407,49 @@ class TristateVisitor final : public TristateBaseVisitor {
         for (size_t i = 0; i < work.size(); ++i) {
             AstVar* const varp = work[i];
             if (m_forceEnVars.count(varp)) continue;
-            varp->setForcedByCode();
-            // The resolved signal can be the force target even when the HDL named a port.
-            // Expose the effective, forced value to VPI just as V3LinkLValue does.
-            if (v3Global.opt.vpi() && (varp->isSigPublic() || varp->isSigModPublic())) {
-                varp->setForceable();
-            }
-            AstNodeModule* const ownerp = findParentModule(varp);
-            AstVar* enp;
-            if (varp->isInout() && !ownerp->isTop()) {
-                enp = new AstVar{varp->fileline(), VVarType::MODULETEMP,
-                                 varp->name() + "__VforceSenseEn", varp->dtypep()};
-                ownerp->addStmtsp(enp);
-            } else {
-                enp = getCreateEnVarp(varp, varp->isInout() && ownerp->isTop());
-            }
-            enp->isContinuously(true);
-            enp->setForcedByCode();
-            m_forceEnVars.emplace(varp, enp);
+            if (outputPorts.count(varp)) varp->setCollapsedOutputForce();
+            prepareForceNet(varp);
             for (AstVar* const neighborp : neighbors[varp]) work.push_back(neighborp);
+        }
+        for (AstPin* const pinp : directionalPins) {
+            AstVar* const portp = pinp->modVarp();
+            if (!portp->hasCollapsedOutputForce()) continue;
+            AstCell* const cellp = VN_AS(pinp->aboveLoopp(), Cell);
+            // Give the child a local net to force, with a one-way assignment to the actual.
+            AstVar* netp;
+            AstAssignW* assignp = nullptr;
+            if (pinp->exprp()) {
+                if (const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef)) {
+                    AstVar* const actualp = refp->varp();
+                    if (actualp->isForced() && !m_forceEnVars.count(actualp)) {
+                        prepareForceNet(actualp);
+                    }
+                }
+                assignp = V3Inst::pinReconnectSimple(pinp, cellp, true, true);
+                if (!assignp) continue;  // A diagnosed short removed the connection.
+                netp = VN_AS(pinp->exprp(), VarRef)->varp();
+                netp->varType(VVarType::WIRE);
+            } else {
+                const string name = "__VforceOut_" + cellp->name() + "__" + pinp->name();
+                netp = new AstVar{pinp->fileline(), VVarType::WIRE, name, portp->dtypep()};
+                cellp->addNextHere(netp);
+                pinp->exprp(new AstVarRef{pinp->fileline(), netp, VAccess::WRITE});
+            }
+            prepareForceNet(netp);
+            if (assignp) {
+                std::vector<AstVarRef*> reads;
+                assignp->rhsp()->foreach([&](AstVarRef* refp) {
+                    if (refp->varp() == netp) reads.push_back(refp);
+                });
+                for (AstVarRef* const datap : reads) {
+                    FileLine* const fl = datap->fileline();
+                    VNRelinker relinker;
+                    datap->unlinkFrBack(&relinker);
+                    relinker.relink(new AstBufIf1{
+                        fl, new AstVarRef{fl, m_forceEnVars.at(netp), VAccess::READ}, datap});
+                }
+            }
+            pins.push_back(pinp);
         }
         for (AstPin* const pinp : pins) {
             const auto it = m_forceEnVars.find(pinp->modVarp());
@@ -3938,8 +3996,7 @@ class TranSupplyStrength final {
     static bool scalarNet(AstVar* varp) {
         if (!varp || varp->width() != 1 || !varp->varType().isPlainNet()) return false;
         // A typed output without a net kind is a variable (23.2.2.3).
-        return !varp->declDirection().isOutput() || !varp->varType().isPort()
-               || !varp->isDeclTyped();
+        return !varp->declDirection().isOutput() || varp->isPlainOutputNet();
     }
     static AstVar* scalar(AstNode* exprp) {
         const auto* const refp = VN_CAST(exprp, VarRef);

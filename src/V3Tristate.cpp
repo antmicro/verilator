@@ -622,10 +622,14 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         return nullptr;
     }
+    bool useParentSense(AstVar* varp) const {
+        return varp->declDirection().isInout() && !m_modp->isTop() && !m_forceEnVars.count(varp);
+    }
     AstNodeExpr* getEnp(AstNode* nodep) {
         if (nodep->user1p()) {
             if (AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
-                if (refp->varp()->isIO() && !m_forceEnVars.count(refp->varp())) {
+                if (refp->varp()->isIO() && !m_forceEnVars.count(refp->varp())
+                    && !(refp->access().isReadOnly() && useParentSense(refp->varp()))) {
                     // When reading a tri-state port, we can always use the value
                     // because such port will have resolution logic in upper module.
                     return newAllZerosOrOnes(nodep, true);
@@ -691,6 +695,11 @@ class TristateVisitor final : public TristateBaseVisitor {
         return it != m_hierReads.end() && it->second.disabledp;
     }
     AstVar* localReadEnablep(AstVar* varp) {
+        // The child exports its own drive enable, but every read sees all drivers on the port.
+        if (useParentSense(varp)) {
+            m_hierReads.emplace(varp, HierRead{});
+            return hierSenseEnablep(varp);
+        }
         return hasHierVariableDriver(varp) ? hierSenseEnablep(varp) : readEnablep(varp);
     }
     AstVarRef* newEnVarRefp(const AstVarRef* origp) {
@@ -1382,6 +1391,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstVar* const enVarStrengthp = new AstVar{
                 fl, VVarType::MODULETEMP, strengthVarName + "__en", invarp};  // 2-state ok;
             enVarStrengthp->setDfgTriLowered();
+            enVarStrengthp->setTristateDriveMask();
             UINFO(9, "       newenstrength " << enVarStrengthp);
             nodep->addStmtsp(enVarStrengthp);
 
@@ -2270,10 +2280,6 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
     AstNodeExpr* comparisonNetEnablep(AstVar* varp) {
         if (!m_tgraph.isTristate(varp)) return nullptr;
-        if (varp->declDirection().isInout() && !m_modp->isTop() && !m_forceEnVars.count(varp)) {
-            m_hierReads.emplace(varp, HierRead{});
-            return new AstVarRef{varp->fileline(), hierSenseEnablep(varp), VAccess::READ};
-        }
         return readEnableWithPulls(
             varp, new AstVarRef{varp->fileline(), localReadEnablep(varp), VAccess::READ});
     }
@@ -3477,7 +3483,10 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (read.disabledp) {
                 maskp = new AstNot{fl, new AstVarRef{fl, read.disabledp, VAccess::READ}};
             } else if (!read.driveEnp) {
+                // The caller drives a primary input, including the resolved data input of a
+                // separately compiled inout. These writes are outside the module's graph.
                 maskp = newAllZerosOrOnes(varp, !varp->isNet() || read.written || varp->valuep()
+                                                    || varp->isPrimaryInish()
                                                     || varp->isSigUserRWPublic());
             } else {
                 maskp = readEnableWithPulls(varp, new AstVarRef{fl, read.driveEnp, VAccess::READ});

@@ -15,8 +15,10 @@ test.compile(verilator_flags2=["--stats"])
 
 if test.vlt_all:
     test.file_grep(test.stats, r'Optimizations, Lifetime assign deletions\s+(\d+)', 5)
-    test.file_grep(test.stats, r'Optimizations, Lifetime constant prop\s+(\d+)', 5)
-    test.file_grep(test.stats, r'Optimizations, Lifetime postassign deletions\s+(\d+)', 1)
+    # The first-observation flag is also propagated as a constant.
+    test.file_grep(test.stats, r'Optimizations, Lifetime constant prop\s+(\d+)', 6)
+    # Both din and its first-write flag lose their redundant postassignment.
+    test.file_grep(test.stats, r'Optimizations, Lifetime postassign deletions\s+(\d+)', 2)
 
 test.execute()
 

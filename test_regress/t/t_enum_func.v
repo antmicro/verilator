@@ -23,6 +23,7 @@ module t (
   end
 
   En_t a, z;
+  initial a = EN_ONE;  // Exercise an input change on the first clock edge
 
   sub sub (  /*AUTOINST*/
       // Outputs

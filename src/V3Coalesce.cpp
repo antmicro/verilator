@@ -179,6 +179,17 @@ class CoalesceVisitor final : public VNVisitorConst {
         m_refps.push_back(nodep);
         if (nodep->access().isWriteOrRW()) nodep->varScopep()->user2Inc();
     }
+    void visit(AstSenTree* nodep) override {
+        const AstAlways* const alwaysp = VN_CAST(nodep->backp(), Always);
+        if (alwaysp && alwaysp->sentreep() == nodep
+            && alwaysp->keyword() == VAlwaysKwd::ALWAYS_STAR) {
+            // V3Active may schedule this wildcard as combinational logic. Collect its
+            // reads without treating the data inputs as clocks for port coalescing.
+            for (AstSenItem* const itemp : nodep->sensespList()) iterateChildrenConst(itemp);
+        } else {
+            iterateChildrenConst(nodep);
+        }
+    }
     void visit(AstSenItem* nodep) override {
         iterateChildrenConst(nodep);
         if (const AstNodeVarRef* const refp = nodep->varrefp()) refp->varScopep()->user3(true);

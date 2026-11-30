@@ -1191,6 +1191,12 @@ class TristateVisitor final : public TristateBaseVisitor {
                                    varp->name() + "__VstoredArrayEn", varp->dtypep()};
                 AstNodeModule* const modp = findParentModule(varp);
                 modp->addStmtsp(maskp);
+                if (v3Global.opt.vpi() && varp->isSigUserRWPublic()) {
+                    // A deposit supplies the selected data bits until the next procedural write.
+                    maskp->sigUserRWPublic(true);
+                    maskp->vpiDriveTargetp(varp);
+                    v3Global.setUsesVpiDeposits();
+                }
                 m_storedArrayMasks.emplace(varp, maskp);
                 modp->addStmtsp(new AstInitialStatic{
                     varp->fileline(),

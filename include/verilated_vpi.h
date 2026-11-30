@@ -75,8 +75,10 @@ class VerilatedVpioVar;
 
 // Only generated models with eligible continuous drivers own a deposit store.
 class VlVpiDeposits final {
+    struct DriveMasks;
     struct Store;
-    std::unique_ptr<Store> m_storep;
+    std::unique_ptr<DriveMasks> m_driveMasksp;  // Fixed after model construction
+    std::unique_ptr<Store> m_storep;  // Pending deposits by signal address
     VerilatedMutex m_mutex;  // Protects the deposit store during capture and application
     std::atomic<bool> m_active{false};  // Whether any driver still has a pending deposit
 
@@ -86,6 +88,8 @@ public:
     bool active() const { return m_active.load(std::memory_order_acquire); }
     void capture(const VerilatedVpioVar* varp, std::vector<uint8_t>&& before);
     void apply(const void* targetp, void* driverp, int bits);
+    void addDriveMask(const void* datap, void* maskp, size_t bytes);
+    void* driveMaskp(const void* datap) const;
 };
 
 #endif  // Guard

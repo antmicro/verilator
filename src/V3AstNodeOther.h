@@ -2555,6 +2555,7 @@ class AstVar final : public AstNode {
     // @astgen ptr := m_forceRdVarp : Optional[AstVar]  // [AfterForce] Generated force read signal
     // @astgen ptr := m_forceTargetp : Optional[AstVar] // [Tristate->linkDotScope] Collapsed force
     // target
+    // @astgen ptr := m_vpiDriveTargetp : Optional[AstVar]  // Public storage for this sampled mask
     // @astgen ptr := m_forceEnVarp : Optional[AstVar]  // [AfterForce] Generated force enable
     // @astgen ptr := m_hdlForceVecp : Optional[AstVar] // [AfterForce] HDL forces on public data
     // @astgen ptr := m_forceValVarp : Optional[AstVar]  // [AfterForce] Generated force value
@@ -2922,6 +2923,8 @@ public:
     void forceRdVarp(AstVar* const nodep) { m_forceRdVarp = nodep; }
     AstVar* hdlForceVecp() const { return m_hdlForceVecp; }
     void hdlForceVecp(AstVar* varp) { m_hdlForceVecp = varp; }
+    AstVar* vpiDriveTargetp() const { return m_vpiDriveTargetp; }
+    void vpiDriveTargetp(AstVar* targetp) { m_vpiDriveTargetp = targetp; }
     AstVar* forceEnVarp() const { return m_forceEnVarp; }
     void forceEnVarp(AstVar* const nodep) { m_forceEnVarp = nodep; }
     AstVar* forceValVarp() const { return m_forceValVarp; }

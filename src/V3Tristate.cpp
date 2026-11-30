@@ -486,6 +486,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstVar* senseEnp = nullptr;  // Driven bits observed by a hierarchical reader
     };
     std::map<AstVar*, HierRead> m_hierReads;
+    std::unordered_map<AstVar*, AstVar*> m_aliasMasks;  // Shared mask for observed net aliases
     // Parent wires of a net lifted through inout ports, keyed by its child declaration.
     std::map<AstVar*, std::vector<std::pair<AstCell*, AstVar*>>> m_liftedParents;
 
@@ -727,8 +728,22 @@ class TristateVisitor final : public TristateBaseVisitor {
                           refp->inlinedDots());
     }
 
+    AstNodeExpr* readEnableWithPulls(AstVar* varp, AstNodeVarRef* enablep) {
+        // A collapsed force supplies its own resolved mask and can override even a pull.
+        if (m_forceEnVars.count(varp) || (!m_varAux(varp).pullp && !hasPerBitPulls(varp))) {
+            return enablep;
+        }
+        V3Number pulls{varp, varp->width(), 0};
+        if (m_varAux(varp).pullp) pulls.setAllBits1();
+        for (const auto& bit : m_varAux(varp).bitPulls) pulls.setBit(bit.first, 1);
+        return new AstOr{enablep->fileline(), enablep, new AstConst{varp->fileline(), pulls}};
+    }
     AstNodeExpr* getEnExprBasedOnOriginalp(AstNodeExpr* const nodep) {
         if (AstVarRef* const varrefp = VN_CAST(nodep, VarRef)) {
+            const auto it = m_aliasMasks.find(varrefp->varp());
+            if (it != m_aliasMasks.end()) {
+                return new AstVarRef{nodep->fileline(), it->second, VAccess::READ};
+            }
             // A local variable without a Z driver can contain 0, 1 or X. Reading an
             // undriven enable for it would incorrectly classify a stored zero as Z.
             AstVar* const varp = varrefp->varp();
@@ -737,7 +752,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 && !hasHierVariableDriver(varp) && !m_forceEnVars.count(varp)) {
                 return newAllZerosOrOnes(nodep, true);
             }
-            return newEnVarRefp(varrefp);
+            return readEnableWithPulls(varrefp->varp(), newEnVarRefp(varrefp));
         } else if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
             return hierReadEnablep(xrefp);
         } else if (AstConst* const constp = VN_CAST(nodep, Const)) {
@@ -2152,9 +2167,24 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    static AstVar* caseComparedNetp(AstNodeBiop* nodep) {
+        const AstConst* const constp = VN_CAST(nodep->lhsp(), Const);
+        if (!constp || !constp->num().hasZ()) return nullptr;
+        AstNodeExpr* exprp = nodep->rhsp();
+        while (VN_IS(exprp, Sel) || VN_IS(exprp, Extend)) {
+            exprp = VN_IS(exprp, Sel) ? VN_AS(exprp, Sel)->fromp() : VN_AS(exprp, Extend)->lhsp();
+        }
+        const AstVarRef* const refp = VN_CAST(exprp, VarRef);
+        return refp && refp->varp()->isNet() && !refp->varp()->isIO() ? refp->varp() : nullptr;
+    }
     void visitCaseEq(AstNodeBiop* nodep, bool neq) {
         if (m_graphing) {
             iterateChildren(nodep);
+            // Resolve even ordinary drivers to distinguish driven bits from floating bits.
+            AstVar* const varp = caseComparedNetp(nodep);
+            if (varp && findParentModule(varp) == m_modp && !m_aliasMasks.count(varp)) {
+                m_tgraph.setTristate(varp);
+            }
         } else {
             checkUnhandled(nodep);
             // Unsupported: A === 3'b000 should compare with the enables, but we don't do
@@ -3321,6 +3351,59 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    void prepareAliasMasks(AstNetlist* netlistp) {
+        std::vector<AstAlias*> aliases;
+        netlistp->foreach([&](AstAlias* aliasp) { aliases.push_back(aliasp); });
+        if (aliases.empty()) return;
+        std::unordered_set<AstVar*> observed;
+        netlistp->foreach([&](AstNodeBiop* nodep) {
+            if (VN_IS(nodep, EqCase) || VN_IS(nodep, NeqCase)) {
+                if (AstVar* const varp = caseComparedNetp(nodep)) observed.insert(varp);
+            }
+        });
+        for (AstAlias* const aliasp : aliases) {
+            AstVar* maskp = nullptr;
+            for (AstNodeExpr* const itemp : aliasp->itemspList()) {
+                const AstVarRef* const refp = VN_CAST(itemp, VarRef);
+                if (!refp || !observed.count(refp->varp())) continue;
+                AstVar* const varp = refp->varp();
+                maskp = new AstVar{aliasp->fileline(), VVarType::WIRE,
+                                   varp->name() + "__ValiasDriveMask", varp->dtypep()};
+                AstNodeModule* const modp = findParentModule(aliasp);
+                modp->addStmtsp(maskp);
+                FileLine* const fl = aliasp->fileline();
+                modp->addStmtsp(new AstPull{fl, new AstVarRef{fl, maskp, VAccess::WRITE}, false});
+                break;
+            }
+            if (!maskp) continue;
+            for (AstNodeExpr* const itemp : aliasp->itemspList()) {
+                if (const AstVarRef* const refp = VN_CAST(itemp, VarRef)) {
+                    m_aliasMasks.emplace(refp->varp(), maskp);
+                }
+            }
+        }
+        if (m_aliasMasks.empty()) return;
+        // An alias declares shared storage; its operands are not drivers. Mirror the
+        // footprint of each actual driver onto the shared mask without changing the data net.
+        netlistp->foreach([&](AstNodeVarRef* refp) {
+            const auto it = m_aliasMasks.find(refp->varp());
+            if (it == m_aliasMasks.end() || !refp->access().isWriteOrRW()
+                || VN_IS(refp->aboveLoopp(), Alias))
+                return;
+            AstNodeExpr* lhsp = refp;
+            while (AstSel* const selp = VN_CAST(lhsp->aboveLoopp(), Sel)) {
+                if (selp->fromp() != lhsp) break;
+                lhsp = selp;
+            }
+            AstNodeExpr* const maskLhsp = lhsp->cloneTree(false);
+            AstNodeVarRef* const maskRefp = refp->clonep();
+            maskRefp->varp(it->second);
+            maskRefp->name(it->second->name());
+            findParentModule(refp)->addStmtsp(new AstAlways{
+                new AstAssignW{refp->fileline(), maskLhsp, newAllZerosOrOnes(maskLhsp, true)}});
+        });
+    }
+
     void connectHierReadEnables() {
         for (const auto& entry : m_hierReads) {
             AstVar* const varp = entry.first;
@@ -3346,15 +3429,8 @@ class TristateVisitor final : public TristateBaseVisitor {
             } else if (!read.driveEnp) {
                 maskp = newAllZerosOrOnes(varp, !varp->isNet() || read.written || varp->valuep()
                                                     || varp->isSigUserRWPublic());
-            } else if (m_varAux(varp).pullp) {
-                maskp = newAllZerosOrOnes(varp, true);
             } else {
-                maskp = new AstVarRef{fl, read.driveEnp, VAccess::READ};
-                if (hasPerBitPulls(varp)) {
-                    V3Number pulls{varp, varp->width(), 0};
-                    for (const auto& bit : m_varAux(varp).bitPulls) pulls.setBit(bit.first, 1);
-                    maskp = new AstOr{fl, maskp, new AstConst{fl, pulls}};
-                }
+                maskp = readEnableWithPulls(varp, new AstVarRef{fl, read.driveEnp, VAccess::READ});
             }
             findParentModule(varp)->addStmtsp(new AstAlways{
                 new AstAssignW{fl, new AstVarRef{fl, read.senseEnp, VAccess::WRITE}, maskp}});
@@ -3429,6 +3505,7 @@ public:
     explicit TristateVisitor(AstNetlist* netlistp) {
         m_tgraph.clearAndCheck();
         lowerHierInoutPins(netlistp);
+        prepareAliasMasks(netlistp);
         netlistp->foreach([&](AstVarXRef* refp) {
             AstVar* const varp = refp->varp();
             if (refp->access().isReadOnly() && varp && !varp->isIO()

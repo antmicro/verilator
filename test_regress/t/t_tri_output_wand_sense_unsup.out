@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_tri_output_wand_sense_unsup.v:10:19: Unsupported: tristate in top-level IO: 'value'
+                                                           : ... note: In instance 't.m'
+   10 |   child c(.data, .value, .high_z);
+      |                   ^~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

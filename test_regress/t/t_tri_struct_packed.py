@@ -13,6 +13,6 @@ test.scenarios('simulator')
 
 test.compile(verilator_flags2=['--binary'])
 
-test.execute(fails=test.vlt_all, expect_filename=test.golden_filename)
+test.execute(check_finished=True)
 
 test.passes()

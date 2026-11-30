@@ -537,6 +537,9 @@ class TristateVisitor final : public TristateBaseVisitor {
     AstCell* m_cellp = nullptr;  // current cell
     VarMap m_lhsmap;  // Tristate left-hand-side driver map
     VarToAssignsMap m_assigns;  // Assigns in current module
+    std::vector<AstIf*> m_booleanConditions;
+    std::map<AstVar*, AstVar*> m_comparisonSensePorts;
+    std::vector<std::pair<AstAssignW*, AstVar*>> m_comparisonSenseConnections;
     AssignEnableMap m_assignEnps;  // Raw enable expression for each procedural assignment
     ProceduralEnableMap m_proceduralEnables;  // Enable updates to merge into assignments
     int m_unique = 0;
@@ -2179,6 +2182,121 @@ class TristateVisitor final : public TristateBaseVisitor {
             return;
         }
     }
+    // A child inout has separate drive and sense directions. A comparison needs
+    // the enable of the resolved parent bus, including other instances' drivers.
+    AstNodeExpr* comparisonNetEnablep(AstVar* varp) {
+        FileLine* const fl = varp->fileline();
+        if (!m_tgraph.isTristate(varp)) return nullptr;
+        if (m_forceEnVars.count(varp)) {
+            return new AstVarRef{fl, readEnablep(varp), VAccess::READ};
+        }
+        if (varp->declDirection().isInout() && !m_modp->isTop()) {
+            AstVar*& sensep = m_comparisonSensePorts[varp];
+            if (!sensep) {
+                sensep = new AstVar{fl, VVarType::MODULETEMP,
+                                    varp->name() + "__VresolvedEn", varp->dtypep()};
+                sensep->varType2In();
+                m_modp->addStmtsp(sensep);
+            }
+            return new AstVarRef{fl, sensep, VAccess::READ};
+        }
+        if (m_varAux(varp).pullp || hasPerBitPulls(varp)) return nullptr;
+        return new AstVarRef{fl, localReadEnablep(varp), VAccess::READ};
+    }
+    void connectComparisonSense(AstPin* pinp, AstVar* portp) {
+        FileLine* const fl = pinp->fileline();
+        AstNodeExpr* enablep = nullptr;
+        AstVar* actualp = nullptr;
+        if (!pinp->exprp()) {
+            enablep = new AstConst{fl, AstConst::BitFalse{}};
+        } else if (const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef)) {
+            actualp = refp->varp();
+            enablep = new AstConst{fl, AstConst::BitTrue{}};
+        } else {
+            V3Number z{pinp, 1};
+            z.setAllBitsZ();
+            enablep = new AstNeqCase{fl, new AstConst{fl, z},
+                                     VN_AS(pinp->exprp(), NodeExpr)->cloneTreePure(false)};
+        }
+        AstVar* const wirep = new AstVar{fl, VVarType::MODULETEMP,
+                                         "__VresolvedPin" + cvtToStr(m_unique++), portp->dtypep()};
+        m_modp->addStmtsp(wirep);
+        AstAssignW* const assignp = new AstAssignW{
+            fl, new AstVarRef{fl, wirep, VAccess::WRITE}, enablep};
+        m_modp->addStmtsp(new AstAlways{assignp});
+        if (actualp) m_comparisonSenseConnections.emplace_back(assignp, actualp);
+        AstPin* const newp = new AstPin{fl, pinp->pinNum(), portp->name(),
+                                         new AstVarRef{fl, wirep, VAccess::READ}};
+        newp->modVarp(portp);
+        newp->user2Or(U2_BOTH);
+        pinp->addNextHere(newp);
+    }
+    // Return the drive enable of bit zero for a scalar selection or conditional.
+    // A null result leaves the expression's existing two-state lowering in place.
+    AstNodeExpr* comparisonDriverEnablep(AstNodeExpr* exprp) {
+        if (!exprp) return nullptr;
+        FileLine* const fl = exprp->fileline();
+        if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+            if (refp->width() == 1) return comparisonNetEnablep(refp->varp());
+        } else if (AstSel* const selp = VN_CAST(exprp, Sel)) {
+            if (selp->lsbp()->isZero()) return comparisonDriverEnablep(selp->fromp());
+        } else if (AstExtend* const extp = VN_CAST(exprp, Extend)) {
+            return comparisonDriverEnablep(extp->lhsp());
+        } else if (AstCond* const condp = VN_CAST(exprp, Cond)) {
+            if (!condp->condp()->isPure()) return nullptr;
+            AstNodeExpr* const thenp = comparisonDriverEnablep(condp->thenp());
+            AstNodeExpr* const elsep = comparisonDriverEnablep(condp->elsep());
+            if (thenp || elsep) {
+                return new AstCond{fl, condp->condp()->cloneTree(false),
+                                   thenp ? thenp : new AstConst{fl, AstConst::BitTrue{}},
+                                   elsep ? elsep : new AstConst{fl, AstConst::BitTrue{}}};
+            }
+        }
+        return nullptr;
+    }
+    AstNodeExpr* conditionOperandEnablep(AstNodeExpr* exprp) {
+        AstVarRef* const refp = VN_CAST(exprp, VarRef);
+        if (!refp || refp->width() != 1) return nullptr;
+        AstVar* const varp = refp->varp();
+        if (AstNodeExpr* const enp = comparisonNetEnablep(varp)) return enp;
+        if (!varp->isNet() || m_varAux(varp).pullp || hasPerBitPulls(varp)) return nullptr;
+        const auto it = m_assigns.find(varp);
+        if (it == m_assigns.end() || it->second.size() != 1) return nullptr;
+        return comparisonDriverEnablep(it->second.front()->rhsp());
+    }
+    // An unknown scalar comparison cannot enter the then branch. Preserve this rule
+    // at positive Boolean operands, including comparisons already folded to pin or !pin.
+    void guardBooleanCondition(AstNodeExpr* nodep) {
+        if (nodep->width() != 1) return;
+        AstNodeExpr* guardp = nullptr;
+        if (AstNodeBiop* const bip = VN_CAST(nodep, NodeBiop)) {
+            if (VN_IS(bip, LogAnd) || VN_IS(bip, LogOr) || VN_IS(bip, And) || VN_IS(bip, Or)) {
+                if (bip->rhsp()->isPure()) guardBooleanCondition(bip->lhsp());
+                guardBooleanCondition(bip->rhsp());
+                return;
+            }
+            if (!(VN_IS(bip, Eq) || VN_IS(bip, Neq)) || bip->lhsp()->width() != 1
+                || bip->rhsp()->width() != 1) return;
+            guardp = conditionOperandEnablep(bip->lhsp());
+            if (AstNodeExpr* const rightp = conditionOperandEnablep(bip->rhsp())) {
+                guardp = guardp ? static_cast<AstNodeExpr*>(new AstAnd{nodep->fileline(), guardp, rightp})
+                                : rightp;
+            }
+        } else if (AstNot* const notp = VN_CAST(nodep, Not)) {
+            guardp = conditionOperandEnablep(notp->lhsp());
+        } else {
+            guardp = conditionOperandEnablep(nodep);
+        }
+        if (guardp) {
+            VNRelinker relinker;
+            nodep->unlinkFrBack(&relinker);
+            relinker.relink(new AstAnd{nodep->fileline(), guardp, nodep});
+        }
+    }
+    void visit(AstIf* nodep) override {
+        if (m_graphing) m_booleanConditions.push_back(nodep);
+        visit(static_cast<AstNode*>(nodep));
+    }
     void visit(AstEqCase* nodep) override { visitCaseEq(nodep, false); }
     void visit(AstNeqCase* nodep) override { visitCaseEq(nodep, true); }
     void visit(AstEqWild* nodep) override { visitEqNeqWild(nodep); }
@@ -2378,6 +2496,10 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (m_graphing) {
             if (nodep->user2() & U2_GRAPHING) return;  // This pin is already expanded
             nodep->user2Or(U2_GRAPHING);
+            const auto senseIt = m_comparisonSensePorts.find(nodep->modVarp());
+            if (senseIt != m_comparisonSensePorts.end()) {
+                connectComparisonSense(nodep, senseIt->second);
+            }
             // Find child module's new variables.
             AstVar* const enModVarp = static_cast<AstVar*>(nodep->modVarp()->user1p());
             if (!enModVarp) {
@@ -2712,6 +2834,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         VL_RESTORER(m_unique);
         VL_RESTORER_CLEAR(m_lhsmap);
         VL_RESTORER_CLEAR(m_assigns);
+        VL_RESTORER_CLEAR(m_booleanConditions);
+        VL_RESTORER_CLEAR(m_comparisonSenseConnections);
         VL_RESTORER_CLEAR(m_assignEnps);
         VL_RESTORER_CLEAR(m_proceduralEnables);
         // Not preserved, needs pointer instead: TristateGraph origTgraph = m_tgraph;
@@ -2740,6 +2864,15 @@ class TristateVisitor final : public TristateBaseVisitor {
         // Remove all assignments not stronger than the strongest non-tristate RHS
         removeAssignmentsNotStrongerThanNonTristate();
 
+        for (const auto& connection : m_comparisonSenseConnections) {
+            if (AstNodeExpr* const enablep = comparisonNetEnablep(connection.second)) {
+                AstNodeExpr* const oldp = connection.first->rhsp();
+                oldp->replaceWith(enablep);
+                oldp->deleteTree();
+            }
+        }
+        for (AstIf* const ifp : m_booleanConditions) guardBooleanCondition(ifp->condp());
+
         // Build the LHS drivers map for this module
         iterateChildren(nodep);
         // Insert new logic for all tristates
@@ -2758,7 +2891,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         // don't deal with classes
     }
     void visit(AstNodeFTask* nodep) override {
-        // don't deal with functions
+        if (!m_graphing) return;
+        nodep->foreach([&](AstIf* ifp) { m_booleanConditions.push_back(ifp); });
     }
 
     void visit(AstCaseItem* nodep) override {

@@ -947,10 +947,9 @@ class ConstraintExprVisitor final : public VNVisitor {
 
     void createWriteVarForClassFields(AstClass* const elemClassp, const std::string& smtName,
                                       AstVar* const iterVarp, const bool isUnpackedClassRefArray,
-                                      AstNodeModule* const classOrPackagep, AstVar* const varp,
+                                      AstNodeExpr* const arrayRefp, AstVar* const varp,
                                       AstIf* const ifNonNullp) const {
         FileLine* const fl = varp->fileline();
-        AstNodeModule* const varClassp = VN_AS(varp->user2p(), NodeModule);
         const std::string idxFmt
             = isUnpackedClassRefArray ? "%0x" : keyHexFormat(iterVarp->dtypep()->skipRefp());
 
@@ -963,8 +962,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                 if (VN_IS(memberDtp, ClassRefDType) || memberDtp->isNonPackedArray()) continue;
                 const int memberWidth = memberDtp->width();
 
-                AstVarRef* const arrayWrRefp = new AstVarRef{fl, varClassp, varp, VAccess::WRITE};
-                arrayWrRefp->classOrPackagep(classOrPackagep);
+                AstNodeExpr* const arrayWrRefp = arrayRefp->cloneTree(false);
                 AstNodeExpr* const atWritep
                     = newSel(fl, arrayWrRefp, new AstVarRef{fl, iterVarp, VAccess::READ});
                 AstMemberRef* const memberRefp = new AstMemberRef{fl, atWritep, memberVarp};
@@ -989,8 +987,8 @@ class ConstraintExprVisitor final : public VNVisitor {
 
     void createSolverArrayHandle(AstVar* const varp, AstClassRefDType* elemClassRefDtp,
                                  AstNodeModule* const classOrPackagep,
-                                 const bool isUnpackedClassRefArray,
-                                 const std::string& smtName) const {
+                                 const bool isUnpackedClassRefArray, const std::string& smtName,
+                                 AstMemberRef* const memberRefp, AstBegin* const initp) const {
         FileLine* const fl = varp->fileline();
         AstClass* const elemClassp = elemClassRefDtp->classp();
         AstNodeModule* const varClassp = VN_AS(varp->user2p(), NodeModule);
@@ -1009,16 +1007,20 @@ class ConstraintExprVisitor final : public VNVisitor {
         AstNodeStmt* const stmtsp
             = new AstAssign{fl, new AstVarRef{fl, iterVarp, VAccess::WRITE}, new AstConst{fl, 0}};
 
+        AstNodeExpr* arrayReadRefp = memberRefp;
+        if (!arrayReadRefp) {
+            AstVarRef* const refp = new AstVarRef{fl, varClassp, varp, VAccess::READ};
+            refp->classOrPackagep(classOrPackagep);
+            arrayReadRefp = refp;
+        }
         AstNodeExpr* sizep;
         if (isUnpackedClassRefArray) {
             const int arraySize
                 = VN_AS(varp->dtypep()->skipRefp(), UnpackArrayDType)->elementsConst();
             sizep = new AstConst{fl, static_cast<uint32_t>(arraySize)};
         } else {
-            AstVarRef* const arraySizeRefp = new AstVarRef{fl, varClassp, varp, VAccess::READ};
-            arraySizeRefp->classOrPackagep(classOrPackagep);
-            AstCMethodHard* const dynSizep
-                = new AstCMethodHard{fl, arraySizeRefp, VCMethod::DYN_SIZE, nullptr};
+            AstCMethodHard* const dynSizep = new AstCMethodHard{
+                fl, arrayReadRefp->cloneTree(false), VCMethod::DYN_SIZE, nullptr};
             dynSizep->dtypeSetUInt32();
             sizep = dynSizep;
         }
@@ -1028,8 +1030,6 @@ class ConstraintExprVisitor final : public VNVisitor {
         loopp->addStmtsp(new AstLoopTest{
             fl, loopp, new AstLt{fl, new AstVarRef{fl, iterVarp, VAccess::READ}, sizep}});
 
-        AstVarRef* const arrayReadRefp = new AstVarRef{fl, varClassp, varp, VAccess::READ};
-        arrayReadRefp->classOrPackagep(classOrPackagep);
         AstNodeExpr* const atReadp
             = newSel(fl, arrayReadRefp, new AstVarRef{fl, idxVarp, VAccess::READ});
         AstIf* const ifNonNullp
@@ -1037,19 +1037,12 @@ class ConstraintExprVisitor final : public VNVisitor {
         loopp->addStmtsp(ifNonNullp);
 
         createWriteVarForClassFields(elemClassp, smtName, idxVarp, isUnpackedClassRefArray,
-                                     classOrPackagep, varp, ifNonNullp);
+                                     arrayReadRefp, varp, ifNonNullp);
 
         loopp->addStmtsp(new AstAssign{
             fl, new AstVarRef{fl, iterVarp, VAccess::WRITE},
             new AstAdd{fl, new AstConst{fl, 1}, new AstVarRef{fl, iterVarp, VAccess::READ}}});
 
-        varp->user3(true);
-        AstBegin* initp = m_inlineInitBlockp;
-        if (!initp) {
-            AstNodeFTask* const taskp = VN_AS(m_memberMap.findMember(varClassp, "new"), NodeFTask);
-            UASSERT_OBJ(taskp, varClassp, "No new() in class");
-            initp = newInitBlockp(taskp);
-        }
         // At the beginning, so declared before referenced
         initp->addDeclsp(iterVarp);
         if (assocDtp) {
@@ -1412,8 +1405,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             // held by its own class, is applied on each call
             AstNodeModule* const classp
                 = foreignStatic ? m_classp : getLeftmostVarModulep(memberRefp, varp);
-            AstBegin* const initp
-                = getInitp(varp, memberRefp || structSelOrCMeth || foreignStatic, classp);
+            AstBegin* const initp = getInitp(
+                varp, memberRefp || structSelOrCMeth || foreignStatic || isClassRefArray, classp);
             if (m_nestedAccessp) {
                 AstStmtExpr* const writeVarStmtp = m_nestedAccessp->makeWriteVarStmt(varp, m_genp);
                 addRegistrationStmt(writeVarStmtp, initp);
@@ -1422,9 +1415,9 @@ class ConstraintExprVisitor final : public VNVisitor {
                 }
                 // If randc, also emit markRandc() for cyclic tracking
                 if (varp->isRandC()) markRandc(varp, smtName, initp);
-            } else if (isClassRefArray && !memberRefp) {
+            } else if (isClassRefArray) {
                 createSolverArrayHandle(varp, elemClassRefDtp, classOrPackagep,
-                                        isUnpackedClassRefArray, smtName);
+                                        isUnpackedClassRefArray, smtName, memberRefp, initp);
             } else {
                 createSolverVarHandle(varp, structSelOrCMeth, isGlobalConstrained, foreignStatic,
                                       randMode, memberRefp, smtName, classOrPackagep, classp,

@@ -487,8 +487,11 @@ class TristateVisitor final : public TristateBaseVisitor {
     };
     std::map<AstVar*, HierRead> m_hierReads;
     std::unordered_map<AstVar*, AstVar*> m_aliasMasks;  // Shared mask for observed net aliases
-    // Parent wires of a net lifted through inout ports, keyed by its child declaration.
-    std::map<AstVar*, std::vector<std::pair<AstCell*, AstVar*>>> m_liftedParents;
+    struct ParentSense final {
+        AstVar* varp;  // Parent net to which this inout instance is connected
+        AstNodeExpr* lsbp;  // Optional packed selection of its resolved mask
+    };
+    std::map<AstVar*, std::map<AstCell*, ParentSense>> m_senseParents;
 
     // TYPES
     struct RefStrength final {
@@ -545,10 +548,9 @@ class TristateVisitor final : public TristateBaseVisitor {
     AstNodeModule* m_modp = nullptr;  // Current module
     AstCell* m_cellp = nullptr;  // current cell
     VarMap m_lhsmap;  // Tristate left-hand-side driver map
+    std::vector<std::pair<AstIf*, AstNodeFTask*>>
+        m_booleanConditions;  // Conditions in the current module
     VarToAssignsMap m_assigns;  // Assigns in current module
-    std::vector<AstIf*> m_booleanConditions;
-    std::map<AstVar*, AstVar*> m_comparisonSensePorts;
-    std::vector<std::pair<AstAssignW*, AstVar*>> m_comparisonSenseConnections;
     AssignEnableMap m_assignEnps;  // Raw enable expression for each procedural assignment
     ProceduralEnableMap m_proceduralEnables;  // Enable updates to merge into assignments
     std::map<AstVar*, ProcAssignStorage> m_procAssignVars;  // Storage to retain at deassign
@@ -693,8 +695,8 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
     AstVarRef* newEnVarRefp(const AstVarRef* origp) {
         // Read of the __en variable of origp, which lives beside the original, e.g. in a package
-        AstVarRef* const refp = new AstVarRef{
-            origp->fileline(), localReadEnablep(origp->varp()), VAccess::READ};
+        AstVarRef* const refp
+            = new AstVarRef{origp->fileline(), localReadEnablep(origp->varp()), VAccess::READ};
         refp->classOrPackagep(origp->classOrPackagep());
         return refp;
     }
@@ -706,15 +708,21 @@ class TristateVisitor final : public TristateBaseVisitor {
         numz0.opNot(numz);  // Z->0, else 1
         return new AstConst{fl, numz0};
     }
+    void connectParentSense(AstVar* portp, AstCell* cellp, AstVar* actualp,
+                            AstNodeExpr* lsbp = nullptr) {
+        m_senseParents[portp].emplace(cellp, ParentSense{actualp, lsbp});
+        m_hierReads.emplace(actualp, HierRead{});
+        if (m_hierReads[portp].senseEnp) hierSenseEnablep(actualp);
+    }
     AstVar* hierSenseEnablep(AstVar* varp) {
         AstVar*& sensep = m_hierReads.at(varp).senseEnp;
         if (!sensep) {
             sensep = new AstVar{varp->fileline(), VVarType::MODULETEMP,
                                 varp->name() + "__VhierReadEn", varp->dtypep()};
             findParentModule(varp)->addStmtsp(sensep);
-            const auto it = m_liftedParents.find(varp);
-            if (it != m_liftedParents.end()) {
-                for (const auto& parent : it->second) hierSenseEnablep(parent.second);
+            const auto it = m_senseParents.find(varp);
+            if (it != m_senseParents.end()) {
+                for (const auto& parent : it->second) hierSenseEnablep(parent.second.varp);
             }
         }
         return sensep;
@@ -2256,54 +2264,18 @@ class TristateVisitor final : public TristateBaseVisitor {
             return;
         }
     }
-    // A child inout has separate drive and sense directions. A comparison needs
-    // the enable of the resolved parent bus, including other instances' drivers.
-    AstNodeExpr* comparisonNetEnablep(AstVar* varp) {
-        FileLine* const fl = varp->fileline();
-        if (!m_tgraph.isTristate(varp)) return nullptr;
-        if (m_forceEnVars.count(varp)) {
-            return new AstVarRef{fl, readEnablep(varp), VAccess::READ};
-        }
-        if (varp->declDirection().isInout() && !m_modp->isTop()) {
-            AstVar*& sensep = m_comparisonSensePorts[varp];
-            if (!sensep) {
-                sensep = new AstVar{fl, VVarType::MODULETEMP,
-                                    varp->name() + "__VresolvedEn", varp->dtypep()};
-                sensep->varType2In();
-                m_modp->addStmtsp(sensep);
-            }
-            return new AstVarRef{fl, sensep, VAccess::READ};
-        }
-        if (m_varAux(varp).pullp || hasPerBitPulls(varp)) return nullptr;
-        return new AstVarRef{fl, localReadEnablep(varp), VAccess::READ};
+    static bool canHoldZ(const AstVar* varp) {
+        const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+        return dtypep->isFourstate() || dtypep->mimicsFourstate();
     }
-    void connectComparisonSense(AstPin* pinp, AstVar* portp) {
-        FileLine* const fl = pinp->fileline();
-        AstNodeExpr* enablep = nullptr;
-        AstVar* actualp = nullptr;
-        if (!pinp->exprp()) {
-            enablep = new AstConst{fl, AstConst::BitFalse{}};
-        } else if (const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef)) {
-            actualp = refp->varp();
-            enablep = new AstConst{fl, AstConst::BitTrue{}};
-        } else {
-            V3Number z{pinp, 1};
-            z.setAllBitsZ();
-            enablep = new AstNeqCase{fl, new AstConst{fl, z},
-                                     VN_AS(pinp->exprp(), NodeExpr)->cloneTreePure(false)};
+    AstNodeExpr* comparisonNetEnablep(AstVar* varp) {
+        if (!m_tgraph.isTristate(varp)) return nullptr;
+        if (varp->declDirection().isInout() && !m_modp->isTop() && !m_forceEnVars.count(varp)) {
+            m_hierReads.emplace(varp, HierRead{});
+            return new AstVarRef{varp->fileline(), hierSenseEnablep(varp), VAccess::READ};
         }
-        AstVar* const wirep = new AstVar{fl, VVarType::MODULETEMP,
-                                         "__VresolvedPin" + cvtToStr(m_unique++), portp->dtypep()};
-        m_modp->addStmtsp(wirep);
-        AstAssignW* const assignp = new AstAssignW{
-            fl, new AstVarRef{fl, wirep, VAccess::WRITE}, enablep};
-        m_modp->addStmtsp(new AstAlways{assignp});
-        if (actualp) m_comparisonSenseConnections.emplace_back(assignp, actualp);
-        AstPin* const newp = new AstPin{fl, pinp->pinNum(), portp->name(),
-                                         new AstVarRef{fl, wirep, VAccess::READ}};
-        newp->modVarp(portp);
-        newp->user2Or(U2_BOTH);
-        pinp->addNextHere(newp);
+        return readEnableWithPulls(
+            varp, new AstVarRef{varp->fileline(), localReadEnablep(varp), VAccess::READ});
     }
     // Return the drive enable of bit zero for a scalar selection or conditional.
     // A null result leaves the expression's existing two-state lowering in place.
@@ -2311,7 +2283,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (!exprp) return nullptr;
         FileLine* const fl = exprp->fileline();
         if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
-            if (refp->width() == 1) return comparisonNetEnablep(refp->varp());
+            if (refp->width() == 1 && canHoldZ(refp->varp()))
+                return comparisonNetEnablep(refp->varp());
         } else if (AstSel* const selp = VN_CAST(exprp, Sel)) {
             if (selp->lsbp()->isZero()) return comparisonDriverEnablep(selp->fromp());
         } else if (AstExtend* const extp = VN_CAST(exprp, Extend)) {
@@ -2330,7 +2303,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
     AstNodeExpr* conditionOperandEnablep(AstNodeExpr* exprp) {
         AstVarRef* const refp = VN_CAST(exprp, VarRef);
-        if (!refp || refp->width() != 1) return nullptr;
+        if (!refp || refp->width() != 1 || !canHoldZ(refp->varp())) return nullptr;
         AstVar* const varp = refp->varp();
         if (AstNodeExpr* const enp = comparisonNetEnablep(varp)) return enp;
         if (!varp->isNet() || m_varAux(varp).pullp || hasPerBitPulls(varp)) return nullptr;
@@ -2338,37 +2311,107 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (it == m_assigns.end() || it->second.size() != 1) return nullptr;
         return comparisonDriverEnablep(it->second.front()->rhsp());
     }
-    // An unknown scalar comparison cannot enter the then branch. Preserve this rule
-    // at positive Boolean operands, including comparisons already folded to pin or !pin.
-    void guardBooleanCondition(AstNodeExpr* nodep) {
-        if (nodep->width() != 1) return;
-        AstNodeExpr* guardp = nullptr;
+    AstNodeExpr* comparisonKnownp(AstNodeExpr* nodep) {
         if (AstNodeBiop* const bip = VN_CAST(nodep, NodeBiop)) {
-            if (VN_IS(bip, LogAnd) || VN_IS(bip, LogOr) || VN_IS(bip, And) || VN_IS(bip, Or)) {
-                if (bip->rhsp()->isPure()) guardBooleanCondition(bip->lhsp());
-                guardBooleanCondition(bip->rhsp());
-                return;
-            }
             if (!(VN_IS(bip, Eq) || VN_IS(bip, Neq)) || bip->lhsp()->width() != 1
-                || bip->rhsp()->width() != 1) return;
-            guardp = conditionOperandEnablep(bip->lhsp());
-            if (AstNodeExpr* const rightp = conditionOperandEnablep(bip->rhsp())) {
-                guardp = guardp ? static_cast<AstNodeExpr*>(new AstAnd{nodep->fileline(), guardp, rightp})
-                                : rightp;
-            }
-        } else if (AstNot* const notp = VN_CAST(nodep, Not)) {
-            guardp = conditionOperandEnablep(notp->lhsp());
+                || bip->rhsp()->width() != 1)
+                return nullptr;
+            AstNodeExpr* const leftp = conditionOperandEnablep(bip->lhsp());
+            AstNodeExpr* const rightp = conditionOperandEnablep(bip->rhsp());
+            if (leftp && rightp) return new AstAnd{nodep->fileline(), leftp, rightp};
+            return leftp ? leftp : rightp;
+        }
+        return conditionOperandEnablep(nodep);
+    }
+    // The two bits mean definitely true and possibly true. False = 00, X/Z = 01,
+    // true = 11. Bitwise AND/OR on these pairs give the scalar truth tables.
+    static AstConst* truthConstant(AstNode* nodep, uint32_t value) {
+        return new AstConst{nodep->fileline(), V3Number{nodep, 2, value}};
+    }
+    static AstNodeExpr* encodeKnownBoolean(AstNodeExpr* valuep, bool negate) {
+        return new AstCond{valuep->fileline(), valuep, truthConstant(valuep, negate ? 0 : 3),
+                           truthConstant(valuep, negate ? 3 : 0)};
+    }
+    AstAssign* saveConditionValue(AstNodeExpr* valuep, AstNodeFTask* ftaskp, AstVar*& tmpp) {
+        FileLine* const fl = valuep->fileline();
+        tmpp = new AstVar{fl, VVarType::MODULETEMP, "__VtriCond" + cvtToStr(m_unique++),
+                          valuep->dtypep()};
+        if (ftaskp) {
+            tmpp->funcLocal(true);
+            ftaskp->prependDeclsp(tmpp);
         } else {
-            guardp = conditionOperandEnablep(nodep);
+            m_modp->addStmtsp(tmpp);
         }
-        if (guardp) {
-            VNRelinker relinker;
-            nodep->unlinkFrBack(&relinker);
-            relinker.relink(new AstAnd{nodep->fileline(), guardp, nodep});
+        return new AstAssign{fl, new AstVarRef{fl, tmpp, VAccess::WRITE}, valuep};
+    }
+    // Replace a supported scalar expression with its two-bit truth value only when it
+    // depends on a tristate operand. Negation applies De Morgan's law through groups.
+    bool encodeCondition(AstNodeExpr* nodep, AstNodeFTask* ftaskp, bool negate = false) {
+        if (nodep->width() != 1) return false;
+        FileLine* const fl = nodep->fileline();
+        if (VN_IS(nodep, Not) || VN_IS(nodep, LogNot)) {
+            AstNodeUniop* const unp = VN_AS(nodep, NodeUniop);
+            if (!encodeCondition(unp->lhsp(), ftaskp, !negate)) return false;
+            unp->replaceWith(unp->lhsp()->unlinkFrBack());
+            VL_DO_DANGLING(unp->deleteTree(), unp);
+            return true;
         }
+        if (VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr) || VN_IS(nodep, And) || VN_IS(nodep, Or)) {
+            AstNodeBiop* const bip = VN_AS(nodep, NodeBiop);
+            const bool encodedLeft = encodeCondition(bip->lhsp(), ftaskp, negate);
+            const bool encodedRight = encodeCondition(bip->rhsp(), ftaskp, negate);
+            if (!encodedLeft && !encodedRight) return false;
+            const bool conjunction = (VN_IS(bip, LogAnd) || VN_IS(bip, And)) != negate;
+            const bool shortCircuit = VN_IS(bip, LogAnd) || VN_IS(bip, LogOr);
+            AstNodeExpr* leftp = bip->lhsp()->unlinkFrBack();
+            AstNodeExpr* rightp = bip->rhsp()->unlinkFrBack();
+            if (!encodedLeft) leftp = encodeKnownBoolean(leftp, negate);
+            if (!encodedRight) rightp = encodeKnownBoolean(rightp, negate);
+
+            AstVar* tmpp = nullptr;
+            AstAssign* savep = nullptr;
+            if (shortCircuit) {
+                // The left operand determines whether rhs runs and participates in the
+                // result. Sample it once before any side effects on the right (IEEE 11.3.5).
+                savep = saveConditionValue(leftp, ftaskp, tmpp);
+                leftp = new AstVarRef{fl, tmpp, VAccess::READ};
+            }
+            AstNodeExpr* resultp = conjunction
+                                       ? static_cast<AstNodeExpr*>(new AstAnd{fl, leftp, rightp})
+                                       : static_cast<AstNodeExpr*>(new AstOr{fl, leftp, rightp});
+            if (shortCircuit) {
+                const uint32_t decisive = conjunction ? 0 : 3;
+                resultp = new AstExprStmt{
+                    fl, savep,
+                    new AstCond{fl,
+                                new AstEq{fl, new AstVarRef{fl, tmpp, VAccess::READ},
+                                          truthConstant(bip, decisive)},
+                                truthConstant(bip, decisive), resultp}};
+            }
+            bip->replaceWith(resultp);
+            VL_DO_DANGLING(bip->deleteTree(), bip);
+            return true;
+        }
+        AstNodeExpr* const knownp = comparisonKnownp(nodep);
+        if (!knownp) return false;
+        VNRelinker relinker;
+        nodep->unlinkFrBack(&relinker);
+        AstNodeExpr* valuep = nodep;
+        AstAssign* savep = nullptr;
+        if (!nodep->isPure()) {
+            // Evaluate an impure comparator operand even when its peer is released.
+            AstVar* tmpp = nullptr;
+            savep = saveConditionValue(nodep, ftaskp, tmpp);
+            valuep = new AstVarRef{fl, tmpp, VAccess::READ};
+        }
+        AstNodeExpr* resultp
+            = new AstCond{fl, knownp, encodeKnownBoolean(valuep, negate), truthConstant(nodep, 1)};
+        if (savep) resultp = new AstExprStmt{fl, savep, resultp};
+        relinker.relink(resultp);
+        return true;
     }
     void visit(AstIf* nodep) override {
-        if (m_graphing) m_booleanConditions.push_back(nodep);
+        if (m_graphing) m_booleanConditions.emplace_back(nodep, nullptr);
         visit(static_cast<AstNode*>(nodep));
     }
     void visit(AstEqCase* nodep) override { visitCaseEq(nodep, false); }
@@ -2570,10 +2613,6 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (m_graphing) {
             if (nodep->user2() & U2_GRAPHING) return;  // This pin is already expanded
             nodep->user2Or(U2_GRAPHING);
-            const auto senseIt = m_comparisonSensePorts.find(nodep->modVarp());
-            if (senseIt != m_comparisonSensePorts.end()) {
-                connectComparisonSense(nodep, senseIt->second);
-            }
             // Find child module's new variables.
             AstVar* const enModVarp = static_cast<AstVar*>(nodep->modVarp()->user1p());
             if (!enModVarp) {
@@ -2688,6 +2727,16 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (nodep->modVarp()->declDirection().isOutput()) {
                 TristateStreamReadVisitor::apply(VN_AS(nodep->exprp(), NodeExpr), m_modp,
                                                  m_unique);
+            }
+            const auto senseIt = m_hierReads.find(nodep->modVarp());
+            if (nodep->modVarp()->declDirection().isInout() && senseIt != m_hierReads.end()
+                && senseIt->second.senseEnp) {
+                AstSel* const selp = VN_CAST(nodep->exprp(), Sel);
+                if (AstVarRef* const refp
+                    = VN_CAST(selp ? selp->fromp() : nodep->exprp(), VarRef)) {
+                    connectParentSense(nodep->modVarp(), m_cellp, refp->varp(),
+                                       selp ? selp->lsbp()->cloneTreePure(false) : nullptr);
+                }
             }
             const AstNode* const inAssignp = V3Inst::pinReconnectSimple(
                 nodep, m_cellp, true);  // Note may change nodep->exprp()
@@ -2917,7 +2966,6 @@ class TristateVisitor final : public TristateBaseVisitor {
         VL_RESTORER_CLEAR(m_lhsmap);
         VL_RESTORER_CLEAR(m_assigns);
         VL_RESTORER_CLEAR(m_booleanConditions);
-        VL_RESTORER_CLEAR(m_comparisonSenseConnections);
         VL_RESTORER_CLEAR(m_assignEnps);
         VL_RESTORER_CLEAR(m_proceduralEnables);
         // Not preserved, needs pointer instead: TristateGraph origTgraph = m_tgraph;
@@ -2946,14 +2994,13 @@ class TristateVisitor final : public TristateBaseVisitor {
         // Remove all assignments not stronger than the strongest non-tristate RHS
         removeAssignmentsNotStrongerThanNonTristate();
 
-        for (const auto& connection : m_comparisonSenseConnections) {
-            if (AstNodeExpr* const enablep = comparisonNetEnablep(connection.second)) {
-                AstNodeExpr* const oldp = connection.first->rhsp();
-                oldp->replaceWith(enablep);
-                oldp->deleteTree();
+        for (const auto& condition : m_booleanConditions) {
+            if (encodeCondition(condition.first->condp(), condition.second)) {
+                // IEEE 12.4: only definitely true enters the then branch.
+                AstNodeExpr* const truthp = condition.first->condp()->unlinkFrBack();
+                condition.first->condp(new AstSel{truthp->fileline(), truthp, 1, 1});
             }
         }
-        for (AstIf* const ifp : m_booleanConditions) guardBooleanCondition(ifp->condp());
 
         // Build the LHS drivers map for this module
         iterateChildren(nodep);
@@ -2974,7 +3021,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
     void visit(AstNodeFTask* nodep) override {
         if (!m_graphing) return;
-        nodep->foreach([&](AstIf* ifp) { m_booleanConditions.push_back(ifp); });
+        nodep->foreach([&](AstIf* ifp) { m_booleanConditions.emplace_back(ifp, nodep); });
     }
 
     void visit(AstCaseItem* nodep) override {
@@ -3172,7 +3219,8 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstVarXRef* const refp = VN_AS(pinp->exprp(), VarXRef);
             AstVar* varp = refp->varp();
             if (!varp || !varp->isNetOrImplicitInout()
-                || !varp->dtypep()->skipRefp()->isIntegralOrPacked()) continue;
+                || !varp->dtypep()->skipRefp()->isIntegralOrPacked())
+                continue;
             AstNodeModule* const ownerp = findParentModule(varp);
             if (!VN_IS(ownerp, Module)) continue;
             AstNodeModule* const sourcep = findParentModule(pinp);
@@ -3203,12 +3251,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                             fl, VVarType::WIRE, "__VhierInout" + cvtToStr(id++), varp->dtypep()};
                         findParentModule(instp)->addStmtsp(wirep);
                         AstPin* const newp = new AstPin{fl, 0, varp->name(),
-                                                       new AstVarRef{fl, wirep, VAccess::WRITE}};
+                                                        new AstVarRef{fl, wirep, VAccess::WRITE}};
                         newp->modVarp(varp);
                         instp->addPinsp(newp);
-                        m_liftedParents[varp].emplace_back(instp, wirep);
-                        m_hierReads.emplace(varp, HierRead{});
-                        m_hierReads.emplace(wirep, HierRead{});
+                        connectParentSense(varp, instp, wirep);
                     }
                 }
                 AstVar* actualp = nullptr;
@@ -3257,8 +3303,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
-    // Resolve a continuous hierarchical driver with the other drivers in the net's own
-    // module. Transfer its value and per-bit enable separately across the instance boundary.
+    // Transfer a continuous hierarchical driver's value and per-bit enable separately.
+    // Resolve nets in their own module and preserve the target storage for variables.
     void lowerHierDrivers(AstNetlist* netlistp,
                           std::vector<std::pair<AstNodeModule*, AstAlways*>>& transfers) {
         // A constant part-select can use the regular local-net driver lowering. It
@@ -3410,16 +3456,20 @@ class TristateVisitor final : public TristateBaseVisitor {
             const HierRead& read = entry.second;
             if (!read.senseEnp) continue;
             FileLine* const fl = varp->fileline();
-            const auto it = m_liftedParents.find(varp);
-            if (it != m_liftedParents.end()) {
+            const auto it = m_senseParents.find(varp);
+            if (it != m_senseParents.end()) {
                 // The split port's own enable only describes the child's drivers.
                 // Read the full resolved mask from the actual at each instance.
                 for (const auto& parent : it->second) {
                     AstCell* const cellp = parent.first;
-                    AstVar* const parentEnp = m_hierReads.at(parent.second).senseEnp;
+                    AstVar* const parentEnp = m_hierReads.at(parent.second.varp).senseEnp;
+                    AstNodeExpr* maskp = new AstVarRef{fl, parentEnp, VAccess::READ};
+                    if (parent.second.lsbp) {
+                        maskp = new AstSel{fl, maskp, parent.second.lsbp, varp->width()};
+                    }
                     findParentModule(cellp)->addStmtsp(new AstAlways{new AstAssignW{
                         fl, newVarXRef(fl, read.senseEnp, cellp->name(), VAccess::WRITE, ""),
-                        new AstVarRef{fl, parentEnp, VAccess::READ}}});
+                        maskp}});
                 }
                 continue;
             }

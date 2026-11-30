@@ -15,10 +15,6 @@
                                                    : ... note: In instance 't'
    49 |   pulled_stream_port member_pull (.pad(unpacked_pulled.pad));
       |                                                        ^~~
-%Error-UNSUPPORTED: t/t_tri_pull_port_unsup.v:53:56: Unsupported: Pull propagation through port connection: ARRAYSEL.
-                                                   : ... note: In instance 't'
-   53 |   pulled_stream_port element_pull (.pad(pulled_elements[0]));
-      |                                                        ^
 %Error-UNSUPPORTED: t/t_tri_pull_port_unsup.v:57:50: Unsupported: Pull propagation through port connection: SLICESEL.
                                                    : ... note: In instance 't'
    57 |   pulled_array_port slice_pull (.pad(pulled_array[2:1]));
@@ -27,10 +23,6 @@
                                                    : ... note: In instance 't'
    63 |   unpulled_port member_no_pull (.pad(unpacked_unpulled.pad));
       |                                                        ^~~
-%Error-UNSUPPORTED: t/t_tri_pull_port_unsup.v:65:56: Unsupported LHS tristate construct: ARRAYSEL
-                                                   : ... note: In instance 't'
-   65 |   unpulled_port element_no_pull (.pad(unpulled_elements[0]));
-      |                                                        ^
 %Error-UNSUPPORTED: t/t_tri_pull_port_unsup.v:67:57: Unsupported LHS tristate construct: SLICESEL
                                                    : ... note: In instance 't'
    67 |   unpulled_array_port slice_no_pull (.pad(unpulled_array[2:1]));

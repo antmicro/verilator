@@ -4,9 +4,10 @@
 // SPDX-FileCopyrightText: 2014 Wilson Snyder
 // SPDX-License-Identifier: CC0-1.0
 
-module t (
-    input clk
-);
+module t;
+
+  reg clk = 0;
+  always #5 clk = !clk;
 
   integer cyc = 0;
   reg [63:0] crc;

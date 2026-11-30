@@ -11,9 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('simulator_st')
 
-test.compile(fails=test.vlt_all, expect_filename=test.golden_filename)
-
-if not test.vlt_all:
-    test.execute()
+test.compile(verilator_flags2=['--binary'])
+test.execute(expect_filename=test.golden_filename)
 
 test.passes()

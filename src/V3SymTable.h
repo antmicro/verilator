@@ -198,7 +198,7 @@ public:
         insert(name, entp);
         return nullptr;
     }
-    VSymEnt* findIdFlat(const string& name) {
+    VSymEnt* findIdFlat(const string& name, bool importWildcard = true) {
         // Find identifier without looking upward through symbol hierarchy
         // First, scan this begin/end block or module for the name
         const IdNameMap& nameMapr = idNameMap();
@@ -209,6 +209,7 @@ public:
                                               : "se" + cvtToHex(it->second)
                                                     + " n=" + cvtToHex(it->second->nodep())));
         if (it != nameMapr.end()) return it->second;
+        if (!importWildcard) return nullptr;
         // Then import it from the first wildcard imported package that exports it
         for (const VSymEnt* const pkgSymp : m_wildImportps) {
             const IdNameMap& pkgNameMapr = pkgSymp->idNameMap();
@@ -261,12 +262,12 @@ public:
         }
         return nullptr;
     }
-    VSymEnt* findIdFallback(const string& name) {
+    VSymEnt* findIdFallback(const string& name, bool importWildcard = true) {
         // Find identifier looking upward through symbol hierarchy
         // First, scan this begin/end block or module for the name
-        if (VSymEnt* const entp = findIdFlat(name)) return entp;
+        if (VSymEnt* const entp = findIdFlat(name, importWildcard)) return entp;
         // Then scan the upper begin/end block or module for the name
-        if (m_fallbackp) return m_fallbackp->findIdFallback(name);
+        if (m_fallbackp) return m_fallbackp->findIdFallback(name, importWildcard);
         return nullptr;
     }
     void candidateIdFlat(VSpellCheck* spellerp, const VNodeMatcher* matcherp,

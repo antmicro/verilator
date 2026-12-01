@@ -5135,7 +5135,20 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     return;
                 }
             }
-            if (allowScope) {
+            if (m_pinp && !m_pinp->pinNum() && m_pinp->svImplicit() && m_pinp->exprp() == nodep) {
+                // A .* connection does not import a package name. An already imported name
+                // is visible, and a missing input uses its default (IEEE 1800-2023 23.3.2.4).
+                foundp = lookupSymp->findIdFallback(nodep->name(), /*importWildcard=*/false);
+                if (!foundp) {
+                    const VSymEnt* const symp = m_pinSymp->findIdFlat(m_pinp->name());
+                    const AstVar* const portp = symp ? VN_CAST(symp->nodep(), Var) : nullptr;
+                    if (portp && portp->isInput() && portp->hasUserInit()) {
+                        VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+                        m_ds = lastStates;
+                        return;
+                    }
+                }
+            } else if (allowScope) {
                 foundp = m_statep->findDotted(nodep->fileline(), lookupSymp, nodep->name(), baddot,
                                               okSymp, first);  // Maybe nullptr
             } else if (first) {

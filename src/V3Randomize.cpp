@@ -2154,6 +2154,12 @@ class RandomizeVisitor final : public VNVisitor {
                 m_solverp->startClass(classp);
             }
             AstTask* userp = findPrePostTask(memberClassp, cbName);
+            if (memberClassp->isExtended()) {
+                const auto wrappers = buildPrePostVirtualWrappers(memberClassp);
+                if (cbName == "pre_randomize" ? wrappers.first : wrappers.second) {
+                    userp = getCreatePrePostCallback(memberClassp, cbName);
+                }
+            }
             AstTask* const nestedp
                 = classHasRandClassMembers(memberClassp)
                       ? getCreateNestedCallbackTask(memberClassp,

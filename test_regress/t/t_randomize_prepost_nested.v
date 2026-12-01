@@ -2,6 +2,7 @@
 //
 // This file ONLY is placed under the Creative Commons Public Domain.
 // SPDX-FileCopyrightText: 2026 PlanV GmbH
+// SPDX-FileCopyrightText: 2026 Antmicro
 // SPDX-License-Identifier: CC0-1.0
 
 // verilog_format: off
@@ -234,6 +235,24 @@ class FailDerived extends FailBase;
   endfunction
 endclass
 
+// --- Callbacks of rand members through base class handles (IEEE 18.6.2) ---
+
+class Level3Derived extends Level3;
+  int derived_pre_count;
+  int derived_post_count;
+  function void pre_randomize;
+    derived_pre_count++;
+  endfunction
+  function void post_randomize;
+    derived_post_count++;
+  endfunction
+endclass
+
+// DerivedNoOverride is also randomized directly
+class DirectOwner;
+  rand DerivedNoOverride obj = new;
+endclass
+
 module t;
 
   initial begin
@@ -346,6 +365,28 @@ module t;
       r = b.randomize() with {c == 5;};
       `checkd(r, 1);
       `checkd(d.post_count, 1);
+    end
+
+    // Test: nested callbacks dispatched to a derived class object
+    begin
+      automatic Level1 l1 = new;
+      automatic Level3Derived l3 = new;
+      l1.l2.l3 = l3;
+      r = l1.randomize();
+      `checkd(r, 1);
+      `checkd(l3.derived_pre_count, 1);
+      `checkd(l3.derived_post_count, 1);
+      `checkd(l3.pre_count, 0);
+      `checkd(l3.post_count, 0);
+    end
+
+    // Test: nested callbacks called once when the member class is also randomized directly
+    begin
+      automatic DirectOwner owner = new;
+      r = owner.randomize();
+      `checkd(r, 1);
+      `checkd(owner.obj.pre_count, 1);
+      `checkd(owner.obj.post_count, 1);
     end
 
     $write("*-* All Finished *-*\n");

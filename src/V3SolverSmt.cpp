@@ -274,20 +274,21 @@ class ConstraintExprVisitor final : public VNVisitor {
                 varp->fileline(),
                 new AstVarRef{varp->fileline(), VN_AS(genp->user2p(), NodeModule), genp,
                               VAccess::READWRITE},
-                VCMethod::RANDOMIZER_WRITE_VAR};
+                VCMethod::RANDOMIZER_WRITE_OBJECT_VAR};
             methodp->dtypeSetVoid();
 
             methodp->addPinsp(m_topNestedArrayMemberRefp);  // Variable
 
-            const AstNodeDType* const dtypep = varp->dtypep();  // Width
-            const size_t width = m_topNestedArrayMemberRefp->varp()->dtypep()->width();
+            AstNodeDType* const dtypep = m_topNestedArrayMemberRefp->dtypep();
+            const size_t width = SmtUtil::arrayElementDTypep(dtypep)->width();
             methodp->addPinsp(new AstConst{dtypep->fileline(), AstConst::Unsized64{}, width});
 
             methodp->addPinsp(m_nestedNameFormatTopp);  // Solver name
             m_nestedNameFormatp = nullptr;
 
             methodp->addPinsp(
-                new AstConst{dtypep->fileline(), AstConst::Unsized64{}, 0});  // Dimension
+                new AstConst{dtypep->fileline(), AstConst::Unsized64{},
+                             static_cast<uint64_t>(dtypep->dimensions(false).second)});
 
             m_topNestedArrayMemberRefp = nullptr;
             return methodp->makeStmt();
@@ -830,12 +831,14 @@ class ConstraintExprVisitor final : public VNVisitor {
     }
     // The text 'resultp', after 'foreachp' built it in 'varp', starting from 'init'
     AstSFormatF* newTextBuildp(FileLine* flp, AstVar* varp, const std::string& init,
-                               AstForeach* foreachp, AstNodeExpr* resultp) {
+                               AstForeach* foreachp, AstNodeExpr* resultp,
+                               AstNodeStmt* setupp = nullptr) {
         AstBegin* const blockp
             = new AstBegin{flp, m_uniqueNames.get("__VrandBlock"), nullptr, true};
         blockp->addDeclsp(varp);
         blockp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
                                         new AstConst{flp, AstConst::String{}, init}});
+        if (setupp) blockp->addStmtsp(setupp);
         blockp->addStmtsp(foreachp);
         return new AstSFormatF{flp, "%s", false, new AstExprStmt{flp, blockp, resultp}};
     }
@@ -1167,7 +1170,24 @@ class ConstraintExprVisitor final : public VNVisitor {
                                const bool isGlobalConstrained, const bool foreignStatic,
                                const RandomizeMode randMode, AstMemberRef* const memberRefp,
                                const std::string& smtName, AstNodeModule* const classOrPackagep,
-                               AstNodeModule* const classp, AstBegin* const initp) {
+                               AstNodeModule* const classp, AstBegin* initp) {
+        // Registration is hoisted out of the source guard. Only bind fields for
+        // which storage exists, including intermediate handles of a member path.
+        if (memberRefp) {
+            FileLine* const fl = memberRefp->fileline();
+            AstNodeExpr* presentp = nullptr;
+            for (AstNodeExpr* p = memberRefp->fromp(); p;) {
+                AstNodeExpr* const checkp = new AstNeq{
+                    fl, p->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+                presentp = presentp ? new AstLogAnd{fl, checkp, presentp} : checkp;
+                const AstMemberRef* const parentp = VN_CAST(p, MemberRef);
+                p = parentp ? parentp->fromp() : nullptr;
+            }
+            AstBegin* const guardedp
+                = new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), nullptr, true};
+            initp->addStmtsp(new AstIf{fl, presentp, guardedp});
+            initp = guardedp;
+        }
         uint32_t unpackedDims = 0;
         if (varp->dtypeSkipRefp()->isNonPackedArray()) {
             unpackedDims = varp->dtypep()->dimensions(false).second;
@@ -1486,24 +1506,17 @@ class ConstraintExprVisitor final : public VNVisitor {
             }
         }
 
-        // Global / inline / class-level member-select refs key on the full path
-        // (so same-type sub-objects c1.x, c2.x stay distinct), and a foreign static
-        // is registered in each class using it; a plain class-level variable keys
-        // on user3(). Inline 'with' dedups per function (own solver).
-        // Registrations in the constraint setup task dedup per constraint.
+        // Register each name for the generator that owns it. user3 marks a solver-owned
+        // field before lowering and cannot tell whether that generator has registered it.
+        // Inline generators and setup tasks for a selected object have their own bindings.
         const bool perConstraint
             = m_inlineInitBlockp || (m_constrSetupTaskp && (memberRefp || isClassRefArray));
-        const bool perClass = isGlobalConstrained || memberRefp || foreignStatic;
-        const bool alreadyWritten = perConstraint ? m_inlineWrittenVars.count(smtName) > 0
-                                    : perClass    ? m_writtenVars.count(smtName) > 0
-                                                  : varp->user3();
-        const bool shouldWriteVar = !alreadyWritten;
-        if (shouldWriteVar) {
-            // Track this variable path as written
-            if (perConstraint)
-                m_inlineWrittenVars.insert(smtName);
-            else if (perClass)
-                m_writtenVars.insert(smtName);
+        // A foreach-indexed registration runs only when its loop executes. Another loop
+        // with the same index spelling can be in a different branch or have different bounds.
+        const bool loopBinding
+            = m_nestedAccessp && m_foreachBodyp && referencesForeachIdx(memberRefp);
+        auto& writtenVars = perConstraint ? m_inlineWrittenVars : m_writtenVars;
+        if (loopBinding || writtenVars.insert(smtName).second) {
             // For global constraints, delete nodep after processing
             if (isGlobalConstrained && !nodep->backp()) VL_DO_DANGLING(pushDeletep(nodep), nodep);
 
@@ -2193,6 +2206,15 @@ class ConstraintExprVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(newp), newp);
         return true;
     }
+    // Access a field declared only by a derived class after its dynamic constraint was selected.
+    bool castDerivedReceiver(AstMemberRef* memberp) {
+        AstClass* const declarerp = VN_CAST(memberp->varp()->user2p(), Class);
+        AstNodeExpr* const narrowedp
+            = V3Randomize::narrowReceiver(m_memberMap, memberp->fromp(), declarerp);
+        if (!narrowedp) return false;
+        memberp->fromp(narrowedp);
+        return true;
+    }
     void editArrayHandleMember(AstMemberRef* nodep) {
         AstMemberRef* const origp = nodep->cloneTree(false);
         {
@@ -2203,14 +2225,16 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         AstSFormatF* const newp = new AstSFormatF{
             nodep->fileline(), "%s." + nodep->name(), false, nodep->fromp()->unlinkFrBack()};
+        const bool derived = castDerivedReceiver(origp);
         unsigned selections = 0;
         if (m_objectElementBodyp) {
             origp->fromp()->foreach([&](AstNodeSel* selp) {
                 if (VN_IS(selp, ArraySel) || isFrontElementSel(selp)) ++selections;
             });
         }
-        if (selections > 1 && nodep->varp()->rand().isRandomizable()
-            && nodep->dtypep()->skipRefp()->isIntegralOrPacked()) {
+        AstNodeDType* const leafp = SmtUtil::arrayElementDTypep(nodep->dtypep());
+        if (m_objectElementBodyp && (selections > 1 || derived)
+            && nodep->varp()->rand().isRandomizable() && leafp->isIntegralOrPacked()) {
             // A path through more than one array cannot register the innermost receiver
             // from a class-wide loop. Bind the leaf where the complete index path is in scope.
             AstCMethodHard* const writep = new AstCMethodHard{
@@ -2220,9 +2244,10 @@ class ConstraintExprVisitor final : public VNVisitor {
                 VCMethod::RANDOMIZER_WRITE_OBJECT_VAR, origp->cloneTree(false)};
             writep->dtypeSetVoid();
             writep->addPinsp(new AstConst{nodep->fileline(), AstConst::Unsized64{},
-                                          static_cast<uint64_t>(nodep->width())});
+                                          static_cast<uint64_t>(leafp->width())});
             writep->addPinsp(newp->cloneTree(false));
-            writep->addPinsp(new AstConst{nodep->fileline(), 0});
+            writep->addPinsp(
+                new AstConst{nodep->fileline(), nodep->dtypep()->dimensions(false).second});
             m_objectElementBodyp->addDeclsp(writep->makeStmt());
             if (AstNodeStmt* const pinp = newFrozenFieldPin(origp, newp)) {
                 m_objectElementBodyp->addDeclsp(pinp);
@@ -2353,7 +2378,12 @@ class ConstraintExprVisitor final : public VNVisitor {
             nodep->replaceWith(new AstIf{fl, nodep->condp()->unlinkFrBack(), thenp, elsep});
             {
                 VL_RESTORER(m_objectElementBodyp);
-                if (nodep->user4()) m_objectElementBodyp = thenp;
+                VL_RESTORER(m_foreachBodyp);
+                if (nodep->user4()) {
+                    m_objectElementBodyp = thenp;
+                    // An indexed registration must also respect the element's type and mode.
+                    if (m_foreachBodyp) m_foreachBodyp = thenp;
+                }
                 iterateAndNextNull(thenp->declsp());
             }
             SmtUtil::replaceWithLowered(thenp);
@@ -2395,6 +2425,30 @@ class ConstraintExprVisitor final : public VNVisitor {
         // methods work under a generage block?
     }
     void visit(AstConstraintForeach* nodep) override {
+        AstNodeStmt* setupp = nullptr;
+        nodep->headerp()->foreach([&](AstMemberRef* fieldp) {
+            if (!castDerivedReceiver(fieldp)) return;
+            // Foreach can read its array expression repeatedly. Evaluate the downcast once.
+            FileLine* const fl = fieldp->fileline();
+            AstNodeExpr* const callp = fieldp->fromp()->unlinkFrBack();
+            AstVar* const tmpp = new AstVar{fl, VVarType::BLOCKTEMP,
+                                            m_uniqueNames.get("__Vreceiver"), callp->dtypep()};
+            tmpp->funcLocal(true);
+            if (m_inlineInitBlockp)
+                m_inlineInitBlockp->addDeclsp(tmpp);
+            else
+                m_constrSetupTaskp->addDeclsp(tmpp);
+            AstAssign* const assignp
+                = new AstAssign{fl, new AstVarRef{fl, tmpp, VAccess::WRITE}, callp};
+            // A folded constraint must remain a single expression. Evaluate the receiver
+            // inside the expression's setup block, immediately before its loop.
+            if (m_wantSingle) {
+                setupp = AstNode::addNext(setupp, assignp);
+            } else {
+                nodep->addHereThisAsNext(assignp);
+            }
+            fieldp->fromp(new AstVarRef{fl, tmpp, VAccess::READ});
+        });
         // Convert to plain foreach
         FileLine* const fl = nodep->fileline();
 
@@ -2407,7 +2461,8 @@ class ConstraintExprVisitor final : public VNVisitor {
                     = prependDistPreamble(nodep, newTermAppendp(fl, textVarp, itemp));
                 nodep->replaceWith(newTextBuildp(
                     fl, textVarp, "", new AstForeach{fl, nodep->headerp()->unlinkFrBack(), bodyp},
-                    newTextApplyp(fl, textVarp, "bvand", "#b1")));
+                    newTextApplyp(fl, textVarp, "bvand", "#b1"), setupp));
+                setupp = nullptr;
             } else {
                 nodep->unlinkFrBack();  // The body folded to nothing, e.g. only empty sets.
             }
@@ -2427,6 +2482,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             iterateAndNextNull(holderp->declsp());
             SmtUtil::replaceWithLowered(holderp);
         }
+        if (setupp) VL_DO_DANGLING(setupp->deleteTree(), setupp);
         UASSERT_OBJ(!nodep->user3p(), nodep, "Dist bucket preamble not injected into foreach");
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
     }
@@ -3091,16 +3147,17 @@ class ConstraintExprVisitor final : public VNVisitor {
     // body, which runs before the solver on every randomize() call -- giving
     // disable-soft real conditional semantics per IEEE 1800-2023 18.5.13.
     AstNode* extractConditionalDisableSofts(AstNode* itemsp, AstNodeExpr* outerCondp) {
+        // Check purity only when a disable-soft directive actually duplicates a guard.
         AstNode* hoistListp = nullptr;
         for (AstNode* const stmtp : VNList<AstNode>{itemsp}) {
             if (AstConstraintIf* const ifp = VN_CAST(stmtp, ConstraintIf)) {
                 FileLine* const fl = ifp->fileline();
                 // then branch: accumulated = outer && this.cond
                 AstNodeExpr* const thenCondp
-                    = outerCondp ? static_cast<AstNodeExpr*>(
-                                       new AstLogAnd{fl, outerCondp->cloneTreePure(false),
-                                                     ifp->condp()->cloneTreePure(false)})
-                                 : ifp->condp()->cloneTreePure(false);
+                    = outerCondp
+                          ? static_cast<AstNodeExpr*>(new AstLogAnd{
+                                fl, outerCondp->cloneTree(false), ifp->condp()->cloneTree(false)})
+                          : ifp->condp()->cloneTree(false);
                 if (AstNode* const thenHoistp
                     = extractConditionalDisableSofts(ifp->thensp(), thenCondp)) {
                     hoistListp
@@ -3110,10 +3167,10 @@ class ConstraintExprVisitor final : public VNVisitor {
                 if (ifp->elsesp()) {
                     // else branch: accumulated = outer && !this.cond
                     AstNodeExpr* const notInnerp
-                        = new AstLogNot{fl, ifp->condp()->cloneTreePure(false)};
+                        = new AstLogNot{fl, ifp->condp()->cloneTree(false)};
                     AstNodeExpr* const elseCondp
                         = outerCondp ? static_cast<AstNodeExpr*>(new AstLogAnd{
-                                           fl, outerCondp->cloneTreePure(false), notInnerp})
+                                           fl, outerCondp->cloneTree(false), notInnerp})
                                      : notInnerp;
                     if (AstNode* const elseHoistp
                         = extractConditionalDisableSofts(ifp->elsesp(), elseCondp)) {
@@ -4235,9 +4292,10 @@ public:
                     AstTaskRef* const resizeTaskRefp
                         = new AstTaskRef{constrp->fileline(), resizeTaskp};
                     resizeTaskRefp->classOrPackagep(classp);
-                    resizeAllTaskp->addStmtsp(m_modeVars.wrapIfOwner(
-                        constrp, m_modeVars.wrapConstraintMode(nodep, constrp,
-                                                               resizeTaskRefp->makeStmt())));
+                    resizeAllTaskp->addStmtsp(
+                        m_modeVars.wrapIfOwner(m_memberMap, constrp,
+                                               m_modeVars.wrapConstraintMode(
+                                                   nodep, constrp, resizeTaskRefp->makeStmt())));
                 }
 
                 if (constrp->itemsp()) expandUniqueElementList(constrp->itemsp());
@@ -4286,8 +4344,8 @@ public:
                             AstTaskRef* const setupTaskRefp
                                 = new AstTaskRef{constrp->fileline(), taskp};
                             setupTaskRefp->classOrPackagep(classp);
-                            setupAllTaskp->addStmtsp(
-                                m_modeVars.wrapIfOwner(constrp, setupTaskRefp->makeStmt()));
+                            setupAllTaskp->addStmtsp(m_modeVars.wrapIfOwner(
+                                m_memberMap, constrp, setupTaskRefp->makeStmt()));
                         });
                 }
             }

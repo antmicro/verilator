@@ -214,6 +214,62 @@ static AstClass* handleClassp(const AstVar* varp) {
     return classRefp ? classRefp->classp() : nullptr;
 }
 
+// Solver names and native unpacked selections use the same zero-based storage index.
+AstNodeExpr* V3Randomize::normalizedArrayIndex(AstNodeExpr* arrayp, AstNodeExpr* indexp) {
+    const AstUnpackArrayDType* const fixedp
+        = VN_CAST(arrayp->dtypep()->skipRefp(), UnpackArrayDType);
+    if (!fixedp) return indexp;
+    FileLine* const fl = indexp->fileline();
+    if (fixedp->lo()) {
+        indexp = new AstSub{fl, indexp, new AstConst{fl, static_cast<uint32_t>(fixedp->lo())}};
+    }
+    const int count = fixedp->elementsConst();
+    return new AstSel{fl, indexp, 0, count > 1 ? V3Number::log2b(count - 1) + 1 : 1};
+}
+
+// Rebind a receiver whose concrete type was selected by a virtual constraint.
+AstNodeExpr* V3Randomize::narrowReceiver(VMemberMap& memberMap, AstNodeExpr* fromp,
+                                         AstClass* declarerp, bool cloneReceiver) {
+    if (!declarerp || !fromp || !fromp->dtypep()) return nullptr;
+    const AstClassRefDType* const receiverp = VN_CAST(fromp->dtypep()->skipRefp(), ClassRefDType);
+    if (!receiverp || receiverp->classp() == declarerp
+        || !AstClass::isClassExtendedFrom(declarerp, receiverp->classp()))
+        return nullptr;
+    AstClass* const basep = receiverp->classp();
+    const string prefix = "__VrandAs_" + declarerp->name();
+    string name = prefix;
+    AstFunc* funcp = nullptr;
+    // Unrelated classes in different scopes can have the same name and base class.
+    // Reuse a narrowing method only if it returns the exact requested class.
+    for (unsigned suffix = 1; (funcp = VN_CAST(memberMap.findMember(basep, name), Func));
+         ++suffix) {
+        if (VN_AS(funcp->dtypep(), ClassRefDType)->classp() == declarerp) break;
+        name = prefix + "__" + cvtToStr(suffix);
+    }
+    FileLine* const fl = fromp->fileline();
+    if (!funcp) {
+        AstClassRefDType* const dtypep = new AstClassRefDType{fl, declarerp, nullptr};
+        v3Global.rootp()->typeTablep()->addTypesp(dtypep);
+        funcp = new AstFunc{fl, name, dtypep};
+        funcp->classMethod(true);
+        AstCastDynamic* const castp = new AstCastDynamic{
+            fl, new AstThisRef{fl, VN_AS(fromp->dtypep()->skipRefp(), ClassRefDType)},
+            new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE}};
+        // A failed $cast leaves its destination unchanged. Repeated calls can reuse
+        // the return slot when testing consecutive elements of a handle array.
+        funcp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE},
+                                       new AstConst{fl, AstConst::Null{}}});
+        funcp->addStmtsp(castp->makeStmt());
+        basep->addMembersp(funcp);
+        memberMap.insert(basep, funcp);
+    }
+    AstMethodCall* const callp = new AstMethodCall{
+        fl, cloneReceiver ? fromp->cloneTree(false) : fromp->unlinkFrBack(), name};
+    callp->taskp(funcp);
+    callp->dtypeFrom(funcp);
+    return callp;
+}
+
 // True if classp reaches declClassp's members through rand class handles
 static bool reachesThroughRandHandle(const AstClass* classp, const AstClass* declClassp,
                                      ActiveSet& visited) {
@@ -247,10 +303,15 @@ class RandomizeMarkVisitor final : public VNVisitor {
     using DerivedSet = std::unordered_set<AstClass*>;
     using BaseToDerivedMap = std::unordered_map<const AstClass*, DerivedSet>;
 
+    VMemberMap m_memberMap;  // Cache downcasts for paths through derived properties
     ActiveSet m_globalMembers;  // Classes reached through a rand handle
     RandModeVars& m_modeVars;  // Records the original owner of each cloned constraint
     BaseToDerivedMap m_baseToDerivedMap;  // Mapping from base classes to classes that extend them
-    BaseToDerivedMap m_allDerivedMap;  // As m_baseToDerivedMap, but complete before traversal
+    std::map<const AstClass*, std::vector<AstClass*>>
+        m_allDerivedMap;  // As m_baseToDerivedMap, but complete before traversal
+    // Virtual dispatch for constraints overridden below a random handle's declared type.
+    std::map<std::pair<AstClass*, std::string>, AstFunc*> m_constraintTags;
+    std::map<AstConstraint*, unsigned> m_constraintIds;
     AstClass* m_classp = nullptr;  // Current class
     AstNode* m_constraintExprGenp = nullptr;  // Current constraint or constraint if expression
     AstNodeModule* m_modp;  // Current module
@@ -258,6 +319,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
     AstNodeFTaskRef* m_stdRandCallp = nullptr;  // Current std::randomize() call
     bool m_inStdWith = false;  // True when inside a 'with {}' clause
     std::set<AstNodeVarRef*> m_staticRefs;  // References to static variables under `with` clauses
+    std::set<AstConstraint*>
+        m_boundConstraints;  // Constraints whose lexical reads have been bound
+    unsigned m_lexicalReadId = 0;  // Serial number for generated constraint read methods
     AstWith* m_withp = nullptr;  // Current 'with' constraint node
     const AstClass* m_constraintClassp = nullptr;  // Class of the current class constraint
 
@@ -376,9 +440,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
         }
     }
     void setPackageRefs() {
-        for (AstNodeVarRef* staticRefp : m_staticRefs) {
+        for (AstNodeVarRef* const staticRefp : m_staticRefs) {
+            AstNodeModule* const scopep = VN_AS(staticRefp->varp()->user2p(), NodeModule);
             UINFO(9, "Updated classOrPackage ref for " << staticRefp->name());
-            staticRefp->classOrPackagep(VN_AS(staticRefp->varp()->user2p(), NodeModule));
+            staticRefp->classOrPackagep(scopep);
         }
     }
     void markNestedGlobalConstrainedRecurse(AstNode* nodep) {
@@ -406,17 +471,98 @@ class RandomizeMarkVisitor final : public VNVisitor {
         return VN_CAST(dtp, ClassRefDType);
     }
 
+    AstFunc* constraintTag(AstClass* classp, const string& name, unsigned id) {
+        const auto key = std::make_pair(classp, name);
+        const auto it = m_constraintTags.find(key);
+        if (it != m_constraintTags.end()) return it->second;
+        FileLine* const fl = classp->fileline();
+        AstFunc* const funcp
+            = new AstFunc{fl, "__VconstraintTag_" + name, classp->findUInt32DType()};
+        funcp->classMethod(true);
+        funcp->isVirtual(true);
+        funcp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE},
+                                       new AstConst{fl, id}});
+        classp->addMembersp(funcp);
+        m_constraintTags.emplace(key, funcp);
+        return funcp;
+    }
+
+    // A copy may be evaluated in a package unrelated to the module declaring the class.
+    // Keep references that need that module's hierarchy in the original class. The normal
+    // method-call rebinding below then supplies the concrete child as the receiver.
+    static bool isModuleMember(const AstNode* nodep) {
+        while (nodep && !VN_IS(nodep, NodeModule) && !VN_IS(nodep, NodeFTask)
+               && !VN_IS(nodep, Constraint)) {
+            nodep = nodep->aboveLoopp();
+        }
+        return VN_IS(nodep, Module) || VN_IS(nodep, Iface);
+    }
+    void bindLexicalReads(AstConstraint* constrp) {
+        if (!m_boundConstraints.insert(constrp).second) return;
+        AstClass* const classp = VN_AS(constrp->aboveLoopp(), Class);
+        std::vector<AstNodeExpr*> readps;
+        constrp->foreach([&](AstNodeExpr* exprp) {
+            if (AstVarXRef* const refp = VN_CAST(exprp, VarXRef)) {
+                if (refp->access().isReadOnly() && isModuleMember(refp->varp()->aboveLoopp()))
+                    readps.push_back(exprp);
+            } else if (AstFuncRef* const callp = VN_CAST(exprp, FuncRef)) {
+                if (callp->taskp() && isModuleMember(callp->taskp()->aboveLoopp()))
+                    readps.push_back(exprp);
+            }
+        });
+        for (AstNodeExpr* const exprp : readps) {
+            FileLine* const fl = exprp->fileline();
+            AstFunc* const funcp = new AstFunc{
+                fl, "__VconstraintRead" + cvtToStr(++m_lexicalReadId), exprp->dtypep()};
+            funcp->classMethod(true);
+            AstFuncRef* const readp = new AstFuncRef{fl, funcp};
+            readp->classOrPackagep(classp);
+            readp->dtypeFrom(exprp);
+            if (AstFuncRef* const callp = VN_CAST(exprp, FuncRef)) {
+                // Arguments belong to the constraint, including indices and random properties.
+                unsigned index = 0;
+                for (AstArg* const argp : callp->argspList()) {
+                    if (!argp->exprp()) continue;
+                    AstNodeExpr* const actualp = argp->exprp()->unlinkFrBack();
+                    AstVar* const inputp = new AstVar{
+                        fl, VVarType::PORT, "__Varg" + cvtToStr(++index), actualp->dtypep()};
+                    inputp->direction(VDirection::INPUT);
+                    inputp->funcLocal(true);
+                    funcp->addDeclsp(inputp);
+                    readp->addArgsp(new AstArg{fl, "", actualp});
+                    argp->exprp(new AstVarRef{fl, inputp, VAccess::READ});
+                }
+            }
+            exprp->replaceWith(readp);
+            funcp->addStmtsp(
+                new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE}, exprp});
+            classp->addMembersp(funcp);
+            m_memberMap.insert(classp, funcp);
+        }
+    }
+
     // Process a single constraint during nested constraint cloning
     void processNestedConstraint(AstConstraint* const constrp, AstVarRef* rootVarRefp,
-                                 const std::vector<AstVar*>& newPath, AstClass* targetClassp) {
+                                 const std::vector<AstVar*>& newPath, AstClass* targetClassp,
+                                 AstFunc* tagp = nullptr) {
         std::string pathPrefix = m_modeVars.varNames.name(rootVarRefp->varp());
-        for (AstVar* pathMemberVarp : newPath) {
-            pathPrefix += GLOBAL_CONSTRAINT_SEPARATOR + m_modeVars.varNames.name(pathMemberVarp);
+        AstClass* receiverp = objectElementp(rootVarRefp->varp())->classp();
+        for (AstVar* const varp : newPath) {
+            AstClass* const declp = VN_AS(varp->aboveLoopp(), Class);
+            pathPrefix += GLOBAL_CONSTRAINT_SEPARATOR;
+            // Sibling classes may introduce properties with the same name.
+            if (!AstClass::isClassExtendedFrom(receiverp, declp))
+                pathPrefix += declp->name() + "__";
+            pathPrefix += m_modeVars.varNames.name(varp);
+            receiverp = objectElementp(varp)->classp();
         }
 
-        const std::string newName = pathPrefix + GLOBAL_CONSTRAINT_SEPARATOR + constrp->name();
+        std::string newName = pathPrefix + GLOBAL_CONSTRAINT_SEPARATOR + constrp->name();
+        const unsigned tag = tagp ? m_constraintIds.at(constrp) : 0;
+        if (tagp) newName += "__Vimpl" + cvtToStr(tag);
 
         // Check if this constraint already exists in the target class
+        // (also a constraint of a base class overridden in the member's class)
         bool isDuplicate = false;
         targetClassp->foreachMember([&](AstClass* const, AstConstraint* const existingConstrp) {
             if (existingConstrp->name() == newName) {
@@ -426,6 +572,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
         });
         if (isDuplicate) return;
 
+        bindLexicalReads(constrp);
         AstConstraint* const cloneConstrp = constrp->cloneTree(false);
         cloneConstrp->name(newName);
         FileLine* const fl = cloneConstrp->fileline();
@@ -433,42 +580,43 @@ class RandomizeMarkVisitor final : public VNVisitor {
         struct ObjectScope final {
             AstForeachHeader* headerp;
             AstNodeExpr* receiverp;
+            AstClass* declarerp;  // Class declaring the next property on this receiver
         };
         std::vector<ObjectScope> scopes;
         bool indexed = false;
         const auto selectObject = [&](AstNodeExpr* arrayp) -> AstNodeExpr* {
-            AstNodeDType* const dtp = arrayp->dtypep()->skipRefp();
+            AstNodeDType* dtp = arrayp->dtypep()->skipRefp();
             if (VN_IS(dtp, ClassRefDType)) {
-                scopes.push_back({nullptr, arrayp});
+                scopes.push_back({nullptr, arrayp, nullptr});
                 return arrayp;
             }
             indexed = true;
-            AstVar* const idxp
-                = new AstVar{fl, VVarType::BLOCKTEMP, "__VobjectIdx" + cvtToStr(scopes.size()),
-                             arrayp->findIntDType()};
-            idxp->usedLoopIdx(true);
-            AstForeachHeader* const headerp
-                = new AstForeachHeader{fl, arrayp->cloneTree(false), idxp};
-            AstNodeExpr* indexp = new AstVarRef{fl, idxp, VAccess::READ};
-            AstNodeExpr* selp;
-            if (const AstUnpackArrayDType* const fixedp = VN_CAST(dtp, UnpackArrayDType)) {
-                if (fixedp->lo())
-                    indexp = new AstSub{fl, indexp,
-                                        new AstConst{fl, static_cast<uint32_t>(fixedp->lo())}};
-                const int count = fixedp->elementsConst();
-                const int width = count > 1 ? V3Number::log2b(count - 1) + 1 : 1;
-                selp = new AstArraySel{fl, arrayp, new AstSel{fl, indexp, 0, width}};
-            } else if (VN_IS(dtp, DynArrayDType)) {
-                selp = new AstDynArraySel{fl, arrayp, indexp};
-            } else {
-                selp = new AstQueueSel{fl, arrayp, indexp};
+            while (!VN_IS(dtp, ClassRefDType)) {
+                AstVar* const idxp
+                    = new AstVar{fl, VVarType::BLOCKTEMP, "__VobjectIdx" + cvtToStr(scopes.size()),
+                                 arrayp->findIntDType()};
+                idxp->usedLoopIdx(true);
+                AstForeachHeader* const headerp
+                    = new AstForeachHeader{fl, arrayp->cloneTree(false), idxp};
+                AstNodeExpr* const indexp = V3Randomize::normalizedArrayIndex(
+                    arrayp, new AstVarRef{fl, idxp, VAccess::READ});
+                AstNodeExpr* selp;
+                if (VN_IS(dtp, UnpackArrayDType)) {
+                    selp = new AstArraySel{fl, arrayp, indexp};
+                } else if (VN_IS(dtp, DynArrayDType)) {
+                    selp = new AstDynArraySel{fl, arrayp, indexp};
+                } else {
+                    selp = new AstQueueSel{fl, arrayp, indexp};
+                }
+                dtp = selp->dtypep()->skipRefp();
+                scopes.push_back({headerp, VN_IS(dtp, ClassRefDType) ? selp : nullptr, nullptr});
+                arrayp = selp;
             }
-            selp->dtypep(dtp->subDTypep());
-            scopes.push_back({headerp, selp});
-            return selp;
+            return arrayp;
         };
         ownerp = selectObject(ownerp);
         for (AstVar* const memberp : newPath) {
+            scopes.back().declarerp = VN_AS(memberp->aboveLoopp(), Class);
             AstMemberRef* const refp = new AstMemberRef{fl, ownerp, memberp};
             refp->user2p(m_classp);
             ownerp = selectObject(refp);
@@ -510,23 +658,41 @@ class RandomizeMarkVisitor final : public VNVisitor {
         funcRefps.clear();
 
         AstConstraintIf* guardp = nullptr;
-        if (indexed) {
+        AstConstraintIf* typeGuardp = nullptr;
+        if (indexed || tagp) {
             AstNodeConstraintItem* bodyp = cloneConstrp->itemsp()
                                                ? cloneConstrp->itemsp()->unlinkFrBackWithNext()
                                                : nullptr;
+            if (tagp) {
+                AstMethodCall* const callp
+                    = new AstMethodCall{fl, ownerp->cloneTree(false), tagp->name()};
+                callp->taskp(tagp);
+                callp->dtypeFrom(tagp);
+                typeGuardp = new AstConstraintIf{fl, new AstEq{fl, callp, new AstConst{fl, tag}},
+                                                 bodyp, nullptr};
+                bodyp = typeGuardp;
+            }
             for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
-                AstNodeExpr* const nonnullp = new AstNeq{fl, it->receiverp->cloneTree(false),
-                                                         new AstConst{fl, AstConst::Null{}}};
-                nonnullp->dtypeSetBit();
-                AstConstraintIf* const ifp = new AstConstraintIf{fl, nonnullp, bodyp, nullptr};
-                if (!guardp) guardp = ifp;  // The declaring object owns the mode bit
-                bodyp = ifp;
+                if (it->receiverp) {
+                    if (AstNodeExpr* const castp = V3Randomize::narrowReceiver(
+                            m_memberMap, it->receiverp, it->declarerp, true)) {
+                        AstNeq* const matchp
+                            = new AstNeq{fl, castp, new AstConst{fl, AstConst::Null{}}};
+                        bodyp = new AstConstraintIf{fl, matchp, bodyp, nullptr};
+                    }
+                    AstNodeExpr* const nonnullp = new AstNeq{fl, it->receiverp->cloneTree(false),
+                                                             new AstConst{fl, AstConst::Null{}}};
+                    nonnullp->dtypeSetBit();
+                    AstConstraintIf* const ifp = new AstConstraintIf{fl, nonnullp, bodyp, nullptr};
+                    if (!guardp) guardp = ifp;  // The declaring object owns the mode bit
+                    bodyp = ifp;
+                }
                 if (it->headerp) bodyp = new AstConstraintForeach{fl, it->headerp, bodyp};
             }
             cloneConstrp->addItemsp(bodyp);
         }
-        m_modeVars.addConstraintOrigin(cloneConstrp, constrp, rootVarRefp->varp(), newPath,
-                                       guardp);
+        m_modeVars.addConstraintOrigin(cloneConstrp, constrp, rootVarRefp->varp(), newPath, guardp,
+                                       typeGuardp, tagp, tag);
         VL_DO_DANGLING(pushDeletep(ownerp), ownerp);
 
         // Add constraint directly to the target class
@@ -537,37 +703,90 @@ class RandomizeMarkVisitor final : public VNVisitor {
         iterateConst(cloneConstrp);
     }
 
+    // Process constraints of a class and its base classes, derived class first,
+    // so an overriding constraint is cloned and the overridden one is skipped
+    void processNestedConstraints(AstClass* const classp, const std::vector<AstClass*>& hierarchy,
+                                  AstVarRef* rootVarRefp, const std::vector<AstVar*>& newPath,
+                                  AstClass* targetClassp) {
+        std::map<string, std::vector<std::pair<AstClass*, AstConstraint*>>> implementations;
+        std::vector<AstConstraint*> declarations;
+        std::unordered_map<string, AstConstraint*> effective;
+        classp->foreachMember([&](AstClass*, AstConstraint* const constrp) {
+            if (m_modeVars.isNestedConstraint(constrp)) return;
+            declarations.push_back(constrp);
+            effective[constrp->name()] = constrp;
+        });
+        std::vector<AstConstraint*> ordered;
+        for (AstConstraint* const constrp : declarations) {
+            if (effective.at(constrp->name()) != constrp) continue;
+            implementations[constrp->name()].emplace_back(classp, constrp);
+            ordered.push_back(constrp);
+        }
+        for (AstClass* const cp : hierarchy) {
+            if (cp == classp) continue;
+            for (AstNode* const memberp : cp->memberspList()) {
+                AstConstraint* const constrp = VN_CAST(memberp, Constraint);
+                if (!constrp || m_modeVars.isNestedConstraint(constrp)) continue;
+                implementations[constrp->name()].emplace_back(cp, constrp);
+                ordered.push_back(constrp);
+            }
+        }
+        std::map<string, AstFunc*> tags;
+        for (const auto& named : implementations) {
+            const auto& impls = named.second;
+            if (impls.size() == 1 && impls.front().first == classp) { continue; }
+            for (const auto& impl : impls) {
+                const auto inserted
+                    = m_constraintIds.emplace(impl.second, m_constraintIds.size() + 1);
+                constraintTag(impl.first, named.first, inserted.first->second);
+            }
+            tags.emplace(named.first, constraintTag(classp, named.first, 0));
+        }
+        // Declaration order sets the priority of successive soft constraints.
+        for (AstConstraint* const constrp : ordered) {
+            const auto it = tags.find(constrp->name());
+            processNestedConstraint(constrp, rootVarRefp, newPath, targetClassp,
+                                    it == tags.end() ? nullptr : it->second);
+        }
+    }
+
+    // Clone constraints from nested rand class members.
     void cloneNestedConstraintsRecurse(AstVarRef* rootVarRefp, AstClass* classp,
                                        const std::vector<AstVar*>& pathToClass,
                                        AstClass* targetClassp, ActiveSet& activeClasses) {
-        // Keep the most-derived constraint of each name, in declaration order for soft priority.
-        std::vector<AstConstraint*> constraints;
-        std::unordered_map<std::string, AstConstraint*> effective;
-        classp->foreachMember([&](AstClass*, AstConstraint* const constrp) {
-            if (m_modeVars.isNestedConstraint(constrp)) return;
-            constraints.push_back(constrp);
-            effective[constrp->name()] = constrp;
-        });
-        for (AstConstraint* const constrp : constraints) {
-            if (effective.at(constrp->name()) == constrp) {
-                processNestedConstraint(constrp, rootVarRefp, pathToClass, targetClassp);
-            }
+        std::vector<AstClass*> hierarchy{classp};
+        for (size_t i = 0; i < hierarchy.size(); ++i) {
+            AstClass* const cp = hierarchy[i];
+            const auto children = m_allDerivedMap.find(cp);
+            if (children != m_allDerivedMap.end())
+                hierarchy.insert(hierarchy.end(), children->second.begin(),
+                                 children->second.end());
         }
+        processNestedConstraints(classp, hierarchy, rootVarRefp, pathToClass, targetClassp);
 
-        classp->foreachMember([&](AstClass*, AstVar* const memberVarp) {
+        const auto visitMember = [&](AstVar* const memberVarp) {
             if (!memberVarp->rand().isRandomizable()) return;
             const AstClassRefDType* const memberClassRefp = objectElementp(memberVarp);
             if (!memberClassRefp || !memberClassRefp->classp()) return;
 
             AstClass* nestedClassp = memberClassRefp->classp();
             if (!activeClasses.insert(nestedClassp).second) return;
+            // Its constraints are being solved with the owner, including through derived handles.
+            memberVarp->globalConstrained(true);
 
             std::vector<AstVar*> newPath = pathToClass;
             newPath.push_back(memberVarp);
             cloneNestedConstraintsRecurse(rootVarRefp, nestedClassp, newPath, targetClassp,
                                           activeClasses);
             activeClasses.erase(nestedClassp);
-        });
+        };
+        classp->foreachMember([&](AstClass*, AstVar* varp) { visitMember(varp); });
+        for (AstClass* const derivedp : hierarchy) {
+            if (derivedp == classp) continue;
+            for (AstNode* const memberp : derivedp->memberspList()) {
+                if (AstVar* const varp = VN_CAST(memberp, Var)) visitMember(varp);
+            }
+        }
     }
 
     // Get randomized variables from (std::)randomize() arguments
@@ -892,7 +1111,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     void visit(AstNodeVarRef* nodep) override {
         if (!m_constraintExprGenp) return;
 
-        if (nodep->varp()->lifetime().isStatic()) m_staticRefs.emplace(nodep);
+        if (nodep->varp()->lifetime().isStatic()) m_staticRefs.insert(nodep);
 
         // Mark as randomizable if: rand-declared, or listed in std::randomize() args
         if (nodep->varp()->rand().isRandomizable() && !(m_inStdWith && m_stdRandCallp)
@@ -980,7 +1199,7 @@ public:
         // Derived classes are needed while marking constraints, so record them first
         nodep->foreach([&](AstClass* classp) {
             if (const AstClassExtends* const extendsp = classp->extendsp()) {
-                m_allDerivedMap[extendsp->classp()].insert(classp);
+                m_allDerivedMap[extendsp->classp()].push_back(classp);
             }
         });
         iterateConst(nodep);
@@ -2863,7 +3082,6 @@ class RandomizeVisitor final : public VNVisitor {
         VL_RESTORER(m_randCaseNum);
         m_modp = nodep;
         m_randCaseNum = 0;
-        m_solverp->startClass(nodep);
 
         iterateChildren(nodep);
         if (!nodep->user1()) return;  // Doesn't need randomize, or already processed
@@ -2898,6 +3116,9 @@ class RandomizeVisitor final : public VNVisitor {
 
         // Both IS_RANDOMIZED and IS_RANDOMIZED_GLOBAL classes need full constraint support
         // IS_RANDOMIZED_GLOBAL classes can be randomized independently
+        // Visiting an inline randomize() in a method may recursively lower another class.
+        // Begin this class's solver registrations after all such visits.
+        m_solverp->startClass(nodep);
         AstNodeExpr* const beginValp
             = m_solverp->lowerClassRandomize(nodep, randomizep, randModeVarp);
 

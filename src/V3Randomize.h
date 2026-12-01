@@ -23,12 +23,21 @@
 class AstClass;
 class AstFunc;
 class AstNetlist;
+class AstNodeExpr;
+class AstNodeFTaskRef;
 class AstNodeModule;
+class AstVar;
 
 class VMemberMap;
 
 class V3Randomize final {
 public:
+    static bool isRandomIndex(const AstNodeExpr* indexp,
+                              const AstNodeFTaskRef* scopeCallp = nullptr);
+    static AstNodeExpr* narrowReceiver(VMemberMap& memberMap, AstNodeExpr* fromp,
+                                       AstClass* declarerp, bool cloneReceiver = false);
+    static AstNodeExpr* normalizedArrayIndex(AstNodeExpr* arrayp, AstNodeExpr* indexp);
+    static bool argContainsVar(const AstNodeFTaskRef* callp, const AstVar* varp);
     static void randomizeNetlist(AstNetlist* nodep) VL_MT_DISABLED;
 
     static AstFunc* newRandomizeFunc(VMemberMap& memberMap, AstClass* nodep,

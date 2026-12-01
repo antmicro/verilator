@@ -52,6 +52,7 @@
 #include "V3SolverBackend.h"
 
 #include "V3MemberMap.h"
+#include "V3Randomize.h"
 
 RandomizeVarNames::RandomizeVarNames(AstNetlist* nodep) {
     VMemberMap memberMap;
@@ -99,26 +100,52 @@ AstNodeStmt* RandModeVars::wrapIfMode(const RandomizeMode mode, AstVar* modeVarp
 }
 
 void RandModeVars::addConstraintOrigin(AstConstraint* copyp, AstConstraint* declp, AstVar* rootp,
-                                       const std::vector<AstVar*>& path, AstConstraintIf* guardp) {
-    ConstraintOrigin origin{declp, {rootp}, guardp};
+                                       const std::vector<AstVar*>& path, AstConstraintIf* guardp,
+                                       AstConstraintIf* typeGuardp, AstFunc* tagp, unsigned tag) {
+    ConstraintOrigin origin{declp, {rootp}, guardp, typeGuardp, nullptr, 0};
     origin.path.insert(origin.path.end(), path.begin(), path.end());
     const auto it = m_constraintOrigins.find(declp);
     if (it != m_constraintOrigins.end()) {
         origin.declp = it->second.declp;
         origin.path.insert(origin.path.end(), it->second.path.begin(), it->second.path.end());
     }
+    if (tagp && std::all_of(origin.path.begin(), origin.path.end(), [](const AstVar* varp) {
+            return VN_IS(varp->dtypep()->skipRefp(), ClassRefDType);
+        })) {
+        // Registration and resize helpers also execute outside the inline constraint body.
+        origin.scalarTagp = tagp;
+        origin.scalarTag = tag;
+    }
     m_constraintOrigins.emplace(copyp, std::move(origin));
 }
 
-AstNodeStmt* RandModeVars::wrapIfOwner(const AstConstraint* constrp, AstNodeStmt* stmtp) const {
+AstNodeStmt* RandModeVars::wrapIfOwner(VMemberMap& memberMap, const AstConstraint* constrp,
+                                       AstNodeStmt* stmtp) const {
     const auto it = m_constraintOrigins.find(constrp);
-    if (it == m_constraintOrigins.end() || it->second.guardp) return stmtp;
+    if (it == m_constraintOrigins.end()) return stmtp;
+    AstVar* const rootp = it->second.path.front();
+    const RandomizeMode rootMode = {.asUQuad = rootp->user1()};
+    if (rootMode.usesMode) {
+        AstClass* const classp = VN_AS(rootp->user2p(), Class);
+        AstVar* const modep
+            = rootp->lifetime().isStatic() ? staticRandModeVarp(classp) : randModeVarp(classp);
+        stmtp = wrapIfMode(rootMode, modep, stmtp);
+    }
+    if (it->second.guardp && !it->second.scalarTagp) return stmtp;
     FileLine* const fl = stmtp->fileline();
     AstNodeExpr* pathp = nullptr;
     AstNodeExpr* condp = nullptr;
     for (AstVar* const varp : it->second.path) {
         if (pathp) {
-            pathp = new AstMemberRef{fl, pathp, varp};
+            AstMemberRef* const fieldp = new AstMemberRef{fl, pathp, varp};
+            if (AstNodeExpr* const castp = V3Randomize::narrowReceiver(
+                    memberMap, fieldp->fromp(), VN_AS(varp->user2p(), Class))) {
+                fieldp->fromp(castp);
+                AstNodeExpr* const matchp
+                    = new AstNeq{fl, castp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+                condp = new AstLogAnd{fl, condp, matchp};
+            }
+            pathp = fieldp;
         } else {
             pathp = new AstVarRef{fl, VN_AS(varp->user2p(), NodeModule), varp, VAccess::READ};
         }
@@ -126,7 +153,15 @@ AstNodeStmt* RandModeVars::wrapIfOwner(const AstConstraint* constrp, AstNodeStmt
             = new AstNeq{fl, pathp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
         condp = condp ? new AstLogAnd{fl, condp, nonnullp} : nonnullp;
     }
-    pathp->deleteTree();
+    if (AstFunc* const tagp = it->second.scalarTagp) {
+        AstMethodCall* const callp = new AstMethodCall{fl, pathp, tagp->name()};
+        callp->taskp(tagp);
+        callp->dtypeFrom(tagp);
+        AstEq* const eqp = new AstEq{fl, callp, new AstConst{fl, it->second.scalarTag}};
+        condp = new AstLogAnd{fl, condp, eqp};
+    } else {
+        pathp->deleteTree();
+    }
     return new AstIf{fl, condp, stmtp};
 }
 
@@ -137,6 +172,7 @@ AstNodeStmt* RandModeVars::wrapConstraintMode(AstClass* classp, AstConstraint* c
     if (nested) {
         constrp = it->second.declp;
         if (it->second.guardp && VN_IS(stmtp, Begin)) it->second.guardp->user4(true);
+        if (it->second.typeGuardp && VN_IS(stmtp, Begin)) it->second.typeGuardp->user4(true);
     }
     const RandomizeMode mode = {.asUQuad = constrp->user1()};
     if (!mode.usesMode) return stmtp;

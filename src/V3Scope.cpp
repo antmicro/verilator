@@ -60,7 +60,8 @@ class ScopeVisitor final : public VNVisitor {
     bool m_last = false;  // Scoping the last instantiation of the current module
 
     std::unordered_map<AstNodeModule*, AstScope*>
-        m_classOrPackageScopes;  // Scopes for each class or package
+        m_singleScopes;  // Unique declaration scopes; null for an instanced module with multiple
+                         // scopes
     VarScopeMap m_varScopes;  // Varscopes created for each scope and var
     // Varrefs-in-scopes needing fixup when done
     std::vector<std::pair<AstVarRef*, AstScope*>> m_varRefScopes;
@@ -99,13 +100,15 @@ class ScopeVisitor final : public VNVisitor {
         for (const auto& itr : m_varRefScopes) {
             AstVarRef* const nodep = itr.first;
             AstScope* scopep = itr.second;
-            if (nodep->classOrPackagep()
-                && !VN_IS(nodep->classOrPackagep(),
-                          Module)) {  // Module scopes are not in m_classOrPackageScopes
-                const auto it2 = m_classOrPackageScopes.find(nodep->classOrPackagep());
-                UASSERT_OBJ(it2 != m_classOrPackageScopes.end(), nodep,
-                            "Can't locate class or package scope");
-                scopep = it2->second;
+            if (AstNodeModule* const ownerp = nodep->classOrPackagep()) {
+                const auto it = m_singleScopes.find(ownerp);
+                if (VN_IS(ownerp, Class) || VN_IS(ownerp, Package)) {
+                    UASSERT_OBJ(it != m_singleScopes.end() && it->second, nodep,
+                                "Can't locate class or package scope");
+                }
+                // A sole module instance identifies the variable as precisely as a package.
+                // With several instances, use the reference's enclosing instance hierarchy.
+                if (it != m_singleScopes.end() && it->second) scopep = it->second;
             }
             nodep->classOrPackagep(nullptr);  // No longer needed after V3Scope
             // Search up the scope hierarchy for the variable
@@ -166,7 +169,8 @@ class ScopeVisitor final : public VNVisitor {
             (m_aboveCellp ? static_cast<AstNode*>(m_aboveCellp) : static_cast<AstNode*>(nodep))
                 ->fileline(),
             nodep, scopename, m_aboveScopep, m_aboveCellp};
-        if (VN_IS(nodep, Package)) m_classOrPackageScopes.emplace(nodep, m_scopep);
+        const auto inserted = m_singleScopes.emplace(nodep, m_scopep);
+        if (!inserted.second) inserted.first->second = nullptr;
 
         // Get list of cells before we edit, to avoid excess visits (issue #6059)
         std::deque<AstCell*> cells;
@@ -215,7 +219,7 @@ class ScopeVisitor final : public VNVisitor {
     }
     void visit(AstClass* nodep) override {
         // Scope once, even if under a module with several instances
-        if (m_classOrPackageScopes.count(nodep)) return;
+        if (m_singleScopes.count(nodep)) return;
         // Create required blocks and add to module
         VL_RESTORER(m_scopep);
         VL_RESTORER(m_aboveCellp);
@@ -240,7 +244,7 @@ class ScopeVisitor final : public VNVisitor {
             = (m_aboveCellp ? static_cast<AstNode*>(m_aboveCellp) : static_cast<AstNode*>(nodep));
         m_scopep
             = new AstScope{abovep->fileline(), m_modp, scopename, m_aboveScopep, m_aboveCellp};
-        m_classOrPackageScopes.emplace(nodep, m_scopep);
+        m_singleScopes.emplace(nodep, m_scopep);
 
         // Create scope for the current usage of this cell
         AstNode::user1ClearTree();

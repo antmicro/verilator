@@ -79,6 +79,9 @@ class RandModeVars final {
         AstConstraint* declp;
         std::vector<AstVar*> path;
         AstConstraintIf* guardp;
+        AstConstraintIf* typeGuardp;
+        AstFunc* scalarTagp;
+        uint32_t scalarTag;
     };
     std::unordered_map<const AstConstraint*, ConstraintOrigin> m_constraintOrigins;
     // Static constraint_mode array per root class
@@ -99,11 +102,13 @@ public:
     }
     // A global copy uses the mode of the original constraint in its owning object.
     void addConstraintOrigin(AstConstraint* copyp, AstConstraint* declp, AstVar* rootp,
-                             const std::vector<AstVar*>& path, AstConstraintIf* guardp);
+                             const std::vector<AstVar*>& path, AstConstraintIf* guardp,
+                             AstConstraintIf* typeGuardp, AstFunc* tagp, unsigned tag);
     bool isNestedConstraint(const AstConstraint* constrp) const {
         return m_constraintOrigins.count(constrp);
     }
-    AstNodeStmt* wrapIfOwner(const AstConstraint* constrp, AstNodeStmt* stmtp) const;
+    AstNodeStmt* wrapIfOwner(VMemberMap& memberMap, const AstConstraint* constrp,
+                             AstNodeStmt* stmtp) const;
     AstNodeStmt* wrapConstraintMode(AstClass* classp, AstConstraint* constrp,
                                     AstNodeStmt* stmtp) const VL_MT_DISABLED;
     // Static constraint_mode array of classp, or of its nearest base class with one

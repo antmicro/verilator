@@ -52,6 +52,25 @@ module dut_default_input_wire32
 endmodule
 
 
+package port_defaults;
+  parameter logic i = 0;
+endpackage
+
+module star_import(output logic o);
+  import port_defaults::*;
+  dut_default_input1 u(.required_input(1), .*);
+endmodule
+
+module explicit_import(output logic o);
+  import port_defaults::i;
+  dut_default_input1 u(.required_input(1), .*);
+endmodule
+
+module named_import(output logic o);
+  import port_defaults::*;
+  dut_default_input1 u(.required_input(1), .i, .*);
+endmodule
+
 module t
   (/*AUTOARG*/
    // Inputs
@@ -87,6 +106,13 @@ module t
     (.required_input(1),
      /*.i(),*/
      .o(dut0_o_default_b));
+
+  logic star_o, explicit_o, named_o;
+  star_import u_star(star_o);
+  explicit_import u_explicit(explicit_o);
+  named_import u_named(named_o);
+  logic dut1_o_wildcard;
+  dut_default_input1 u_dut1_wildcard (.required_input(1), .o(dut1_o_wildcard), .*);
 
   logic dut1_o_default;
   dut_default_input1 u_dut1_default
@@ -173,7 +199,8 @@ module t
                dut0_o_default, dut1_o_default, dut_logic32_o_default);
 
       if (dut0_o_default != 0) $error;
-      if (dut1_o_default != 1) $error;
+      if (dut1_o_default != 1 || dut1_o_wildcard != 1) $error;
+      if ({star_o, explicit_o, named_o} !== 3'b100) $error;
       if (dut_logic32_o_default != 32'h1234_5678) $error;
 
       $display("[%0t] %m: outputs  - open got {%b %b %h}, want high impedance",

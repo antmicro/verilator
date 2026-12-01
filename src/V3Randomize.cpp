@@ -2045,9 +2045,16 @@ class RandomizeVisitor final : public VNVisitor {
             AstNodeStmt* stmtsp = nullptr;
 
             // 1. Call member.pre/post_randomize() if exists in hierarchy
-            if (AstTask* const userFuncp = findPrePostTask(memberClassp, cbName)) {
+            AstTask* userFuncp = findPrePostTask(memberClassp, cbName);
+            if (memberClassp->isExtended()) {
+                const auto wrappers = buildPrePostVirtualWrappers(memberClassp);
+                if (cbName == "pre_randomize" ? wrappers.first : wrappers.second) {
+                    userFuncp = getCreatePrePostCallback(memberClassp, cbName);
+                }
+            }
+            if (userFuncp) {
                 AstMethodCall* const callp = new AstMethodCall{
-                    fl, new AstVarRef{fl, ownerClassp, memberVarp, VAccess::WRITE}, cbName};
+                    fl, new AstVarRef{fl, ownerClassp, memberVarp, VAccess::WRITE}, userFuncp->name()};
                 callp->taskp(userFuncp);
                 callp->dtypeSetVoid();
                 stmtsp = AstNode::addNext(stmtsp, callp->makeStmt());

@@ -65,6 +65,7 @@
 
 #include "V3LinkDot.h"
 
+#include "V3Class.h"
 #include "V3Global.h"
 #include "V3Graph.h"
 #include "V3LinkDotIfaceCapture.h"
@@ -5520,6 +5521,23 @@ class LinkDotResolveVisitor final : public VNVisitor {
         }
         if (start) m_ds = lastStates;
     }
+    // A qualified member of a parameterized superclass may be absent from the symbol table
+    // until the class has been specialized and its inherited members imported.
+    bool mayInheritScope(const VSymEnt* scopeSymp) const {
+        return m_statep->forPrimary() && m_extendsParam.count(VN_CAST(scopeSymp->nodep(), Class));
+    }
+    // A scope qualifier is discarded when its target is linked. Check a typedef used
+    // as a qualifier after the declaring and referring classes have been specialized.
+    // Return false to defer the enclosing scope until that pass.
+    bool checkScopeAccess(AstClassOrPackageRef* nodep) {
+        AstTypedef* const tdefp = VN_CAST(nodep->classOrPackageNodep(), Typedef);
+        if (!tdefp || !(tdefp->isHideLocal() || tdefp->isHideProtected())) return true;
+        if (m_statep->forPrimary()) return false;
+        const VSymEnt* const symp = m_statep->getNodeSym(tdefp);
+        V3Class::checkMemberAccess(nodep, tdefp, VN_CAST(symp->classOrPackagep(), Class),
+                                   VN_CAST(m_modp, Class));
+        return true;
+    }
     void visit(AstClassOrPackageRef* nodep) override {
         // Class: Recurse inside or cleanup not founds
         // checkNoDot not appropriate, can be under a dot
@@ -5530,16 +5548,24 @@ class LinkDotResolveVisitor final : public VNVisitor {
         VL_RESTORER_CLEAR(m_usedDefParamPins);
         UASSERT_OBJ(m_statep->forPrimary() || !nodep->paramsp(), nodep,
                     "class reference parameter not removed by V3Param");
+        if (!nodep->classOrPackageSkipp() && !nodep->classOrPackageNodep()
+            && nodep->name() != "local::") {
+            const bool inherited = m_ds.m_dotPos == DP_PACKAGE && mayInheritScope(m_ds.m_dotSymp);
+            const bool defer = inherited || (m_statep->forPrimary() && m_insideClassExtParam);
+            if (!m_statep->resolveClassOrPackage(m_ds.m_dotSymp, nodep, m_ds.m_dotPos != DP_PACKAGE,
+                                                 false, ":: reference", defer)
+                && inherited) {
+                m_ds.m_unresolvedClass = true;
+                return;
+            }
+        }
+        if (!checkScopeAccess(nodep)) {
+            m_ds.m_unresolvedClass = true;
+            return;
+        }
         {
             VL_RESTORER_COPY(m_ds);
             VL_RESTORER(m_pinSymp);
-
-            if (!nodep->classOrPackageSkipp() && !nodep->classOrPackageNodep()
-                && nodep->name() != "local::") {
-                const bool deferIfUnresolved = m_statep->forPrimary() && m_insideClassExtParam;
-                m_statep->resolveClassOrPackage(m_ds.m_dotSymp, nodep, m_ds.m_dotPos != DP_PACKAGE,
-                                                false, ":: reference", deferIfUnresolved);
-            }
 
             // ClassRef's have pins, so track
             if (nodep->classOrPackageSkipp()) {
@@ -6821,7 +6847,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
 
     // Resolve a chained class-scope operand (`pkg::outer::inner` in
     // `pkg::outer::inner::t`) and reduce it to its innermost ClassOrPackageRef.
-    // Returns false, having reported, if a segment could not be resolved.
+    // Returns false if resolution was deferred or a diagnostic was issued.
     bool reduceScopeDot(AstRefDType* nodep, AstDot* scopeDotp) {
         std::vector<AstClassOrPackageRef*> refps;
         collectScopeRefs(scopeDotp, refps);
@@ -6831,9 +6857,11 @@ class LinkDotResolveVisitor final : public VNVisitor {
             AstClassOrPackageRef* const refp = refps[i];
             if (!refp->classOrPackageSkipp() && !refp->classOrPackageNodep()
                 && !m_statep->resolveClassOrPackage(scopeSymp, refp, i == 0, false,
-                                                    "class/package reference")) {
-                return false;  // Error already reported
+                                                    "class/package reference",
+                                                    i != 0 && mayInheritScope(scopeSymp))) {
+                return false;
             }
+            if (!checkScopeAccess(refp)) return false;
             if (i + 1 == refps.size()) break;
             // A middle segment that resolved to a node with no reachable module
             // (e.g. a typedef alias of a not-yet-specialized parameterized class)
@@ -6842,6 +6870,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
             if (!modp) {
                 refp->v3warn(E_UNSUPPORTED, "Unsupported: Multiple '::' package/class reference");
                 return false;
+            }
+            if (AstClass* const classp = VN_CAST(modp, Class)) {
+                if (!m_statep->forPrimary()) classExtendImport(classp);
             }
             scopeSymp = m_statep->getNodeSym(modp);
         }
@@ -6916,7 +6947,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         UINFO(5, indent() << "visit " << nodep);
         if (nodep->classOrPackageOpp()) {
             // Resolve a chained scope (`pkg::cls::t`, `pkg::cls#(P)::t`) from outside in.
-            // On failure reduceScopeDot has reported, so stop before using the operand.
+            // Keep the scope operand intact when resolution is deferred.
             if (AstDot* const scopeDotp = VN_CAST(nodep->classOrPackageOpp(), Dot)) {
                 if (!reduceScopeDot(nodep, scopeDotp)) return;
             }

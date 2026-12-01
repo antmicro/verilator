@@ -36,8 +36,8 @@
 //     so groups never nest, and new functions need no further splitting.
 //  3. Rewrite: each group moves into a new function, called in its place, with co_await if it
 //     suspends. Local variables of the function that the group references are passed by
-//     reference. This runs before V3Localize, while most variables are module variables, so
-//     only the arguments and locals of tasks that are not inlined need passing.
+//     reference. Block temporaries from the enclosing scope are passed as well, so they can
+//     still be localized to the calling function after outlining.
 //
 //*************************************************************************
 
@@ -80,7 +80,12 @@ class OutlineArgsVisitor final : public VNVisitor {
     }
     void visit(AstVarRef* nodep) override {
         AstVar* const varp = nodep->varp();
-        if (!varp->isFuncLocal()) return;
+        // BLOCKTEMP variables start in the enclosing scope and become function locals in
+        // V3Localize. Keep the owner as their sole accessor when splitting the function,
+        // so concurrent calls cannot overwrite each other's temporaries during suspension.
+        const bool blockTemp = varp->varType() == VVarType::BLOCKTEMP && nodep->varScopep()
+                               && nodep->varScopep()->scopep() == m_funcp->scopep();
+        if (!varp->isFuncLocal() && !blockTemp) return;
         const auto pair = m_argVscps.emplace(varp, nullptr);
         if (pair.second) {
             const bool constRef = varp->isConstRef();

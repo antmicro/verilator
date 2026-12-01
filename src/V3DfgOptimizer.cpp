@@ -76,7 +76,7 @@ class DataflowOptimize final {
 
     // Mark variables with external references
     void markExternallyReferencedVariables(AstNetlist* netlistp) {
-        std::vector<AstVarScope*> ifaceVscps;  // Variables in interfaces
+        std::vector<AstVarScope*> memberVscps;  // Variables reachable through an instance handle
         netlistp->foreach([&](AstNode* nodep) {
             // Check variable flags
             if (AstVarScope* const vscp = VN_CAST(nodep, VarScope)) {
@@ -94,7 +94,8 @@ class DataflowOptimize final {
                     ;
                 if (hasExtRd) DfgVertexVar::setHasExtRdRefs(vscp);
                 if (hasExtWr) DfgVertexVar::setHasExtWrRefs(vscp);
-                if (VN_IS(vscp->scopep()->modp(), Iface)) ifaceVscps.push_back(vscp);
+                const AstNodeModule* const modp = vscp->scopep()->modp();
+                if (VN_IS(modp, Iface) || modp->hasVirtualRef()) memberVscps.push_back(vscp);
                 return;
             }
             // Check member references. The referenced instance is not known statically.
@@ -125,7 +126,7 @@ class DataflowOptimize final {
         });
         // Mark all instances of variables read through a member reference.
         // Written vars are rejected by V3Dfg::isSupported.
-        for (AstVarScope* const vscp : ifaceVscps) {
+        for (AstVarScope* const vscp : memberVscps) {
             if (vscp->varp()->user1() & 0x01) DfgVertexVar::setHasExtRdRefs(vscp);
         }
     }

@@ -28,6 +28,7 @@
 
 #include "verilated.h"
 
+#include <algorithm>
 #include <initializer_list>
 #include <iomanip>
 #include <iostream>
@@ -286,6 +287,8 @@ class VlRandomizer VL_NOT_FINAL {
     std::vector<std::pair<std::string, std::string>>
         m_solveBefore;  // Solve-before ordering pairs (beforeVar, afterVar)
     bool m_checkOnly = false;  // Set for randomize(null)
+    bool m_sizePhase = false;  // Solving for the array sizes, the arrays have their old sizes
+    std::set<std::string> m_sizePhaseVars;  // Arrays being resized in this solve
     bool isFrozenVar(const std::string& name,
                      const VlRandomVar& var) const;  // true if this var is currently frozen
     bool hasFrozenVar() const;  // true if any var is currently rand_mode(0)-frozen
@@ -977,6 +980,16 @@ public:
     void disable_soft(const std::string& varName);
     void clearConstraints();
     void clearAll();  // Clear both constraints and variables
+    void sizePhase(bool flag, std::initializer_list<const char*> sizes = {}) {
+        m_sizePhase = flag;
+        m_sizePhaseVars.clear();
+        m_sizePhaseVars.insert(sizes.begin(), sizes.end());
+    }
+    bool sizingAny(std::initializer_list<const char*> sizes) const {
+        return m_sizePhase && std::any_of(sizes.begin(), sizes.end(), [this](const char* sizep) {
+                   return m_sizePhaseVars.count(sizep);
+               });
+    }
     void markRandc(const std::string& name);  // Mark variable as randc for cyclic tracking
     void solveBefore(const std::string& beforeName,
                      const std::string& afterName);  // Register solve-before ordering

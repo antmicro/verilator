@@ -81,6 +81,7 @@ public:
     bool isNestedConstraint(const AstConstraint* constrp) const {
         return m_constraintOrigins.count(constrp);
     }
+    AstNodeStmt* wrapIfOwner(const AstConstraint* constrp, AstNodeStmt* stmtp) const;
     AstNodeStmt* wrapConstraintMode(AstClass* classp, AstConstraint* constrp,
                                     AstNodeStmt* stmtp) const VL_MT_DISABLED;
     // Static constraint_mode array of classp, or of its nearest base class with one

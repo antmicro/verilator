@@ -39,6 +39,13 @@ module t;
     c = new;
     i = new;
 
-    c.randomize_gpr(i);
+    i.s[0] = new;
+    i.s[0].arr = '{17, 17, 17};
+    if (c.randomize_gpr(i) != 1 || i.val != 17) $stop;
+    if (i.s[0].arr != '{17, 17, 17}) $stop;
+    i.s[0].arr.delete();
+    if (c.randomize_gpr(i) != 1 || i.s[0].arr.size() != 0) $stop;
+    $write("*-* All Finished *-*\n");
+    $finish;
   end
 endmodule

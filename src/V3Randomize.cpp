@@ -247,6 +247,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     using DerivedSet = std::unordered_set<AstClass*>;
     using BaseToDerivedMap = std::unordered_map<const AstClass*, DerivedSet>;
 
+    ActiveSet m_globalMembers;  // Classes reached through a rand handle
     RandModeVars& m_modeVars;  // Records the original owner of each cloned constraint
     BaseToDerivedMap m_baseToDerivedMap;  // Mapping from base classes to classes that extend them
     BaseToDerivedMap m_allDerivedMap;  // As m_baseToDerivedMap, but complete before traversal
@@ -340,8 +341,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
                     }
                     if (classRefp) {
                         AstClass* const rclassp = classRefp->classp();
-                        if (!rclassp->user1()) {
-                            rclassp->user1(IS_RANDOMIZED_GLOBAL);
+                        if (m_globalMembers.insert(rclassp).second) {
+                            if (!rclassp->user1()) rclassp->user1(IS_RANDOMIZED_GLOBAL);
                             markGlobalConstrainedVars(rclassp);
                             markMembers(rclassp);
                             markDerived(rclassp);
@@ -803,7 +804,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 const AstClassRefDType* const classRefp = objectElementp(memberVarp);
                 if (!classRefp || !classRefp->classp()) return;
                 AstClass* const memberClassp = classRefp->classp();
-                if (memberClassp->user1() != IS_RANDOMIZED_GLOBAL) return;
+                if (!m_globalMembers.count(memberClassp)) return;
                 memberVarp->globalConstrained(true);
                 // Clone constraints from this IS_RANDOMIZED_GLOBAL member class
                 AstVarRef* rootVarRefp = new AstVarRef{nodep->fileline(), containingClassp,

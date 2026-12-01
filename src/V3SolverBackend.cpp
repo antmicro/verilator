@@ -88,6 +88,26 @@ void RandModeVars::addConstraintOrigin(AstConstraint* copyp, AstConstraint* decl
     m_constraintOrigins.emplace(copyp, std::move(origin));
 }
 
+AstNodeStmt* RandModeVars::wrapIfOwner(const AstConstraint* constrp, AstNodeStmt* stmtp) const {
+    const auto it = m_constraintOrigins.find(constrp);
+    if (it == m_constraintOrigins.end() || it->second.guardp) return stmtp;
+    FileLine* const fl = stmtp->fileline();
+    AstNodeExpr* pathp = nullptr;
+    AstNodeExpr* condp = nullptr;
+    for (AstVar* const varp : it->second.path) {
+        if (pathp) {
+            pathp = new AstMemberRef{fl, pathp, varp};
+        } else {
+            pathp = new AstVarRef{fl, VN_AS(varp->user2p(), NodeModule), varp, VAccess::READ};
+        }
+        AstNodeExpr* const nonnullp
+            = new AstNeq{fl, pathp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+        condp = condp ? new AstLogAnd{fl, condp, nonnullp} : nonnullp;
+    }
+    pathp->deleteTree();
+    return new AstIf{fl, condp, stmtp};
+}
+
 AstNodeStmt* RandModeVars::wrapConstraintMode(AstClass* classp, AstConstraint* constrp,
                                                AstNodeStmt* stmtp) const {
     const auto it = m_constraintOrigins.find(constrp);

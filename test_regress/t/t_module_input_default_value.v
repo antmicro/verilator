@@ -88,6 +88,9 @@ module t
      /*.i(),*/
      .o(dut0_o_default_b));
 
+  logic dut1_o_wildcard;
+  dut_default_input1 u_dut1_wildcard (.required_input(1), .o(dut1_o_wildcard), .*);
+
   logic dut1_o_default;
   dut_default_input1 u_dut1_default
     (/*.i(),*/
@@ -173,7 +176,7 @@ module t
                dut0_o_default, dut1_o_default, dut_logic32_o_default);
 
       if (dut0_o_default != 0) $error;
-      if (dut1_o_default != 1) $error;
+      if (dut1_o_default != 1 || dut1_o_wildcard != 1) $error;
       if (dut_logic32_o_default != 32'h1234_5678) $error;
 
       $display("[%0t] %m: outputs  - open got {%b %b %h}, want high impedance",

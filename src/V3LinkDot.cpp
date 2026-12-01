@@ -4540,6 +4540,15 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 }
             }
         }
+        if (m_statep->forPrimary() && !nodep->pinNum() && nodep->svImplicit()
+            && VN_IS(nodep->exprp(), ParseRef) && !m_curSymp->findIdFallback(nodep->name())) {
+            // An unmatched .* input with a default acts as an omitted connection (IEEE 23.3.2.4).
+            const VSymEnt* const symp = m_pinSymp->findIdFlat(nodep->name());
+            const AstVar* const portp = symp ? VN_CAST(symp->nodep(), Var) : nullptr;
+            if (portp && portp->isInput() && portp->hasUserInit()) {
+                pushDeletep(nodep->exprp()->unlinkFrBack());
+            }
+        }
         {
             VL_RESTORER(m_pinp);
             m_pinp = nodep;

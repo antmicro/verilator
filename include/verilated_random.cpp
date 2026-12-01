@@ -1803,7 +1803,39 @@ void VlRandomizer::disable_soft(const std::string& varName) {
         m_softConstraints.end());
 }
 
+void VlRandomizer::recordObjectFields(const std::string& name) {
+    const auto record = [this](const std::string& fieldName, const VlRandomVar& var) {
+        if (!m_objectFields.insert(fieldName).second || var.dimension()) return;
+        const auto entry = m_objectFieldNames.emplace(var.datap(0), fieldName);
+        // Several slots may hold the same object. Every reference names the same value.
+        if (!entry.second && m_vars.at(entry.first->second)->width() == var.width()) {
+            hard("(__Vbv (= " + entry.first->second + " " + fieldName + "))");
+        }
+    };
+    const auto found = m_vars.find(name);
+    if (found != m_vars.end()) {
+        record(found->first, *found->second);
+    } else {
+        // Unpacked structures register their member names separately.
+        const std::string prefix = name + ".";
+        for (auto it = m_vars.lower_bound(prefix);
+             it != m_vars.end() && it->first.compare(0, prefix.size(), prefix) == 0; ++it) {
+            record(it->first, *it->second);
+        }
+    }
+}
+
 void VlRandomizer::clearConstraints() {
+    for (const auto& name : m_objectFields) {
+        const auto it = m_vars.find(name);
+        if (it != m_vars.end()) {
+            if (it->second->dimension()) clear_arr_table(name);
+            m_vars.erase(it);
+        }
+        m_disabledVars.erase(name);
+    }
+    m_objectFields.clear();
+    m_objectFieldNames.clear();
     m_constraints.clear();
     m_constraintVarNames.clear();
     m_constraintVarEnds.clear();

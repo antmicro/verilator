@@ -5505,10 +5505,8 @@ class WidthVisitor final : public VNVisitor {
         AstBasicDType* const basicp = fromDtp ? fromDtp->basicp() : nullptr;
         UINFO(9, "     from dt " << fromDtp);
         userIterate(fromDtp, WidthVP{SELF, BOTH}.p());
-        if (nodep->name() == "rand_mode") {
-            methodCallRandMode(nodep);
-        } else if (nodep->name() == "constraint_mode") {
-            methodCallConstraint(nodep, nullptr);
+        if (nodep->name() == "rand_mode" || nodep->name() == "constraint_mode") {
+            methodCallMode(nodep);
         } else if (AstEnumDType* const adtypep = VN_CAST(fromDtp, EnumDType)) {
             methodCallEnum(nodep, adtypep->originalOrThisDTypep());
         } else if (AstAssocArrayDType* const adtypep = VN_CAST(fromDtp, AssocArrayDType)) {
@@ -5525,8 +5523,10 @@ class WidthVisitor final : public VNVisitor {
             methodCallIfaceRef(nodep, adtypep);
         } else if (AstUnpackArrayDType* const adtypep = VN_CAST(fromDtp, UnpackArrayDType)) {
             methodCallUnpack(nodep, adtypep);
-        } else if (AstConstraintRefDType* const adtypep = VN_CAST(fromDtp, ConstraintRefDType)) {
-            methodCallConstraint(nodep, adtypep);
+        } else if (VN_IS(fromDtp, ConstraintRefDType)) {
+            nodep->v3error("No such constraint method " << nodep->prettyNameQ());
+            nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
         } else if (basicp && basicp->isEvent()) {
             methodCallEvent(nodep, basicp);
         } else if (basicp && basicp->isString()) {
@@ -6466,26 +6466,9 @@ class WidthVisitor final : public VNVisitor {
         }
         nodep->dtypeSetInt();  // Guess on error
     }
-    void methodCallConstraint(AstMethodCall* nodep, AstConstraintRefDType*) {
-        if (nodep->name() == "constraint_mode") {
-            // IEEE 1800-2023 18.9
-            methodOkArguments(nodep, 0, 1);
-            if (nodep->argsp()) {
-                iterateCheckBool(nodep, "argument", methodArg(nodep, 0), BOTH);
-                nodep->dtypep(nodep->findBasicDType(VBasicDTypeKwd::INT));
-            } else {
-                nodep->dtypeSetVoid();
-            }
-            v3Global.useRandomizeMethods(true);
-        } else {
-            nodep->v3error("No such constraint method " << nodep->prettyNameQ());
-            nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}});
-            VL_DO_DANGLING(pushDeletep(nodep), nodep);
-        }
-    }
-    void methodCallRandMode(AstMethodCall* nodep) {
+    void methodCallMode(AstMethodCall* nodep) {
+        // IEEE 1800-2023 18.8 and 18.9: setters return void and queries return int.
         methodOkArguments(nodep, 0, 1);
-        // IEEE 1800-2023 18.8
         if (nodep->argsp()) {
             iterateCheckBool(nodep, "argument", methodArg(nodep, 0), BOTH);
             nodep->dtypeSetVoid();

@@ -34,6 +34,7 @@
 #include <ostream>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 //=============================================================================
@@ -269,6 +270,8 @@ class VlRandomizer VL_NOT_FINAL {
     std::vector<const VlRandomVar*> m_randomConstraintVars;
     std::set<std::string> m_disabledVars;  // Variables with rand_mode off (skip write-back)
                                            // variables
+    std::unordered_map<const void*, std::string> m_objectFieldNames;  // First name for each field
+    std::set<std::string> m_objectFields;  // Rebind to the allocated array objects on each solve
     ArrayInfoMap m_arr_vars;  // Tracks each element in array structures for iteration
     // Arrays whose elements must be distinct grouped by unique constraint
     std::map<uint32_t, std::unordered_set<std::string>> m_uniqueArrays;
@@ -288,6 +291,7 @@ class VlRandomizer VL_NOT_FINAL {
     bool hasFrozenVar() const;  // true if any var is currently rand_mode(0)-frozen
 
     // PRIVATE METHODS
+    void recordObjectFields(const std::string& name);
     void randomConstraint(std::ostream& os, VlRNG& rngr, int bits,
                           const std::vector<std::string>* layerVarsp = nullptr);
     // Fetch the model and write it into the registered variables.
@@ -491,6 +495,14 @@ public:
     void set_var_disabled(const std::string& name) { m_disabledVars.insert(name); }
     // Clear disabled state for a variable
     void clear_var_disabled(const std::string& name) { m_disabledVars.erase(name); }
+
+    // The array slot can be removed or replaced between calls.
+    template <typename T>
+    void write_object_var(T& field, int width, const std::string& name, int dimensions,
+                          uint32_t mode = std::numeric_limits<uint32_t>::max()) {
+        write_var(field, width, name.c_str(), dimensions, mode);
+        recordObjectFields(name);
+    }
 
     // ---  write_var to register variables  ---
     // Register scalar variable (non-struct, basic type)

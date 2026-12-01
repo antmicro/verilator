@@ -10,6 +10,13 @@
 // verilog_format: on
 
 module t;
+  class Base;
+  endclass
+  class A extends Base;
+  endclass
+  class B extends Base;
+  endclass
+
   logic [6:0] data;
   logic [6:0] result;
   logic [2:0] index;
@@ -93,6 +100,63 @@ module t;
   end
 
   initial begin
+    begin
+      bit q[$];
+      int sideeffect;
+      q = '{1'b1, 1'b0};
+      casez (2'b10)
+        // verilator lint_off SIDEEFFECT
+        (q.pop_front() ? 2'b?0 : 2'b01): sideeffect = 1;
+        // verilator lint_on SIDEEFFECT
+        default: sideeffect = 2;
+      endcase
+      `checkh(sideeffect, 1);
+      `checkh(q.size(), 1);
+    end
+
+    begin
+      Base s;
+      A a;
+      A derived_s;
+      B b;
+      bit pick;
+      bit hit;
+      bit derived_hit;
+      bit null_selector_hit;
+      bit null_item_hit;
+      a = new();
+      b = new();
+      s = a;
+      derived_s = a;
+      for (int i = 0; i < 2; i++) begin
+        pick = i[0];
+        case (s)
+          (pick ? a : b): hit = 1'b1;
+          default: hit = 1'b0;
+        endcase
+        `checkh(hit, i[0]);
+        case (derived_s)
+`ifdef VERILATOR
+          (pick ? a : b): derived_hit = 1'b1;
+`else
+          (Base'(pick ? a : b)): derived_hit = 1'b1;
+`endif
+          default: derived_hit = 1'b0;
+        endcase
+        `checkh(derived_hit, i[0]);
+        case (pick ? null : null)
+          (pick ? a : b): null_selector_hit = 1'b1;
+          default: null_selector_hit = 1'b0;
+        endcase
+        `checkh(null_selector_hit, 1'b0);
+        case (s)
+          (pick ? null : null), (pick ? a : b): null_item_hit = 1'b1;
+          default: null_item_hit = 1'b0;
+        endcase
+        `checkh(null_item_hit, i[0]);
+      end
+    end
+
     for (int sample = 0; sample < 128; sample ++) begin
       data = 7'(sample);
       for (int j = 0; j < 8; j++) begin

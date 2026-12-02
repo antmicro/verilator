@@ -2567,9 +2567,9 @@ class ConstVisitor final : public VNVisitor {
             // grow with the product of the number of parts and the RHS size
             const bool needTempPure = !nodep->rhsp()->isPure() || waits
                                       || nodep->rhsp()->isLargerThan(CONCAT_ASSIGN_MAX_RHS_NODES);
-            if (m_warn && !VN_IS(nodep, AssignDly)
-                && !needTempPure) {  // Is same var on LHS and RHS?
-                // If the rhs is not pure, we need a temporary variable anyway
+            // Later passes can also introduce concatenated lvalues, including the data and
+            // enable of a tristate assignment. Preserve reads of either old value when splitting.
+            if (m_globalPass && m_modp && !VN_IS(nodep, AssignDly) && !needTempPure) {
                 std::unordered_set<size_t> lhsVarIds;
                 nodep->lhsp()->foreach([&](const AstVarRef* refp) {
                     UASSERT_OBJ(refp->varp(), refp, "Unlinked VarRef");
@@ -2608,7 +2608,7 @@ class ConstVisitor final : public VNVisitor {
                     VL_DO_DANGLING(pushDeletep(timingControlp->unlinkFrBack()), timingControlp);
                 }
             } else if (need_temp) {
-                // The first time we constify, there may be the same variable on the LHS
+                // When we split a concatenation, there may be the same variable on the LHS
                 // and RHS.  In that case, we must use temporaries, or {a,b}={b,a} will break.
                 UINFO(4, "  ASSITEMP " << nodep);
                 // ASSIGN(CONCAT(lc1,lc2),rhs) -> ASSIGN(temp1,SEL(rhs,{size})),
@@ -2668,12 +2668,10 @@ class ConstVisitor final : public VNVisitor {
                             "Should not reach here when not invoked on whole AstNetlist");
                 // We could create just one temp variable, but we'll get better optimization
                 // if we make one per term.
-                AstVar* const temp1p
-                    = new AstVar{sel1p->fileline(), VVarType::BLOCKTEMP,
-                                 m_concswapNames.get(sel1p), VFlagLogicPacked{}, msb1 - lsb1 + 1};
-                AstVar* const temp2p
-                    = new AstVar{sel2p->fileline(), VVarType::BLOCKTEMP,
-                                 m_concswapNames.get(sel2p), VFlagLogicPacked{}, msb2 - lsb2 + 1};
+                AstVar* const temp1p = new AstVar{sel1p->fileline(), VVarType::BLOCKTEMP,
+                                                  m_concswapNames.get(sel1p), sel1p->dtypep()};
+                AstVar* const temp2p = new AstVar{sel2p->fileline(), VVarType::BLOCKTEMP,
+                                                  m_concswapNames.get(sel2p), sel2p->dtypep()};
                 m_modp->addStmtsp(temp1p);
                 m_modp->addStmtsp(temp2p);
                 AstNodeAssign* const asn1ap = nodep->cloneType(

@@ -683,12 +683,13 @@ class DelayedAnalysis final : public DelayedBase {
                 const CallVertex* const callVtxp = edge.top()->as<CallVertex>();
                 if (callVtxp->m_nbaps.empty()) continue;
 
-                // Report all NBAs the call may execute, in source order
-                std::vector<const AstNodeStmt*> nbaps{callVtxp->m_nbaps.begin(),
-                                                      callVtxp->m_nbaps.end()};
-                std::sort(nbaps.begin(), nbaps.end(), [](const AstNode* ap, const AstNode* bp) {
+                // Lowering may split one source NBA into data and drive-mask assignments.
+                // Report each reachable source location once, in source order.
+                const auto byLocation = [](const AstNode* ap, const AstNode* bp) {
                     return ap->fileline()->operatorCompare(*bp->fileline()) < 0;
-                });
+                };
+                const std::set<const AstNodeStmt*, decltype(byLocation)> nbaps{
+                    callVtxp->m_nbaps.begin(), callVtxp->m_nbaps.end(), byLocation};
                 std::ostringstream locations;
                 for (const AstNodeStmt* const nbap : nbaps) {
                     locations << nbap->warnOther()

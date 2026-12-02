@@ -295,10 +295,10 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
                 const string className = EmitCUtil::prefixNameProtect(classp);
                 if (embeddedCovergroupVars.empty() && !classp->hasRandVarsUpdate()) {
                     putns(classp,
-                          "VlClass* clone() const { return new " + className + "(*this); }\n");
+                          "VlClass* __Vclone() const { return new " + className + "(*this); }\n");
                 } else {
-                    putns(classp, "VlClass* clone() const { " + className + "* const clonep = new "
-                                      + className + "(*this); ");
+                    putns(classp, "VlClass* __Vclone() const { " + className
+                                      + "* const clonep = new " + className + "(*this); ");
                     if (classp->hasRandVarsUpdate()) {
                         const string updateName = "__VnoInFunc___VupdateRandVars";
                         AstCFunc* const updatep

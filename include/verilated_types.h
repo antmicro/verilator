@@ -2171,13 +2171,16 @@ class VlClass VL_NOT_FINAL : public VlDeletable {
         if (!--m_counter) m_deleterp->put(this);
     }
 
+    // Generated classes override this hook; HDL identifiers cannot encode to its name.
+    virtual VlClass* __Vclone() const { return nullptr; }
+
 public:
     // CONSTRUCTORS
     VlClass() {}
     VlClass(const VlClass& /*copied*/) {}
     ~VlClass() override = default;
-    // Polymorphic shallow clone. Overridden in each generated concrete class.
-    virtual VlClass* clone() const { return nullptr; }
+    // Polymorphic shallow clone.
+    virtual VlClass* clone() const { return __Vclone(); }
     // METHODS
     size_t refCount() const VL_MT_SAFE { return m_counter; }
     virtual const char* typeName() const { return "VlClass"; }
@@ -2344,7 +2347,7 @@ public:
     }
     // Polymorphic shallow clone (IEEE 1800-2023 8.7: new <handle> preserves runtime type)
     VlClassRef clone(VlDeleter& deleter) const {
-        VlClass* clonedp = m_objp->clone();
+        VlClass* clonedp = static_cast<const VlClass*>(m_objp)->clone();
         if (VL_UNLIKELY(!clonedp)) return {};
         clonedp->m_deleterp = &deleter;
         VlClassRef result;

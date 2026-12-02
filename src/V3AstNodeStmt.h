@@ -97,6 +97,12 @@ class AstNodeCoverOrAssert VL_NOT_FINAL : public AstNodeStmt {
     // @astgen op2 := sentreep : Optional[AstSenTree]
     // op3 used by some sub-types only
     // @astgen op4 := passsp: List[AstNodeStmt] // Statements when propp is passing/truthly
+    // @astgen ptr := m_scopedOnp : Optional[AstVar]  // Per-instance assertion on/off override
+    // @astgen ptr := m_scopedVacuousp : Optional[AstVar]
+    // @astgen ptr := m_scopedNonvacuousp : Optional[AstVar]
+    // @astgen ptr := m_scopedFailp : Optional[AstVar]
+    // @astgen ptr := m_scopedKillp : Optional[AstVar]  // Scoped kill generation for pending
+    // attempts
     string m_name;  // Name to report
     const VAssertType m_userType;  // Assertion/cover type for user enable/disable
     const VAssertDirectiveType m_directive;  // Assertion directive type
@@ -125,6 +131,18 @@ public:
     void dump(std::ostream& str = std::cout) const override;
     void dumpJson(std::ostream& str = std::cout) const override;
     string type() { return ""; }
+    AstVar* scopedOnp() const { return m_scopedOnp; }
+    void scopedOnp(AstVar* varp) { m_scopedOnp = varp; }
+    AstVar*& scopedActionp(VAssertAction action) {
+        switch (action) {
+        case VAssertAction::VACUOUS: return m_scopedVacuousp;
+        case VAssertAction::NONVACUOUS: return m_scopedNonvacuousp;
+        case VAssertAction::FAIL: return m_scopedFailp;
+        }
+        VL_UNREACHABLE;
+    }
+    AstVar* scopedKillp() const { return m_scopedKillp; }
+    void scopedKillp(AstVar* varp) { m_scopedKillp = varp; }
     VAssertType userType() const VL_MT_SAFE { return m_userType; }
     VAssertDirectiveType directive() const { return m_directive; }
     bool immediate() const { return m_immediate; }
@@ -228,6 +246,8 @@ class AstAssertCtl final : public AstNodeStmt {
     // @astgen op1 := controlTypep : AstNodeExpr
     // @astgen op2 := assertTypesp : Optional[AstNodeExpr]
     // @astgen op3 := directiveTypesp : Optional[AstNodeExpr]
+    // @astgen op4 := levelp : Optional[AstNodeExpr]
+    std::vector<string> m_scopeItems;  // Hierarchical item names, empty name for other expressions
     // Type of assertcontrol task; either known from parser or from evaluated
     // controlTypep expression.
     VAssertCtlType m_ctlType;  // $assert keyword type (control_type)
@@ -244,8 +264,11 @@ public:
     bool sameNode(const AstNode* samep) const override {
         const AstAssertCtl* const sp = VN_DBG_AS(samep, AssertCtl);
         return ctlType() == sp->ctlType() && assertTypes() == sp->assertTypes()
-               && directiveTypes() == sp->directiveTypes();
+               && directiveTypes() == sp->directiveTypes()
+               && m_scopeItems == sp->m_scopeItems;
     }
+    bool hasScopeItems() const { return !m_scopeItems.empty(); }
+    const std::vector<string>& scopeItems() const { return m_scopeItems; }
     string verilogKwd() const override { return m_ctlType.ascii(); }
     bool isGateOptimizable() const override { return false; }
     bool isPredictOptimizable() const override { return false; }

@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_assert_ctl_scope.v:21:5: Unsupported: scoped assertion control
+                                               : ... note: In instance 't'
+   21 |     $assertoff(1);
+      |     ^~~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

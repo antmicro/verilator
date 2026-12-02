@@ -3247,6 +3247,39 @@ void VerilatedContext::assertOn(bool flag) VL_MT_SAFE {
     if (m_ns.m_assertCtlsLocked) return;
     // Set all assert and directive types when true, clear otherwise.
     m_s.m_assertOn = VL_MASK_I(ASSERT_ON_WIDTH) * flag;
+    for (auto& epoch : m_s.m_assertOnEpoch) ++epoch;
+}
+bool VerilatedContext::assertScopedUnlocked(
+    VerilatedAssertType_t type, VerilatedAssertDirectiveType_t directive) const VL_MT_SAFE {
+    return !m_ns.m_assertCtlsLocked && !(m_s.m_assertLock.load() & assertOnMask(type, directive));
+}
+uint64_t VerilatedContext::assertScopedOnSet(uint64_t previous, VerilatedAssertType_t type,
+                                           VerilatedAssertDirectiveType_t directive,
+                                           bool on) const VL_MT_SAFE {
+    const uint32_t mask = assertOnMask(type, directive);
+    if (!assertScopedUnlocked(type, directive)) return previous;
+    const uint64_t epoch = m_s.m_assertOnEpoch[VL_CLOG2_I(mask)].load();
+    return ((epoch + 1) << 1) | static_cast<uint64_t>(on);
+}
+bool VerilatedContext::assertScopedOnGet(uint64_t value, VerilatedAssertType_t type,
+                                        VerilatedAssertDirectiveType_t directive) const VL_MT_SAFE {
+    const uint32_t mask = assertOnMask(type, directive);
+    if (value && (value >> 1) == m_s.m_assertOnEpoch[VL_CLOG2_I(mask)].load() + 1) {
+        return (value & 1) != 0;
+    }
+    return (m_s.m_assertOn.load() & mask) != 0;
+}
+uint64_t VerilatedContext::assertScopedActionSet(uint64_t previous, VerilatedAssertType_t type,
+                                                 VerilatedAssertDirectiveType_t directive,
+                                                 VerilatedAssertCtlQuery query,
+                                                 bool enabled) VL_MT_SAFE {
+    const uint32_t mask = assertOnMask(type, directive);
+    if (!mask || !assertScopedUnlocked(type, directive)) return previous;
+    const size_t action = assertActionIndex(query);
+    auto& slots = m_s.m_assertScopedActionSlots[action];
+    if (!(slots.load() & mask)) slots |= mask;
+    const auto& epochs = m_s.m_assertActionEpoch[action];
+    return ((epochs[VL_CLOG2_I(mask)].load() + 1) << 1) | enabled;
 }
 void VerilatedContext::assertCtl(uint32_t controlType, VerilatedAssertType_t types,
                                  VerilatedAssertDirectiveType_t directives) VL_MT_SAFE {
@@ -3256,6 +3289,20 @@ void VerilatedContext::assertCtl(uint32_t controlType, VerilatedAssertType_t typ
     if (m_ns.m_assertCtlsLocked) return;
     const uint32_t mask = assertOnMask(types, directives);
     const uint32_t lockedMask = mask & ~m_s.m_assertLock;
+    if (controlType >= 3 && controlType <= 5) {
+        for (size_t slot = 0; slot < ASSERT_CONTROL_SLOT_COUNT; ++slot) {
+            if (VL_BITISSET_I(lockedMask, slot)) ++m_s.m_assertOnEpoch[slot];
+        }
+    }
+    const auto invalidateAction = [&](VerilatedAssertCtlQuery query) {
+        const size_t action = assertActionIndex(query);
+        const uint32_t scopedMask = lockedMask & m_s.m_assertScopedActionSlots[action].load();
+        if (!scopedMask) return;
+        auto& epochs = m_s.m_assertActionEpoch[action];
+        for (size_t slot = 0; slot < ASSERT_CONTROL_SLOT_COUNT; ++slot) {
+            if (VL_BITISSET_I(scopedMask, slot)) ++epochs[slot];
+        }
+    };
     switch (controlType) {
     case 1:  // Lock
         m_s.m_assertLock |= mask;
@@ -3277,23 +3324,31 @@ void VerilatedContext::assertCtl(uint32_t controlType, VerilatedAssertType_t typ
         break;
     }
     case 6:  // PassOn
+        invalidateAction(VerilatedAssertCtlQuery::ASSERT_CTL_PASS_ON_VACUOUS);
+        invalidateAction(VerilatedAssertCtlQuery::ASSERT_CTL_PASS_ON_NONVACUOUS);
         m_s.m_assertPassOnVacuous |= lockedMask;
         m_s.m_assertPassOnNonvacuous |= lockedMask;
         break;
     case 7:  // PassOff
+        invalidateAction(VerilatedAssertCtlQuery::ASSERT_CTL_PASS_ON_VACUOUS);
+        invalidateAction(VerilatedAssertCtlQuery::ASSERT_CTL_PASS_ON_NONVACUOUS);
         m_s.m_assertPassOnVacuous &= ~lockedMask;
         m_s.m_assertPassOnNonvacuous &= ~lockedMask;
         break;
     case 8:  // FailOn
+        invalidateAction(VerilatedAssertCtlQuery::ASSERT_CTL_FAIL_ON);
         m_s.m_assertFailOn |= lockedMask;
         break;
     case 9:  // FailOff
+        invalidateAction(VerilatedAssertCtlQuery::ASSERT_CTL_FAIL_ON);
         m_s.m_assertFailOn &= ~lockedMask;
         break;
     case 10:  // NonvacuousOn
+        invalidateAction(VerilatedAssertCtlQuery::ASSERT_CTL_PASS_ON_NONVACUOUS);
         m_s.m_assertPassOnNonvacuous |= lockedMask;
         break;
     case 11:  // VacuousOff
+        invalidateAction(VerilatedAssertCtlQuery::ASSERT_CTL_PASS_ON_VACUOUS);
         m_s.m_assertPassOnVacuous &= ~lockedMask;
         break;
     default:

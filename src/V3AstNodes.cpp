@@ -631,17 +631,12 @@ const char* AstArraySel::broken() const {
 }
 AstAssertCtl::AstAssertCtl(FileLine* fl, VAssertCtlType ctlType, uint32_t assertType,
                            uint32_t directiveType, AstNodeExpr* levelp, AstNodeExpr* itemsp)
-    : ASTGEN_SUPER_AssertCtl(fl)
-    , m_ctlType{VAssertCtlType::_TO_BE_EVALUATED}
-    , m_assertTypes{VAssertType::INTERNAL}
-    , m_directiveTypes{VAssertDirectiveType::INTERNAL} {
-    this->controlTypep(new AstConst{fl, ctlType});
-    this->assertTypesp(new AstConst{fl, assertType});
-    this->directiveTypesp(new AstConst{fl, directiveType});
-    // Parser creates these but are unused, nuke them
-    if (levelp) VL_DO_DANGLING(levelp->deleteTree(), levelp);
-    if (itemsp) VL_DO_DANGLING(itemsp->deleteTree(), itemsp);
-}
+    : AstAssertCtl{fl,
+                   new AstConst{fl, ctlType},
+                   new AstConst{fl, assertType},
+                   new AstConst{fl, directiveType},
+                   levelp,
+                   itemsp} {}
 AstAssertCtl::AstAssertCtl(FileLine* fl, AstNodeExpr* controlTypep, AstNodeExpr* assertTypesp,
                            AstNodeExpr* directiveTypep, AstNodeExpr* levelp, AstNodeExpr* itemsp)
     : ASTGEN_SUPER_AssertCtl(fl)
@@ -651,8 +646,22 @@ AstAssertCtl::AstAssertCtl(FileLine* fl, AstNodeExpr* controlTypep, AstNodeExpr*
     this->controlTypep(controlTypep);
     this->assertTypesp(assertTypesp);
     this->directiveTypesp(directiveTypep);
-    // Parser creates these but are unused, nuke them
-    if (levelp) VL_DO_DANGLING(levelp->deleteTree(), levelp);
+    this->levelp(levelp);
+    // Assertion labels and scopes are names, not expression reads.
+    for (AstNode* const itemp : VNList<AstNode>{itemsp}) {
+        string path;
+        const auto append = [&](const auto& self, AstNode* partp) -> bool {
+            if (const AstDot* const dotp = VN_CAST(partp, Dot)) {
+                return !dotp->colon() && self(self, dotp->lhsp()) && self(self, dotp->rhsp());
+            }
+            const AstParseRef* const refp = VN_CAST(partp, ParseRef);
+            if (!refp || refp->lhsp() || refp->ftaskrefp()) return false;
+            if (!path.empty()) path += ".";
+            path += refp->name();
+            return true;
+        };
+        m_scopeItems.emplace_back(append(append, itemp) ? path : "");
+    }
     if (itemsp) VL_DO_DANGLING(itemsp->deleteTree(), itemsp);
 }
 void AstAssertCtl::dump(std::ostream& str) const {
@@ -662,12 +671,23 @@ void AstAssertCtl::dump(std::ostream& str) const {
         str << " [" << assertTypes().ascii() << "]";
         str << " [" << directiveTypes().ascii() << "]";
     }
+    for (const string& item : m_scopeItems) {
+        str << " [scope=" << V3OutFormatter::quoteNameControls(item) << "]";
+    }
 }
 void AstAssertCtl::dumpJson(std::ostream& str) const {
     if (ctlType() != VAssertCtlType::_TO_BE_EVALUATED) {
         dumpJsonStr(str, "ctlType", ctlType().ascii());
         dumpJsonStr(str, "assertTypes", assertTypes().ascii());
         dumpJsonStr(str, "directiveTypes", directiveTypes().ascii());
+    }
+    if (!m_scopeItems.empty()) {
+        str << ",\"scopeItems\":[";
+        for (size_t i = 0; i < m_scopeItems.size(); ++i) {
+            if (i) str << ',';
+            str << '"' << V3OutFormatter::quoteNameControls(m_scopeItems[i]) << '"';
+        }
+        str << ']';
     }
     dumpJsonGen(str);
 }

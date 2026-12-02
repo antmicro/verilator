@@ -537,6 +537,10 @@ private:
     // Build the assertion-control bit mask for the given assertion x directive types.
     static constexpr uint32_t assertOnMask(VerilatedAssertType_t types,
                                            VerilatedAssertDirectiveType_t directives) VL_PURE;
+    static constexpr size_t assertActionIndex(VerilatedAssertCtlQuery query) {
+        return static_cast<size_t>(query)
+               - static_cast<size_t>(VerilatedAssertCtlQuery::ASSERT_CTL_PASS_ON_VACUOUS);
+    }
     static constexpr size_t ASSERT_CONTROL_SLOT_COUNT = ASSERT_ON_WIDTH - 1;
     // No termination request has stamped m_finishPendingTime yet
     static constexpr uint64_t TIME_UNSET = ~0ULL;
@@ -563,6 +567,12 @@ protected:
         // Enabled fail actions
         std::atomic<uint32_t> m_assertFailOn{std::numeric_limits<uint32_t>::max()};
         std::array<std::atomic<uint32_t>, ASSERT_CONTROL_SLOT_COUNT> m_assertKill{};
+        // A global On/Off/Kill supersedes earlier per-instance overrides of the same type.
+        std::array<std::atomic<uint64_t>, ASSERT_CONTROL_SLOT_COUNT> m_assertOnEpoch{};
+        // Global action controls supersede scoped overrides of only the affected action and slot.
+        std::array<std::atomic<uint32_t>, 3> m_assertScopedActionSlots{};
+        std::array<std::array<std::atomic<uint64_t>, ASSERT_CONTROL_SLOT_COUNT>, 3>
+            m_assertActionEpoch{};
         bool m_calcUnusedSigs = false;  // Waves file on, need all signals calculated
         bool m_fatalOnError = true;  // Fatal on $stop/non-fatal error
         bool m_fatalOnVpiError = true;  // Fatal on vpi error/unsupported
@@ -865,6 +875,20 @@ public:
     // Internal: assertCtlGet() for generated code, with constant type and directive
     template <VerilatedAssertType_t T_Type, VerilatedAssertDirectiveType_t T_Directive>
     VL_ATTR_ALWINLINE uint32_t assertCtlGet(VerilatedAssertCtlQuery query) const VL_MT_SAFE;
+
+    // Internal: encode and query a model instance's scoped assertion override.
+    bool assertScopedUnlocked(VerilatedAssertType_t type,
+                              VerilatedAssertDirectiveType_t directive) const VL_MT_SAFE;
+    uint64_t assertScopedOnSet(uint64_t previous, VerilatedAssertType_t type,
+                               VerilatedAssertDirectiveType_t directive, bool on) const VL_MT_SAFE;
+    bool assertScopedOnGet(uint64_t value, VerilatedAssertType_t type,
+                           VerilatedAssertDirectiveType_t directive) const VL_MT_SAFE;
+
+    uint64_t assertScopedActionSet(uint64_t previous, VerilatedAssertType_t type,
+                                   VerilatedAssertDirectiveType_t directive,
+                                   VerilatedAssertCtlQuery query, bool enabled) VL_MT_SAFE;
+    template <VerilatedAssertType_t T_Type, VerilatedAssertDirectiveType_t T_Directive>
+    bool assertScopedActionGet(VerilatedAssertCtlQuery query, uint64_t value) const VL_MT_SAFE;
 
     // Internal: access to implementation class
     VerilatedContextImp* impp() VL_MT_SAFE { return reinterpret_cast<VerilatedContextImp*>(this); }
@@ -1458,6 +1482,16 @@ uint32_t VerilatedContext::assertCtlGet(VerilatedAssertCtlQuery query) const VL_
         VL_FATAL_MT("", 0, "", "Internal: Bad assertCtlGet query");
         VL_UNREACHABLE;
     }  // LCOV_EXCL_STOP
+}
+
+template <VerilatedAssertType_t T_Type, VerilatedAssertDirectiveType_t T_Directive>
+bool VerilatedContext::assertScopedActionGet(VerilatedAssertCtlQuery query,
+                                             uint64_t value) const VL_MT_SAFE {
+    constexpr uint32_t mask = assertOnMask(T_Type, T_Directive);
+    if (!mask) return false;
+    const auto& epoch = m_s.m_assertActionEpoch[assertActionIndex(query)][VL_CLOG2_I(mask)];
+    if (value && (value >> 1) == epoch.load() + 1) return (value & 1) != 0;
+    return assertCtlGet<T_Type, T_Directive>(query);
 }
 
 #undef VERILATOR_VERILATED_H_INTERNAL_

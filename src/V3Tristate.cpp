@@ -497,16 +497,15 @@ class TristateVisitor final : public TristateBaseVisitor {
     struct RefStrength final {
         AstNodeVarRef* m_varrefp;  // Variable reference this strength/enable info was found on
         AstNodeAssign* m_assignp;  // Assignment containing m_varrefp
-        const AstNodeProcedure* m_procedurep;  // Process containing m_assignp, if procedural
+        const AstNode* m_procedurep;  // Procedural block or subroutine containing m_assignp
         AstNodeExpr* m_enLhsp;  // Procedural enable LHS with same footprint as m_varrefp
         AstNodeVarRef* m_enVarrefp;  // Variable reference within m_enLhsp to retarget
         AstNodeExpr* m_enRhsp;  // Procedural enable value matching m_enLhsp
         VStrength m_strength;  // Drive strength of the assignment/procedural write
         AstDelay* m_delayp;  // Explicit delay on the continuous assignment
-        RefStrength(AstNodeVarRef* varrefp, AstNodeAssign* assignp,
-                    const AstNodeProcedure* procedurep, AstNodeExpr* enLhsp,
-                    AstNodeVarRef* enVarrefp, AstNodeExpr* enRhsp, VStrength strength,
-                    AstDelay* delayp)
+        RefStrength(AstNodeVarRef* varrefp, AstNodeAssign* assignp, const AstNode* procedurep,
+                    AstNodeExpr* enLhsp, AstNodeVarRef* enVarrefp, AstNodeExpr* enRhsp,
+                    VStrength strength, AstDelay* delayp)
             : m_varrefp{varrefp}
             , m_assignp{assignp}
             , m_procedurep{procedurep}
@@ -563,7 +562,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     AstDelay* m_currentDelayp = nullptr;  // Delay of assignment currently collecting LHS drivers
     const AstNode* m_logicp = nullptr;  // Current logic being built
     AstNodeAssign* m_assignp = nullptr;  // Current assignment
-    const AstNodeProcedure* m_procedurep = nullptr;  // Current procedural process
+    const AstNode* m_procedurep = nullptr;  // Current procedural block or subroutine
     TristateGraph m_tgraph;  // Logic graph
     // Map: interface AstVar* -> list of per-module (enVarp, outVarp) contribution pairs
     std::map<AstVar*, std::vector<std::pair<AstVar*, AstVar*>>> m_ifaceContribs;
@@ -861,7 +860,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         // established per-assignment path until procedural coalescing provides that
         // representation.
         const bool canCombineProcedural = !VN_IS(keyp->dtypep()->skipRefp(), NodeUOrStructDType);
-        const AstNodeProcedure* const procedurep
+        const AstNode* const procedurep
             = enIt != m_assignEnps.end() && canCombineProcedural ? m_procedurep : nullptr;
         if (procedurep) {
             LhsProjection projection
@@ -1126,21 +1125,29 @@ class TristateVisitor final : public TristateBaseVisitor {
         // Group writes to the same procedural driver before combining independent drivers
         // using | to form assignments to varp and envarp.
         struct DriverGroup final {
-            const AstNodeProcedure* m_procedurep;  // Process owning these assignments
+            const AstNode* m_procedurep;  // Procedural block or subroutine owning these assignments
             std::vector<RefStrength*> m_refsp;  // Ordered assignments in this driver
         };
         std::vector<DriverGroup> drivers;
-        std::map<const AstNodeProcedure*, size_t> procedureToDriver;
+        std::map<const AstNode*, size_t> procedureToDriver;
         AstVar* const invarp = beginStrength->m_varrefp->varp();
         const bool procAssign
             = v3Global.hasAssignDeassign()
               && std::any_of(beginStrength, endStrength, [](const RefStrength& ref) {
                      return VN_IS(ref.m_assignp, AssignCont);
                  });
+        // A task or function executes in its caller's process. Its writes to a variable
+        // update the same storage as writes from the module's procedural blocks.
+        const bool subroutineWrittenVar
+            = !invarp->isNet()
+              && std::any_of(beginStrength, endStrength, [](const RefStrength& ref) {
+                     return VN_IS(ref.m_procedurep, NodeFTask);
+                 });
         for (auto it = beginStrength; it != endStrength; ++it) {
             if (it->m_procedurep) {
                 // A procedural continuous assignment overrides ordinary writes from any process.
-                const auto* const keyp = procAssign ? nullptr : it->m_procedurep;
+                const auto* const keyp
+                    = procAssign || subroutineWrittenVar ? nullptr : it->m_procedurep;
                 const auto emplaced = procedureToDriver.emplace(keyp, drivers.size());
                 if (!emplaced.second) {
                     drivers[emplaced.first->second].m_refsp.push_back(&*it);
@@ -3026,8 +3033,25 @@ class TristateVisitor final : public TristateBaseVisitor {
         // don't deal with classes
     }
     void visit(AstNodeFTask* nodep) override {
-        if (!m_graphing) return;
-        nodep->foreach([&](AstIf* ifp) { m_booleanConditions.emplace_back(ifp, nodep); });
+        if (m_graphing) {
+            nodep->foreach([&](AstIf* ifp) { m_booleanConditions.emplace_back(ifp, nodep); });
+        }
+        // Track stores to module variables before subroutine inlining. Locals and
+        // return values belong to the subroutine and do not have a module-level driver.
+        VL_RESTORER(m_procedurep);
+        m_procedurep = nodep;
+        nodep->foreach([&](AstNodeAssign* assignp) {
+            if (!VN_IS(assignp, Assign) && !VN_IS(assignp, AssignDly)) return;
+            if (assignp->lhsp()->exists([&](AstVarRef* refp) {
+                    const AstVar* const varp = refp->varp();
+                    const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+                    return refp->access().isWriteOrRW() && varp->aboveLoopp() == m_modp
+                           && !varp->isNet() && dtypep->isIntegralOrPacked()
+                           && !VN_IS(dtypep, NodeUOrStructDType) && canHoldZ(varp);
+                })) {
+                iterate(assignp);
+            }
+        });
     }
 
     void visit(AstCaseItem* nodep) override {

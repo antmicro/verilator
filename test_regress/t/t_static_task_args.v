@@ -21,6 +21,16 @@ module t;
     #5 `checkd(x, expected);
   endtask
 
+  logic previous;
+  logic delayed;
+  logic [1:0] observed;
+
+  task sample(inout logic saved, input logic current);
+    observed = {saved, current};
+    delayed <= #1 current;
+    saved = current;
+  endtask
+
   task factorial1(input [31:0] x, output [31:0] out);
     if (x >= 2) begin
       factorial1(x - 1, out);
@@ -36,6 +46,18 @@ module t;
 
   int result;
   initial begin
+    previous = 0;
+    sample(previous, 1);
+    `checkd(previous, 1'b1);
+    `checkd(observed, 2'b01);
+    #2;
+    `checkd(delayed, 1'b1);
+    sample(previous, 0);
+    `checkd(previous, 1'b0);
+    `checkd(observed, 2'b10);
+    #2;
+    `checkd(delayed, 1'b0);
+
     // t1
     result = 0;
     t1(result);

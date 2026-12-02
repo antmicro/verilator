@@ -188,7 +188,7 @@ static void makeClone(AstClass* classp, VMemberMap& memberMap) {
         }
     });
     FileLine* const flp = classp->fileline();
-    AstCFunc* const funcp = new AstCFunc{flp, "clone", nullptr, "VlClass*"};
+    AstCFunc* const funcp = new AstCFunc{flp, "__Vclone", nullptr, "VlClass*"};
     funcp->isConst(true);
     funcp->isStatic(false);
     funcp->protect(false);

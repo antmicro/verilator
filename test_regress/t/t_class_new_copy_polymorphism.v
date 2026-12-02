@@ -15,6 +15,8 @@
 
 class Base;
   int value;
+  bit clone /*verilator public_flat_rw*/;
+  bit __Vclone /*verilator public_flat_rw*/;
   function new();
     value = 10;
   endfunction
@@ -64,7 +66,12 @@ module t;
     // Test: Copy via base handle pointing to Derived
     d = new();
     b = d;
+    b.clone = 1;
     copy = new b;
+    b.clone = 0;
+    b.__Vclone = 1;
+    `checkd(copy.clone, 1);
+    `checkd(copy.__Vclone, 0);
     `checks(copy.get_type(), "DERIVED");
     `checkd(copy.get_id(), 2);
     `checkd(copy.value, 20);

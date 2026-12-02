@@ -186,6 +186,9 @@ class ClassContextMembersVisitor final : public VNVisitor {
             AstNodeFTask* const ftaskp = VN_CAST(stmtp, NodeFTask);
             if (ftaskp && ftaskp->isConstructor()) {
                 ftaskp->addDeclsp(argp);
+            } else if (classp->isCovergroup()) {
+                // The coverage options and query methods belong to the covergroup type.
+                continue;
             } else if (VN_IS(stmtp, InitialStatic)) {
                 modp->addStmtsp(stmtp->unlinkFrBack());
             } else if ((varp && varp->lifetime().isStatic() && !varp->isParam())
@@ -322,7 +325,9 @@ class ClassContextMembersVisitor final : public VNVisitor {
     }
     void visit(AstNew* nodep) override {
         iterateChildren(nodep);
-        // super.new, pass __Vinstance to the base class
+        // A super.new call is a statement. For an assigned new, V3Width determines the
+        // constructed class from the assignment and bindCtorCalls supplies its instance.
+        if (!VN_IS(nodep->backp(), StmtExpr)) return;
         const AstClass* const basep = VN_CAST(nodep->classOrPackagep(), Class);
         if (!m_classp || !nodep->taskp() || !basep || !basep->instancep()) return;
         FileLine* const fl = nodep->fileline();
@@ -354,7 +359,7 @@ public:
             modp->foreach([&](AstGenBlock* blockp) { markMembers(blockp->itemsp()); });
             std::vector<AstClass*> classps;
             modp->foreach([&](AstClass* classp) {
-                if (!classp->isInterfaceClass() && !classp->isCovergroup()) {
+                if (!classp->isInterfaceClass() && !classp->covergroupEnclosingClassp()) {
                     classps.push_back(classp);
                 }
             });

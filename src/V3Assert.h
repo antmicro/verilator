@@ -27,6 +27,10 @@
 class V3AssertCommon final {
 public:
     static void collectDefaultDisable(AstNetlist* nodep) VL_MT_DISABLED;
+    static void resolveScopedOn(AstNetlist* nodep) VL_MT_DISABLED;
+    static AstNodeExpr* assertionOnCond(AstNodeCoverOrAssert* assertp) VL_MT_DISABLED;
+    static AstNodeExpr* actionOnCond(AstNodeCoverOrAssert* assertp,
+                                     VAssertAction action) VL_MT_DISABLED;
     static string assertCtlGetCall(const char* query, VAssertType type,
                                    VAssertDirectiveType directiveType) VL_MT_DISABLED;
     // Check an SVA value is within the implementation limit, else report it on nodep

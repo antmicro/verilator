@@ -143,6 +143,8 @@ constexpr bool operator==(VAlwaysKwd::en lhs, const VAlwaysKwd& rhs) { return lh
 
 // ######################################################################
 
+enum class VAssertAction : uint8_t { VACUOUS, NONVACUOUS, FAIL };
+
 class VAssertCtlType final {
 public:
     // IEEE 1800-2023 Table 20-5

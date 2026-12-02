@@ -108,6 +108,13 @@ class AstNodeCoverOrAssert VL_NOT_FINAL : public AstNodeStmt {
     // @astgen op2 := sentreep : Optional[AstSenTree]
     // op3 used by some sub-types only
     // @astgen op4 := passsp: List[AstNodeStmt] // Statements when propp is passing/truthly
+    // @astgen ptr := m_scopedOnp : Optional[AstVar]  // Per-instance assertion on/off override
+    // @astgen ptr := m_scopedVacuousp : Optional[AstVar]
+    // @astgen ptr := m_scopedNonvacuousp : Optional[AstVar]
+    // @astgen ptr := m_scopedFailp : Optional[AstVar]
+    // @astgen ptr := m_scopedKillp : Optional[AstVar]  // Scoped kill generation for pending
+    // attempts
+    uint32_t m_scopeId = 0;  // Declaration ID for linked assertion controls
     string m_name;  // Name to report
     const VAssertType m_userType;  // Assertion/cover type for user enable/disable
     const VAssertDirectiveType m_directive;  // Assertion directive type
@@ -115,6 +122,8 @@ class AstNodeCoverOrAssert VL_NOT_FINAL : public AstNodeStmt {
     bool m_immediate = false;  // Immediate assert (may differ from userType being immediate)
 
 public:
+    uint32_t scopeId() const { return m_scopeId; }
+    void scopeId(uint32_t id) { m_scopeId = id; }
     AstNodeCoverOrAssert(VNType t, FileLine* fl, AstNode* propp, AstNodeStmt* passsp,
                          VAssertType userType, VAssertDirectiveType directive,
                          const string& name = "")
@@ -136,6 +145,18 @@ public:
     void dump(std::ostream& str = std::cout) const override;
     void dumpJson(std::ostream& str = std::cout) const override;
     string type() { return ""; }
+    AstVar* scopedOnp() const { return m_scopedOnp; }
+    void scopedOnp(AstVar* varp) { m_scopedOnp = varp; }
+    AstVar*& scopedActionp(VAssertAction action) {
+        switch (action) {
+        case VAssertAction::VACUOUS: return m_scopedVacuousp;
+        case VAssertAction::NONVACUOUS: return m_scopedNonvacuousp;
+        case VAssertAction::FAIL: return m_scopedFailp;
+        }
+        VL_UNREACHABLE;
+    }
+    AstVar* scopedKillp() const { return m_scopedKillp; }
+    void scopedKillp(AstVar* varp) { m_scopedKillp = varp; }
     VAssertType userType() const VL_MT_SAFE { return m_userType; }
     VAssertDirectiveType directive() const { return m_directive; }
     bool immediate() const { return m_immediate; }
@@ -239,6 +260,20 @@ class AstAssertCtl final : public AstNodeStmt {
     // @astgen op1 := controlTypep : AstNodeExpr
     // @astgen op2 := assertTypesp : Optional[AstNodeExpr]
     // @astgen op3 := directiveTypesp : Optional[AstNodeExpr]
+    // @astgen op4 := argsp : List[AstNodeExpr]  // Level, followed by any scope item indices
+public:
+    struct Target final {
+        string instance;  // Hierarchical access to the declaration's module
+        uint32_t declaration;
+        bool operator==(const Target& rhs) const {
+            return declaration == rhs.declaration && instance == rhs.instance;
+        }
+    };
+
+private:
+    std::vector<Target> m_targets;
+    bool m_scopesLinked = false;
+    std::vector<string> m_scopeItems;  // Hierarchical item names, empty name for other expressions
     // Type of assertcontrol task; either known from parser or from evaluated
     // controlTypep expression.
     VAssertCtlType m_ctlType;  // $assert keyword type (control_type)
@@ -255,8 +290,18 @@ public:
     bool sameNode(const AstNode* samep) const override {
         const AstAssertCtl* const sp = VN_DBG_AS(samep, AssertCtl);
         return ctlType() == sp->ctlType() && assertTypes() == sp->assertTypes()
-               && directiveTypes() == sp->directiveTypes();
+               && directiveTypes() == sp->directiveTypes() && m_scopeItems == sp->m_scopeItems
+               && m_scopesLinked == sp->m_scopesLinked && m_targets == sp->m_targets;
     }
+    AstNodeExpr* levelp() const { return argsp(); }
+    bool scopesLinked() const { return m_scopesLinked; }
+    const std::vector<Target>& targets() const { return m_targets; }
+    void targets(std::vector<Target>&& targets) {
+        m_targets = std::move(targets);
+        m_scopesLinked = true;
+    }
+    bool hasScopeItems() const { return !m_scopeItems.empty(); }
+    const std::vector<string>& scopeItems() const { return m_scopeItems; }
     string verilogKwd() const override { return m_ctlType.ascii(); }
     bool isGateOptimizable() const override { return false; }
     bool isPredictOptimizable() const override { return false; }
@@ -1498,16 +1543,20 @@ public:
 // === AstNodeBlock ===
 class AstBegin final : public AstNodeBlock {
     // A 'begin'/'end' named block.
+    const bool m_assertionLabel;  // A label on a single assertion directive
     const bool m_implied;  // Not inserted by user
 public:
-    AstBegin(FileLine* fl, const string& name, AstNodeStmt* stmtsp, bool implied)
+    AstBegin(FileLine* fl, const string& name, AstNodeStmt* stmtsp, bool implied,
+             bool assertionLabel = false)
         : ASTGEN_SUPER_Begin(fl, name)
+        , m_assertionLabel{assertionLabel}
         , m_implied{implied} {
         addStmtsp(stmtsp);
     }
     ASTGEN_MEMBERS_AstBegin;
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
+    bool assertionLabel() const { return m_assertionLabel; }
     bool implied() const { return m_implied; }
 };
 class AstFork final : public AstNodeBlock {

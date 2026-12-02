@@ -3621,7 +3621,7 @@ stmt<nodeStmtp>:                    // IEEE: statement_or_null
 stmtNonNull<nodeStmtp>:             // IEEE: statement + seq_block + par_block
                 statement_item                          { $$ = $1; }
         //                      // S05 block creation rule
-        |       id/*block_identifier*/ ':' statement_item       { $$ = new AstBegin{$<fl>1, *$1, $3, false}; }
+        |       id/*block_identifier*/ ':' statement_item       { $$ = new AstBegin{$<fl>1, *$1, $3, false, VN_IS($3, NodeCoverOrAssert)}; }
         //                      // labeled par_block/seq_block with leading ':'
         |       seq_blockPreId                          { $$ = $1; }
         |       par_blockPreId                          { $$ = $1; }
@@ -6551,7 +6551,7 @@ assertion_item<nodep>:          // ==IEEE: assertion_item
 deferred_immediate_assertion_item<nodeStmtp>:       // ==IEEE: deferred_immediate_assertion_item
                 deferred_immediate_assertion_statement  { $$ = $1; }
         |       id/*block_identifier*/ ':' deferred_immediate_assertion_statement
-                        { $$ = new AstBegin{$<fl>1, *$1, $3, true}; }
+                        { $$ = new AstBegin{$<fl>1, *$1, $3, true, true}; }
         ;
 
 procedural_assertion_statement<nodeStmtp>:  // ==IEEE: procedural_assertion_statement
@@ -6613,7 +6613,7 @@ concurrent_assertion_item<nodep>:       // IEEE: concurrent_assertion_item
                         { $$ = new AstAlways{$1->fileline(), VAlwaysKwd::ASSERT_COVER, nullptr, $1}; }
         |       id/*block_identifier*/ ':' concurrent_assertion_statement
                         { $$ = new AstAlways{$<fl>1, VAlwaysKwd::ASSERT_COVER, nullptr,
-                                             new AstBegin{$<fl>1, *$1, $3, true}}; }
+                                             new AstBegin{$<fl>1, *$1, $3, true, true}}; }
         //                      // IEEE: checker_instantiation
         //                      // identical to module_instantiation; see etcInst
         ;

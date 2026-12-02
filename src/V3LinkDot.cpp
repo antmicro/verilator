@@ -833,7 +833,7 @@ private:
 public:
     VSymEnt* findDotted(FileLine* refLocationp, VSymEnt* lookupSymp, const string& dotname,
                         string& baddot, VSymEnt*& okSymp, bool firstId,
-                        VSymEnt** firstSymp = nullptr) {
+                        bool expandedSelections = false, VSymEnt** firstSymp = nullptr) {
         // Given a dotted hierarchy name, return where in scope it is. A speculative
         // lookup passes no location so errors are reported only at actual references.
         // Note when dotname=="" we just fall through and return lookupSymp
@@ -853,7 +853,7 @@ public:
             baddot = ident;  // So user can see where they botched it
             okSymp = lookupSymp;
             string altIdent;
-            if (!forScopeCreation()) {
+            if (!forScopeCreation() && !expandedSelections) {
                 // GENFOR Begin is foo__BRA__##__KET__ after we've genloop unrolled,
                 // but presently should be just "foo".
                 // Likewise cell foo__[array] before we've expanded arrays is just foo.
@@ -3487,6 +3487,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
     };
 
     // STATE
+    uint32_t m_nextAssertId = 0;  // IDs shared by controls targeting one declaration
     uint32_t m_nextHierInoutId = 0;  // Allocate only for cells on a selected path
     LinkDotState* const m_statep;  // State, including dotted symbol table
     VSymEnt* m_curSymp = nullptr;  // SymEnt for current lookup point
@@ -3918,7 +3919,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         if (modportp) *modportp = false;
         VSymEnt* firstp = nullptr;
         VSymEnt* dotSymp = m_statep->findDotted(nodep->fileline(), lookupSymp, dotted, baddot,
-                                                okSymp, true, &firstp);
+                                                okSymp, true, false, &firstp);
         if (!dotSymp) {
             nodep->v3error(
                 "Can't find definition of "
@@ -6437,6 +6438,150 @@ class LinkDotResolveVisitor final : public VNVisitor {
         // checkNoDot not appropriate, can be under a dot
         LINKDOT_VISIT_START();
         iterateChildren(nodep);
+    }
+    // The VarXRef used to update an assertion's state addresses its module instance.
+    // Named blocks between cells are part of that path; blocks within the leaf module are not.
+    string assertionInstance(VSymEnt* symp, bool rooted) const {
+        while (symp && !VN_IS(symp->nodep(), Cell) && !VN_IS(symp->nodep(), NodeModule)) {
+            symp = symp->parentp();
+        }
+        string path;
+        for (; symp && symp != m_statep->rootEntp(); symp = symp->parentp()) {
+            if (!rooted) {
+                if (symp == m_modSymp) return path;
+                if (const AstCell* const cellp = VN_CAST(symp->nodep(), Cell)) {
+                    // The enclosing module name is relative to each instance of the caller.
+                    if (m_modSymp->isEnclosedBy(symp, nullptr)) {
+                        return VString::dot(cellp->modp()->origName(), ".", path);
+                    }
+                }
+            }
+            path = VString::dot(symp->nodep()->name(), ".", path);
+        }
+        return VString::dot("$root", ".", path);
+    }
+    void collectAssertTargets(AstNode* scopep, const string& path, uint32_t levels,
+                              std::vector<AstAssertCtl::Target>& out) {
+        if (AstCell* const cellp = VN_CAST(scopep, Cell)) scopep = cellp->modp();
+        if (!scopep) return;
+        const AstNodeModule* const ownerp = findParentModule(scopep);
+        const auto add = [&](AstNodeCoverOrAssert* assertp) {
+            if (findParentModule(assertp) != ownerp) return;
+            if (assertp->directive() == VAssertDirectiveType::ASSERT
+                || assertp->directive() == VAssertDirectiveType::ASSUME
+                || assertp->directive() == VAssertDirectiveType::COVER) {
+                if (!assertp->scopeId()) assertp->scopeId(++m_nextAssertId);
+                out.push_back({path, assertp->scopeId()});
+            }
+        };
+        if (const AstBegin* const labelp = VN_CAST(scopep, Begin)) {
+            if (labelp->assertionLabel()) {
+                add(VN_AS(labelp->stmtsp(), NodeCoverOrAssert));
+                return;
+            }
+        }
+        // A lexical scope includes nested statements; only entering an instance costs a level.
+        scopep->foreach(add);
+        if (levels == 1) return;
+        scopep->foreach([&](AstCell* cellp) {
+            if (findParentModule(cellp) != ownerp) return;
+            string below = cellp->name();
+            for (AstNode* parentp = cellp->aboveLoopp(); parentp && !VN_IS(parentp, NodeModule);
+                 parentp = parentp->aboveLoopp()) {
+                if (VN_IS(parentp, GenBlock) || VN_IS(parentp, NodeBlock))
+                    below = VString::dot(parentp->name(), ".", below);
+            }
+            collectAssertTargets(cellp->modp(), VString::dot(path, ".", below),
+                                 levels ? levels - 1 : 0, out);
+        });
+    }
+    void visit(AstAssertCtl* nodep) override {
+        iterateChildren(nodep);
+        if (!nodep->hasScopeItems()) return;
+        if (m_statep->forPrimary()) {
+            // A relative upward target may name a different declaration in each parent
+            // specialization. Keep all intervening modules sensitive to their caller.
+            for (const string& path : nodep->scopeItems()) {
+                const string first = path.substr(0, path.find_first_of(".["));
+                if (first.empty() || first == "$root") continue;
+                string bad;
+                VSymEnt* okp = nullptr;
+                VSymEnt* const destp
+                    = m_statep->findDotted(nullptr, m_curSymp, first, bad, okp, true);
+                if (!destp || VN_IS(destp->nodep(), NodeModule)) continue;
+                for (VSymEnt* p = m_modSymp; p && p != destp && !destp->isEnclosedBy(p, nullptr);
+                     p = p->parentp()) {
+                    if (const AstCell* const cellp = VN_CAST(p->nodep(), Cell)) {
+                        cellp->modp()->hasUpwardRef(true);
+                        v3Global.hasUpwardReferences(true);
+                    }
+                }
+            }
+            return;
+        }
+        if (!m_statep->forParamed() || nodep->scopesLinked()) return;
+        std::vector<AstAssertCtl::Target> targets;
+        const AstConst* const levelp = VN_CAST(nodep->levelp(), Const);
+        if (nodep->levelp() && !levelp) return;
+        const uint32_t levels = levelp ? levelp->toUInt() : 0;
+        AstNode* indexp = nodep->levelp() ? nodep->levelp()->nextp() : nullptr;
+        for (string name : nodep->scopeItems()) {
+            if (name.empty()) return;
+            for (size_t pos; (pos = name.find("[]")) != string::npos;) {
+                const AstConst* const numberp = VN_CAST(indexp, Const);
+                if (!numberp || !numberp->num().isNumber()) return;
+                V3Number magnitude = numberp->num();
+                const bool negative = numberp->isSigned() && magnitude.isNegative();
+                if (negative) magnitude.opNegate(numberp->num());
+                if (!magnitude.fitsInUInt()) return;
+                const int64_t value = magnitude.toUInt();
+                name.replace(pos, 2,
+                             "__BRA__" + AstNode::encodeNumber(negative ? -value : value)
+                                 + "__KET__");
+                indexp = indexp->nextp();
+            }
+            const bool rooted = VString::startsWith(name, "$root.");
+            if (rooted) name.erase(0, 6);
+            VSymEnt* const startp = rooted ? m_statep->rootEntp() : m_curSymp;
+            string bad;
+            VSymEnt* okp = nullptr;
+            const string firstName = name.substr(0, name.find('.'));
+            VSymEnt* const firstp
+                = m_statep->findDotted(nullptr, startp, firstName, bad, okp, !rooted, true);
+            const bool absolute = rooted || (firstp && firstp->parentp() == m_statep->rootEntp());
+            VSymEnt* const endp
+                = m_statep->findDotted(nullptr, startp, name, bad, okp, !rooted, true);
+            if (endp
+                && (VN_IS(endp->nodep(), Cell) || VN_IS(endp->nodep(), NodeModule)
+                    || VN_IS(endp->nodep(), GenBlock) || VN_IS(endp->nodep(), NodeBlock)
+                    || VN_IS(endp->nodep(), NodeFTask))) {
+                collectAssertTargets(endp->nodep(), assertionInstance(endp, absolute), levels,
+                                     targets);
+                continue;
+            }
+            const size_t dot = name.rfind('.');
+            const string array = dot == string::npos ? name : name.substr(dot + 1);
+            VSymEnt* parentp = dot == string::npos
+                                   ? startp
+                                   : m_statep->findDotted(nullptr, startp, name.substr(0, dot),
+                                                          bad, okp, !rooted, true);
+            const string prefix = array + "__BRA__";
+            bool found = false;
+            for (; parentp && !found;
+                 parentp = dot == string::npos ? parentp->fallbackp() : nullptr) {
+                const auto& names = parentp->idNameMap();
+                for (auto it = names.lower_bound(prefix);
+                     it != names.end() && VString::startsWith(it->first, prefix); ++it) {
+                    VSymEnt* const elemp = it->second;
+                    if (!VN_IS(elemp->nodep(), Cell)) continue;
+                    collectAssertTargets(elemp->nodep(), assertionInstance(elemp, absolute),
+                                         levels, targets);
+                    found = true;
+                }
+            }
+            if (!found) return;
+        }
+        nodep->targets(std::move(targets));
     }
     void visit(AstGenBlock* nodep) override {
         LINKDOT_VISIT_START();

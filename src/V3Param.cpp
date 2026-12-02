@@ -3998,6 +3998,16 @@ class ParamVisitor final : public VNVisitor {
         nodep->replaceWith(nodep->refp()->unlinkFrBack());
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
+    void visit(AstAssertCtl* nodep) override {
+        iterateChildren(nodep);
+        if (!nodep->hasScopeItems() || !nodep->levelp()) return;
+        // Resolve the depth and any instance indices before hierarchy linking.
+        for (AstNode* argp = nodep->levelp(); argp;) {
+            AstNode* const nextp = argp->nextp();
+            V3Const::constifyParamsNoWarnEdit(argp);
+            argp = nextp;
+        }
+    }
     void visit(AstCellArrayRef* nodep) override {
         // Multi-dim iface arrays chain multiple selps via nextp(); constify each in place.
         for (AstNode* const sp : nodep->selpList()) { V3Const::constifyParamsEdit(sp); }

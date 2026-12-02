@@ -260,19 +260,6 @@ static AstNodeExpr* sampledConjunction(FileLine* flp, const std::vector<AstNodeE
     return resultp;
 }
 
-static const char* assertPassOnQuery(bool vacuous) {
-    static constexpr const char* queries[2]
-        = {"ASSERT_CTL_PASS_ON_NONVACUOUS", "ASSERT_CTL_PASS_ON_VACUOUS"};
-    return queries[vacuous];
-}
-
-static AstNodeExpr* assertOnCond(FileLine* flp, VAssertType type,
-                                 VAssertDirectiveType directiveType) {
-    if (!v3Global.opt.assertOn()) { return new AstConst{flp, AstConst::BitFalse{}}; }
-    return new AstCExpr{flp, AstCExpr::Pure{},
-                        V3AssertCommon::assertCtlGetCall("ASSERT_CTL_ON", type, directiveType), 1};
-}
-
 static AstNodeExpr* assertKillGet(FileLine* flp, VAssertType type,
                                   VAssertDirectiveType directiveType) {
     return new AstCExpr{flp, AstCExpr::Pure{},
@@ -280,50 +267,19 @@ static AstNodeExpr* assertKillGet(FileLine* flp, VAssertType type,
                         32};
 }
 
-static string assertActionControlPrefix(VAssertDirectiveType directiveType) {
-    const int controlled = !!(static_cast<int>(directiveType)
-                              & (static_cast<int>(VAssertDirectiveType::ASSERT)
-                                 | static_cast<int>(VAssertDirectiveType::COVER)
-                                 | static_cast<int>(VAssertDirectiveType::ASSUME)));
-    const int checkRuntime = controlled & static_cast<int>(v3Global.opt.assertOn());
-    return "("s + std::to_string(controlled ^ 1) + " || ("s + std::to_string(checkRuntime)
-           + " && "s;
-}
-
-static AstNodeExpr* assertPassOnCond(FileLine* flp, VAssertType type,
-                                     VAssertDirectiveType directiveType, bool vacuous) {
-    return new AstCExpr{
-        flp, AstCExpr::Pure{},
-        assertActionControlPrefix(directiveType)
-            + V3AssertCommon::assertCtlGetCall(assertPassOnQuery(vacuous), type, directiveType)
-            + "))"s,
-        1};
-}
-
-static AstNodeExpr* assertFailOnCond(FileLine* flp, VAssertType type,
-                                     VAssertDirectiveType directiveType) {
-    return new AstCExpr{
-        flp, AstCExpr::Pure{},
-        assertActionControlPrefix(directiveType)
-            + V3AssertCommon::assertCtlGetCall("ASSERT_CTL_FAIL_ON", type, directiveType) + "))"s,
-        1};
-}
-
-static AstIf* newPassOnIf(FileLine* flp, AstNodeExpr* firep, AstNodeStmt* bodyp, VAssertType type,
-                          VAssertDirectiveType directiveType, bool vacuous) {
-    AstNodeExpr* const condp
-        = new AstLogAnd{flp, firep, assertPassOnCond(flp, type, directiveType, vacuous)};
-    AstIf* const ifp = new AstIf{flp, condp, bodyp};
+static AstIf* newPassOnIf(FileLine* flp, AstNodeExpr* firep, AstNodeStmt* bodyp,
+                          AstNodeCoverOrAssert* assertp, bool vacuous) {
+    AstNodeExpr* const enabledp = V3AssertCommon::actionOnCond(
+        assertp, vacuous ? VAssertAction::VACUOUS : VAssertAction::NONVACUOUS);
+    AstIf* const ifp = new AstIf{flp, new AstLogAnd{flp, firep, enabledp}, bodyp};
     ifp->isBoundsCheck(true);
     ifp->user1(true);
     return ifp;
 }
 
-static AstNodeStmt* newIfAssertFailOn(AstNodeStmt* bodyp, VAssertDirectiveType directiveType,
-                                      VAssertType type) {
-    FileLine* const flp = bodyp->fileline();
-    AstNodeExpr* const condp = assertFailOnCond(flp, type, directiveType);
-    AstIf* const ifp = new AstIf{flp, condp, bodyp};
+static AstNodeStmt* newIfAssertFailOn(AstNodeStmt* bodyp, AstNodeCoverOrAssert* assertp) {
+    AstIf* const ifp = new AstIf{
+        bodyp->fileline(), V3AssertCommon::actionOnCond(assertp, VAssertAction::FAIL), bodyp};
     ifp->isBoundsCheck(true);
     ifp->user1(true);
     return ifp;
@@ -1806,6 +1762,9 @@ class SvaNfaLowering final {
     size_t m_statDelayRingEdgeVisits = 0;  // Delay-ring incoming edges visited
     size_t m_statLinkEdgeVisits = 0;  // Incoming edges visited while resolving Links
 
+    // State registers whose contents belong to an earlier scoped kill generation.
+    std::unordered_map<AstVar*, AstVar*> m_scopedStateValidity;
+
     // Per-lowering shared context (passed to phase sub-functions)
     // Per-vertex lowering state is stored in SvaVertexData and accessed via
     // V3GraphVertex::userp() (see SvaStateVertex::datap()).
@@ -1816,7 +1775,8 @@ class SvaNfaLowering final {
         AstNodeExpr* matchCondp;  // Final boolean match condition (may be nullptr)
         VAssertType assertType;  // Assertion type for control tasks
         VAssertDirectiveType directiveType;  // Directive type for control tasks
-        AstVar* killVarp;  // Last observed kill generation
+        AstVar* scopedValidp;  // State belongs to the current scoped Kill generation
+        AstVar* killVarp;  // Last observed global kill generation
         SvaGraph& graph;  // NFA graph
     };
 
@@ -1964,8 +1924,23 @@ class SvaNfaLowering final {
     // false again when it runs, and the update block must not run on that edge, as it
     // would advance the attempts as if the clock had ticked. Blocks that hold no attempt
     // state, such as the $assertkill acknowledge in emitKillAckNba, do not go through here.
-    // Callers pass a null clearp when the disable cannot rise between clock events.
+    // Scoped Kill also uses the clear list for any state that retains its value across edges.
     void addStateAlways(LowerCtx& c, AstNodeStmt* bodyp, AstNodeStmt* clearp) {
+        if (c.scopedValidp) {
+            UASSERT_OBJ(clearp, bodyp, "Scoped assertion state needs reset assignments");
+            for (AstNodeStmt* const stmtp : VNList<AstNodeStmt>{clearp}) {
+                AstVar* const varp = VN_AS(VN_AS(stmtp, AssignDly)->lhsp(), VarRef)->varp();
+                m_scopedStateValidity.emplace(varp, c.scopedValidp);
+            }
+            // Clear fields that could otherwise retain stale values when the update is
+            // conditional.
+            AstNodeStmt* const resetp = new AstIf{
+                c.flp, new AstLogNot{c.flp, new AstVarRef{c.flp, c.scopedValidp, VAccess::READ}},
+                isAsyncDisable(c.disableExprp) ? clearp->cloneTree(true) : clearp};
+            if (!isAsyncDisable(c.disableExprp)) clearp = nullptr;
+            resetp->addNext(bodyp);
+            bodyp = resetp;
+        }
         m_modp->addStmtsp(
             newAssertAlways(c.flp, VAlwaysKwd::ALWAYS, c.senTreep->cloneTree(false), bodyp));
         if (!clearp) return;
@@ -1991,7 +1966,7 @@ class SvaNfaLowering final {
     // Phase 2: State register NBA always block. Each clocked-edge target
     // latches the OR of its incoming contributions.
     void emitStateRegisterNba(LowerCtx& c) {
-        const bool asyncDisable = isAsyncDisable(c.disableExprp);
+        const bool needsClear = c.scopedValidp || isAsyncDisable(c.disableExprp);
         AstNodeStmt* bodyp = nullptr;
         AstNodeStmt* clearp = nullptr;
         for (const V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
@@ -2012,7 +1987,7 @@ class SvaNfaLowering final {
             AstAssignDly* const assignp = new AstAssignDly{
                 c.flp, new AstVarRef{c.flp, vtxp->datap()->stateVarp, VAccess::WRITE}, nextStatep};
             bodyp = AstNode::addNextNull(bodyp, assignp);
-            if (asyncDisable) {
+            if (needsClear) {
                 clearp = AstNode::addNextNull(
                     clearp,
                     new AstAssignDly{
@@ -2025,7 +2000,7 @@ class SvaNfaLowering final {
 
     // Phase 2b: In-place ring storage and registered ring metadata.
     void emitDelayRingUpdates(LowerCtx& c) {
-        const bool asyncDisable = isAsyncDisable(c.disableExprp);
+        const bool needsClear = c.scopedValidp || isAsyncDisable(c.disableExprp);
         for (V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
             SvaStateVertex* const vtxp = static_cast<SvaStateVertex*>(&vtxr);
             if (!vtxp->datap()->delayRingVarp) continue;
@@ -2147,14 +2122,14 @@ class SvaNfaLowering final {
                                                   newTypedConstp(c.flp, idxp->dtypep(), 0)});
             updateBodyp = new AstIf{c.flp, clearCondp, clearCountp, updateBodyp};
 
-            addStateAlways(c, updateBodyp, asyncDisable ? clearCountp->cloneTree(true) : nullptr);
+            addStateAlways(c, updateBodyp, needsClear ? clearCountp->cloneTree(true) : nullptr);
         }
     }
 
     // Phase 2c: SAnd combiner done-latch always block.
     // NBA semantics ensure doneL/doneR read pre-update values (IEEE 16.9.5).
     void emitAndCombinerDoneLatchNba(LowerCtx& c) {
-        const bool asyncDisable = isAsyncDisable(c.disableExprp);
+        const bool needsClear = c.scopedValidp || isAsyncDisable(c.disableExprp);
         for (const V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
             const SvaStateVertex* const avp = static_cast<const SvaStateVertex*>(&vtxr);
             if (!avp->datap()->doneLVarp) continue;
@@ -2202,7 +2177,7 @@ class SvaNfaLowering final {
                 clearCondp = orExprs(c.flp, clearCondp, c.disableExprp->cloneTreePure(false));
             }
             AstIf* const topp = new AstIf{c.flp, clearCondp, clearLp, setLIfp};
-            addStateAlways(c, topp, asyncDisable ? clearLp->cloneTree(true) : nullptr);
+            addStateAlways(c, topp, needsClear ? clearLp->cloneTree(true) : nullptr);
         }
     }
 
@@ -2651,6 +2626,25 @@ public:
         V3Stats::addStatSum("Assertions, NFA link edge visits", m_statLinkEdgeVisits);
     }
 
+    // State, match/action conditions, and final checks all read zero for killed attempts.
+    void gateScopedStateReads() {
+        if (m_scopedStateValidity.empty()) return;
+        std::vector<std::pair<AstVarRef*, AstVar*>> reads;
+        m_modp->foreach([&](AstVarRef* refp) {
+            if (!refp->access().isReadOnly()) return;
+            const auto it = m_scopedStateValidity.find(refp->varp());
+            if (it != m_scopedStateValidity.end()) reads.emplace_back(refp, it->second);
+        });
+        for (const auto& read : reads) {
+            AstVarRef* const refp = read.first;
+            FileLine* const flp = refp->fileline();
+            VNRelinker relink;
+            refp->unlinkFrBack(&relink);
+            relink.relink(new AstCond{flp, new AstVarRef{flp, read.second, VAccess::READ}, refp,
+                                      newTypedConstp(flp, refp->dtypep(), 0)});
+        }
+    }
+
     // Lower NFA graph to synthesizable AstAlways blocks and raw result signals.
     // Links are combinational; Edges are registered (NBA).
     SignalSet lower(AstNodeCoverOrAssert* const assertp, SvaGraph& graph,
@@ -2805,14 +2799,33 @@ public:
             vtx[i]->datap()->stateVarp = varp;
         }
 
+        // IEEE 1800-2023 20.11: Kill invalidates existing attempts immediately, even
+        // if On and a new sampling edge occur in the same time slot.
+        AstVar* scopedValidp = nullptr;
+        if (AstVar* const scopedKillp = assertp->scopedKillp()) {
+            AstVar* const seenp
+                = new AstVar{flp, VVarType::MODULETEMP, baseName + "__scopedKill", m_u32DTypep};
+            scopedValidp = new AstVar{flp, VVarType::MODULETEMP, baseName + "__scopedValid",
+                                      m_modp->findBitDType()};
+            m_modp->addStmtsp(seenp);
+            m_modp->addStmtsp(scopedValidp);
+            m_modp->addStmtsp(newAssertAlways(
+                flp, VAlwaysKwd::ALWAYS_COMB, nullptr,
+                new AstAssign{flp, new AstVarRef{flp, scopedValidp, VAccess::WRITE},
+                              new AstEq{flp, new AstVarRef{flp, seenp, VAccess::READ},
+                                        new AstVarRef{flp, scopedKillp, VAccess::READ}}}));
+            m_modp->addStmtsp(
+                newAssertAlways(flp, VAlwaysKwd::ALWAYS, senTreep->cloneTree(false),
+                                new AstAssignDly{flp, new AstVarRef{flp, seenp, VAccess::WRITE},
+                                                 new AstVarRef{flp, scopedKillp, VAccess::READ}}));
+        }
         // Build lowering context for phase sub-functions.
-        LowerCtx c{flp,        senTreep,      disableExprp, matchCondp,
-                   assertType, directiveType, killVarp,     graph};
+        LowerCtx c{flp,           senTreep,     disableExprp, matchCondp, assertType,
+                   directiveType, scopedValidp, killVarp,     graph};
 
         // Phase 1: Resolve combinational Links.
-        AstNodeExpr* const triggerExprp
-            = isSeqEvent ? new AstConst{flp, AstConst::BitTrue{}}
-                         : assertOnCond(flp, assertp->userType(), assertp->directive());
+        AstNodeExpr* const triggerExprp = isSeqEvent ? new AstConst{flp, AstConst::BitTrue{}}
+                                                     : V3AssertCommon::assertionOnCond(assertp);
         resolveLinks(c, triggerExprp, countMatches);
         VL_DO_DANGLING(triggerExprp->deleteTree(), triggerExprp);
 
@@ -2866,7 +2879,10 @@ public:
                 firep = dispp;
                 if (v3Global.opt.stopFail()) firep->addNext(new AstStop{flp, false});
             }
-            m_modp->addStmtsp(new AstFinal{flp, new AstIf{flp, condp, firep}});
+            AstNodeExpr* const enabledp
+                = V3AssertCommon::actionOnCond(assertp, VAssertAction::FAIL);
+            m_modp->addStmtsp(
+                new AstFinal{flp, new AstIf{flp, new AstLogAnd{flp, condp, enabledp}, firep}});
         }
 
         // Clear userp on every vertex before vertexData is destroyed.
@@ -2989,15 +3005,15 @@ class AssertNfaVisitor final : public VNVisitor {
         AstNodeStmt* splitsp = nullptr;
 
         if (!parts.isFollowedBy) {
-            AstNodeExpr* const vacuousp = new AstLogNot{flp, sampledClone(parts.triggerExprp)};
+            AstNodeExpr* const vacuousp
+                = new AstLogAnd{flp, V3AssertCommon::assertionOnCond(assertp),
+                                new AstLogNot{flp, sampledClone(parts.triggerExprp)}};
             AstNodeStmt* const vacuousBodyp = passsp->cloneTree(false);
-            splitsp = newPassOnIf(flp, vacuousp, vacuousBodyp, assertp->userType(),
-                                  assertp->directive(), /*vacuous=*/true);
+            splitsp = newPassOnIf(flp, vacuousp, vacuousBodyp, assertp, /*vacuous=*/true);
         }
 
-        AstIf* const nonvacuousp
-            = newPassOnIf(flp, nonvacuousMatchp, passsp, assertp->userType(), assertp->directive(),
-                          /*vacuous=*/false);
+        AstIf* const nonvacuousp = newPassOnIf(flp, nonvacuousMatchp, passsp, assertp,
+                                               /*vacuous=*/false);
         splitsp = AstNode::addNextNull<AstNodeStmt>(splitsp, nonvacuousp);
         assertp->addPasssp(splitsp);
     }
@@ -3091,8 +3107,7 @@ class AssertNfaVisitor final : public VNVisitor {
                 flp, replayLoopp,
                 new AstGt{flp, new AstVarRef{flp, remainingFailCountVarp, VAccess::READ},
                           newTypedConstp(flp, remainingFailCountVarp->dtypep(), 1)}});
-            replayLoopp->addStmtsp(newIfAssertFailOn(failsp->cloneTree(true), assertp->directive(),
-                                                     assertp->userType()));
+            replayLoopp->addStmtsp(newIfAssertFailOn(failsp->cloneTree(true), assertp));
             AstSub* const decrementedFailCountp
                 = new AstSub{flp, new AstVarRef{flp, remainingFailCountVarp, VAccess::READ},
                              newTypedConstp(flp, remainingFailCountVarp->dtypep(), 1)};
@@ -3423,6 +3438,7 @@ class AssertNfaVisitor final : public VNVisitor {
         SvaNfaLowering lowering{nodep};
         m_loweringp = &lowering;
         iterateChildren(nodep);
+        lowering.gateScopedStateReads();
     }
     void visit(AstClocking* nodep) override {
         if (nodep->isDefault() && !m_defaultClockingp) m_defaultClockingp = nodep;

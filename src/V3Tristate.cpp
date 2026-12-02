@@ -521,6 +521,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     };
     std::map<AstVar*, HierRead> m_hierReads;
     std::unordered_set<AstVar*> m_observedDrive;  // Nets whose floating bits reach an observer
+    std::unordered_map<AstVar*, AstVar*> m_snapshotMasks;  // Per-invocation saved drive masks
     std::unordered_map<AstVar*, AstVar*> m_aliasMasks;  // Shared mask for observed net aliases
     struct ParentSense final {
         AstNodeExpr* actualp;  // Packed parent actual in the child's bit order
@@ -1637,6 +1638,13 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (AstNodeExpr* const enp = arrayReadEnablep(selp)) return enp;
         }
         if (AstVarRef* const varrefp = VN_CAST(nodep, VarRef)) {
+            // Reading a two-state variable always contributes a driven bit, including
+            // automatic subroutine arguments that have no persistent enable signal.
+            if (!canHoldZ(varrefp->varp())) return newAllZerosOrOnes(nodep, true);
+            const auto snapshot = m_snapshotMasks.find(varrefp->varp());
+            if (snapshot != m_snapshotMasks.end()) {
+                return new AstVarRef{nodep->fileline(), snapshot->second, VAccess::READ};
+            }
             const auto it = m_aliasMasks.find(varrefp->varp());
             if (it != m_aliasMasks.end()) {
                 return new AstVarRef{nodep->fileline(), it->second, VAccess::READ};
@@ -3255,8 +3263,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                                 || varp->varType() == VVarType::VAR)) {
                             // Inout reads already carry the full resolved parent enable.
                             if (!varp->declDirection().isInout()) m_tgraph.forwardRead(refp);
-                            // Only propagate a parent enable if an actual can supply Z.
-                            if (varp->isInput() && !m_modp->isTop() && !m_provenDriven.count(varp)
+                            // Only module ports can import a parent drive enable. A subroutine
+                            // formal also has input direction, but has no corresponding port mask.
+                            if (varp->isInput() && !varp->isFuncLocal() && !m_modp->isTop()
+                                && !m_provenDriven.count(varp)
                                 && !m_unusedInputReads.count(refp)) {
                                 m_tgraph.setTristate(refp);
                             }
@@ -3400,61 +3410,12 @@ class TristateVisitor final : public TristateBaseVisitor {
     // Deassign changes the mode of the procedural driver without contributing a new value.
     void visit(AstDeassign*) override {}
 
-    AstNodeExpr* eventDriveEnablep(AstNodeExpr* exprp) {
-        FileLine* const fl = exprp->fileline();
-        if (AstArraySel* const selp = VN_CAST(exprp, ArraySel)) { return arrayReadEnablep(selp); }
-        if (AstVarXRef* const refp = VN_CAST(exprp, VarXRef)) {
-            return m_hierReads.count(refp->varp()) ? hierReadEnablep(refp) : nullptr;
-        }
-        if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
-            AstVar* const varp = refp->varp();
-            if (!m_tgraph.isTristate(varp)) return nullptr;
-            const AstNodeDType* const dtp = varp->dtypep()->skipRefp();
-            if (!dtp->isFourstate() && !dtp->mimicsFourstate()) return nullptr;
-            AstVarRef* const enp = newEnVarRefp(refp);
-            return readEnableWithPulls(varp, enp);
-        } else if (AstSel* const selp = VN_CAST(exprp, Sel)) {
-            if (!selp->lsbp()->isPure()) return nullptr;
-            if (AstNodeExpr* const enp = eventDriveEnablep(selp->fromp())) {
-                return new AstSel{fl, enp, selp->lsbp()->cloneTree(false), selp->widthConst()};
-            }
-        } else if (VN_IS(exprp, Extend) || VN_IS(exprp, ExtendS)) {
-            if (AstNodeExpr* const enp = eventDriveEnablep(VN_AS(exprp, NodeUniop)->lhsp())) {
-                if (VN_IS(exprp, ExtendS)) return new AstExtendS{fl, enp, exprp->width()};
-                // Zero extension inserts known bits regardless of the source enable.
-                return new AstNot{fl, new AstExtend{fl, new AstNot{fl, enp}, exprp->width()}};
-            }
-        } else if (AstConcat* const concatp = VN_CAST(exprp, Concat)) {
-            AstNodeExpr* const lhsEnp = eventDriveEnablep(concatp->lhsp());
-            AstNodeExpr* const rhsEnp = eventDriveEnablep(concatp->rhsp());
-            if (lhsEnp || rhsEnp) {
-                return new AstConcat{fl,
-                                     lhsEnp ? lhsEnp : newAllZerosOrOnes(concatp->lhsp(), true),
-                                     rhsEnp ? rhsEnp : newAllZerosOrOnes(concatp->rhsp(), true)};
-            }
-        } else if (AstReplicate* const repp = VN_CAST(exprp, Replicate)) {
-            if (AstNodeExpr* const enp = eventDriveEnablep(repp->srcp())) {
-                return new AstReplicate{fl, enp, repp->countp()->cloneTreePure(false)};
-            }
-        } else if (AstCond* const condp = VN_CAST(exprp, Cond)) {
-            if (!condp->condp()->isPure()) return nullptr;
-            AstNodeExpr* const thenp = eventDriveEnablep(condp->thenp());
-            AstNodeExpr* const elsep = eventDriveEnablep(condp->elsep());
-            if (thenp || elsep) {
-                return new AstCond{fl, condp->condp()->cloneTree(false),
-                                   thenp ? thenp : newAllZerosOrOnes(condp->thenp(), true),
-                                   elsep ? elsep : newAllZerosOrOnes(condp->elsep(), true)};
-            }
-        }
-        return nullptr;
-    }
-
     void visit(AstSenItem* nodep) override {
         iterateChildren(nodep);
         AstNodeExpr* const valuep = nodep->sensp();
         if (!m_graphing && nodep->edgeType() == VEdgeType::ET_CHANGED && valuep
             && valuep->dtypep()->skipRefp()->isIntegralOrPacked() && valuep->isPure()) {
-            if (AstNodeExpr* const enp = eventDriveEnablep(valuep)) {
+            if (AstNodeExpr* const enp = comparisonDriverEnablep(valuep, DriveUse::EVENT)) {
                 // A resolved zero and high impedance have the same two-state data bits.
                 // Include the resolved drive mask when observing a value change.
                 nodep->sensp(new AstConcat{nodep->fileline(), enp, valuep->unlinkFrBack()});
@@ -3642,41 +3603,56 @@ class TristateVisitor final : public TristateBaseVisitor {
         return readEnableWithPulls(
             varp, new AstVarRef{varp->fileline(), localReadEnablep(varp), VAccess::READ});
     }
+    enum class DriveUse : uint8_t { COMPARISON, SNAPSHOT, EVENT };
+
     // Return the per-bit drive mask of a reference or a wiring expression.
     // A null result leaves the expression's existing two-state lowering in place.
-    AstNodeExpr* comparisonDriverEnablep(AstNodeExpr* exprp) {
+    AstNodeExpr* comparisonDriverEnablep(AstNodeExpr* exprp, DriveUse use = DriveUse::COMPARISON) {
         if (!exprp) return nullptr;
         FileLine* const fl = exprp->fileline();
+        if (use == DriveUse::SNAPSHOT) {
+            if (VN_IS(exprp, CReset) || V3Tristate::isDrivenResult(exprp))
+                return newAllZerosOrOnes(exprp, true);
+            if (VN_IS(exprp, Const) || VN_IS(exprp, NodeVarRef)) {
+                return getEnExprBasedOnOriginalp(exprp);
+            }
+        }
+        if (use == DriveUse::EVENT && canHoldZ(exprp)) {
+            if (AstArraySel* const selp = VN_CAST(exprp, ArraySel)) return arrayReadEnablep(selp);
+            if (AstVarXRef* const refp = VN_CAST(exprp, VarXRef)) {
+                return m_hierReads.count(refp->varp()) ? hierReadEnablep(refp) : nullptr;
+            }
+        }
         if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
             if (canHoldZ(refp->varp())) return comparisonNetEnablep(refp->varp());
         } else if (AstSel* const selp = VN_CAST(exprp, Sel)) {
             if (!selp->lsbp()->isPure()) return nullptr;
-            if (AstNodeExpr* const enp = comparisonDriverEnablep(selp->fromp())) {
+            if (AstNodeExpr* const enp = comparisonDriverEnablep(selp->fromp(), use)) {
                 return new AstSel{fl, enp, selp->lsbp()->cloneTree(false), selp->widthConst()};
             }
         } else if (VN_IS(exprp, Extend) || VN_IS(exprp, ExtendS)) {
             if (AstNodeExpr* const enp
-                = comparisonDriverEnablep(VN_AS(exprp, NodeUniop)->lhsp())) {
+                = comparisonDriverEnablep(VN_AS(exprp, NodeUniop)->lhsp(), use)) {
                 if (VN_IS(exprp, ExtendS)) return new AstExtendS{fl, enp, exprp->width()};
                 // Zero extension inserts known bits regardless of the source enable.
                 return new AstNot{fl, new AstExtend{fl, new AstNot{fl, enp}, exprp->width()}};
             }
         } else if (AstConcat* const concatp = VN_CAST(exprp, Concat)) {
-            AstNodeExpr* const lhsEnp = comparisonDriverEnablep(concatp->lhsp());
-            AstNodeExpr* const rhsEnp = comparisonDriverEnablep(concatp->rhsp());
+            AstNodeExpr* const lhsEnp = comparisonDriverEnablep(concatp->lhsp(), use);
+            AstNodeExpr* const rhsEnp = comparisonDriverEnablep(concatp->rhsp(), use);
             if (lhsEnp || rhsEnp) {
                 return new AstConcat{fl,
                                      lhsEnp ? lhsEnp : newAllZerosOrOnes(concatp->lhsp(), true),
                                      rhsEnp ? rhsEnp : newAllZerosOrOnes(concatp->rhsp(), true)};
             }
         } else if (AstReplicate* const repp = VN_CAST(exprp, Replicate)) {
-            if (AstNodeExpr* const enp = comparisonDriverEnablep(repp->srcp())) {
+            if (AstNodeExpr* const enp = comparisonDriverEnablep(repp->srcp(), use)) {
                 return new AstReplicate{fl, enp, repp->countp()->cloneTreePure(false)};
             }
         } else if (AstCond* const condp = VN_CAST(exprp, Cond)) {
             if (!condp->condp()->isPure()) return nullptr;
-            AstNodeExpr* const thenp = comparisonDriverEnablep(condp->thenp());
-            AstNodeExpr* const elsep = comparisonDriverEnablep(condp->elsep());
+            AstNodeExpr* const thenp = comparisonDriverEnablep(condp->thenp(), use);
+            AstNodeExpr* const elsep = comparisonDriverEnablep(condp->elsep(), use);
             if (thenp || elsep) {
                 return new AstCond{fl, condp->condp()->cloneTree(false),
                                    thenp ? thenp : newAllZerosOrOnes(condp->thenp(), true),
@@ -4700,18 +4676,132 @@ class TristateVisitor final : public TristateBaseVisitor {
     void visit(AstClass* nodep) override {
         // don't deal with classes
     }
-    static bool isModuleNetCaseOperand(AstNodeExpr* exprp) {
+    // Subroutines can read module drive masks at the point of use.  Only wiring
+    // expressions with available masks can be lowered before subroutine inlining.
+    bool hasSubroutineCaseEnable(AstNodeExpr* exprp) const {
         if (const AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef)) {
-            return refp->varp()->isNet() && VN_IS(refp->varp()->aboveLoopp(), NodeModule);
+            const AstVar* const varp = refp->varp();
+            return VN_IS(varp->aboveLoopp(), NodeModule) || !canHoldZ(varp)
+                   || m_snapshotMasks.count(refp->varp());
         }
-        if (AstSel* const selp = VN_CAST(exprp, Sel)) return isModuleNetCaseOperand(selp->fromp());
-        if (AstConcat* const cp = VN_CAST(exprp, Concat)) {
-            return isModuleNetCaseOperand(cp->lhsp()) && isModuleNetCaseOperand(cp->rhsp());
+        if (AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
+            const AstNodeVarRef* const basep = arrayBasep(selp);
+            return basep && m_resolvedArrays.count(basep->varp())
+                   && selp->dtypep()->skipRefp()->isIntegralOrPacked();
+        }
+        if (AstSel* const selp = VN_CAST(exprp, Sel)) {
+            return hasSubroutineCaseEnable(selp->fromp());
+        }
+        if (AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+            return hasSubroutineCaseEnable(concatp->lhsp())
+                   && hasSubroutineCaseEnable(concatp->rhsp());
         }
         if (AstExtend* const extp = VN_CAST(exprp, Extend)) {
-            return isModuleNetCaseOperand(extp->lhsp());
+            return hasSubroutineCaseEnable(extp->lhsp());
         }
-        return VN_IS(exprp, Const);
+        return VN_IS(exprp, Const) || VN_IS(exprp, And) || VN_IS(exprp, Or) || VN_IS(exprp, LogAnd)
+               || VN_IS(exprp, LogOr);
+    }
+    static bool isSnapshotLocal(const AstVar* varp) {
+        return varp->lifetime().isAutomatic() && !varp->isIO() && !varp->isFuncReturn()
+               && varp->dtypep()->skipRefp()->isIntegralOrPacked() && canHoldZ(varp);
+    }
+
+    // Only the data operand of a packed selection carries the high-impedance state.
+    static AstVarRef* snapshotDestp(AstNodeExpr* exprp) {
+        while (AstSel* const selp = VN_CAST(exprp, Sel)) {
+            if (!selp->lsbp()->isPure()) return nullptr;
+            exprp = selp->fromp();
+        }
+        return VN_CAST(exprp, VarRef);
+    }
+
+    // A four-state local keeps the drive mask from the time of its assignment.
+    // Follow local copies backwards from comparisons, through blocking writes.
+    void prepareSnapshots(AstNodeFTask* taskp) {
+        std::vector<AstVar*> observed;
+        taskp->foreach([&](AstNodeBiop* cmpp) {
+            if (!VN_IS(cmpp, EqCase) && !VN_IS(cmpp, NeqCase)) return;
+            const AstConst* const cp = VN_CAST(cmpp->lhsp(), Const);
+            if (!cp || !cp->num().hasZ()) return;
+            forEachDriveOperand(cmpp->rhsp(), [&](AstNodeExpr* operandp) {
+                if (const AstVarRef* const refp = VN_CAST(operandp, VarRef)) {
+                    if (isSnapshotLocal(refp->varp())) observed.push_back(refp->varp());
+                }
+            });
+        });
+        if (observed.empty()) return;
+        std::unordered_map<AstVar*, std::vector<AstAssign*>> stores;
+        std::unordered_set<AstVar*> unavailable;
+        taskp->foreach([&](AstVarRef* refp) {
+            AstVar* const varp = refp->varp();
+            if (!refp->access().isWriteOrRW() || !isSnapshotLocal(varp)) return;
+            AstNode* parentp = refp->aboveLoopp();
+            while (VN_IS(parentp, Sel)) parentp = parentp->aboveLoopp();
+            AstAssign* const assignp = VN_CAST(parentp, Assign);
+            if (assignp && !assignp->timingControlp() && snapshotDestp(assignp->lhsp()) == refp
+                && (VN_IS(assignp->rhsp(), CReset) || assignp->rhsp()->isPure())) {
+                stores[varp].push_back(assignp);
+            } else {
+                unavailable.insert(varp);
+            }
+        });
+        std::unordered_set<AstVar*> visited;
+        std::unordered_map<AstVar*, std::vector<AstVar*>> users;
+        for (size_t i = 0; i < observed.size(); ++i) {
+            AstVar* const varp = observed[i];
+            if (!visited.insert(varp).second || unavailable.count(varp)) continue;
+            const auto writes = stores.find(varp);
+            if (writes == stores.end()) {
+                unavailable.insert(varp);
+                continue;
+            }
+            for (AstAssign* const assignp : writes->second) {
+                forEachDriveOperand(assignp->rhsp(), [&](AstNodeExpr* operandp) {
+                    if (const AstVarRef* const refp = VN_CAST(operandp, VarRef)) {
+                        if (isSnapshotLocal(refp->varp())) {
+                            users[refp->varp()].push_back(varp);
+                            observed.push_back(refp->varp());
+                            return;
+                        }
+                    }
+                    if (!VN_IS(operandp, CReset) && !V3Tristate::isDrivenResult(operandp)
+                        && !hasSubroutineCaseEnable(operandp))
+                        unavailable.insert(varp);
+                });
+                // Keep the accepted wiring forms in sync with comparisonDriverEnablep.
+                if (assignp->rhsp()->exists([](const AstNodeExpr* ep) {
+                        return VN_IS(ep, StreamL) || VN_IS(ep, StreamR) || VN_IS(ep, ExprStmt);
+                    }))
+                    unavailable.insert(varp);
+            }
+        }
+        std::vector<AstVar*> rejected{unavailable.begin(), unavailable.end()};
+        for (size_t i = 0; i < rejected.size(); ++i) {
+            for (AstVar* const userp : users[rejected[i]]) {
+                if (unavailable.insert(userp).second) rejected.push_back(userp);
+            }
+        }
+        taskp->foreach([&](AstVar* varp) {
+            if (!visited.count(varp) || unavailable.count(varp)) return;
+            FileLine* const fl = varp->fileline();
+            AstVar* const maskp = new AstVar{fl, VVarType::BLOCKTEMP, varp->name() + "__VsampleEn",
+                                             varp->dtypep()};
+            maskp->lifetime(varp->lifetime());
+            maskp->funcLocal(true);
+            varp->addNextHere(maskp);
+            m_snapshotMasks.emplace(varp, maskp);
+            for (AstAssign* const assignp : stores.at(varp)) {
+                forEachDriveOperand(assignp->rhsp(), [&](AstNodeExpr* ep) {
+                    if (const AstVarRef* const rp = VN_CAST(ep, VarRef)) {
+                        AstVar* const srcp = rp->varp();
+                        if (srcp->isNet() && !srcp->isIO() && !m_aliasMasks.count(srcp)) {
+                            m_tgraph.setTristate(srcp);
+                        }
+                    }
+                });
+            }
+        });
     }
 
     void visit(AstNodeFTask* nodep) override {
@@ -4729,26 +4819,57 @@ class TristateVisitor final : public TristateBaseVisitor {
             for (AstNodeStmt* const stmtp : stmts) iterate(stmtp);
         }
         if (m_graphing) {
+            prepareSnapshots(nodep);
             nodep->foreach([&](AstIf* ifp) { m_booleanConditions.emplace_back(ifp, nodep); });
         }
-        // A task write updates the interface variable and its mask before the task returns.
+        // Track stores to module variables before subroutine inlining. Locals and
+        // return values belong to the subroutine and do not have a module-level driver.
         VL_RESTORER(m_procedurep);
         m_procedurep = nodep;
         nodep->foreach([&](AstNodeAssign* assignp) {
             if (!VN_IS(assignp, Assign) && !VN_IS(assignp, AssignDly)) return;
+            if (!m_graphing) {
+                if (AstVarRef* const destp = snapshotDestp(assignp->lhsp())) {
+                    const auto mask = m_snapshotMasks.find(destp->varp());
+                    if (mask != m_snapshotMasks.end()) {
+                        AstNodeExpr* const enp
+                            = comparisonDriverEnablep(assignp->rhsp(), DriveUse::SNAPSHOT);
+                        UASSERT_OBJ(enp, assignp, "Missing drive mask for a local snapshot");
+                        const LhsProjection dest = newLhsProjection(assignp->lhsp(), destp, enp);
+                        dest.m_varrefp->varp(mask->second);
+                        dest.m_varrefp->name(mask->second->name());
+                        FileLine* const fl = assignp->fileline();
+                        if (VN_IS(assignp->rhsp(), CReset)) {
+                            assignp->addHereThisAsNext(new AstAssign{fl, dest.m_lhsp, enp});
+                        } else {
+                            // Read both right-hand sides before modifying the stored value or
+                            // mask.
+                            AstNodeExpr* const lhsp = assignp->lhsp()->unlinkFrBack();
+                            AstNodeExpr* const rhsp = assignp->rhsp()->unlinkFrBack();
+                            assignp->lhsp(new AstConcat{fl, dest.m_lhsp, lhsp});
+                            assignp->rhsp(new AstConcat{fl, enp, rhsp});
+                            assignp->dtypeFrom(assignp->rhsp());
+                        }
+                    }
+                }
+            }
             if (assignp->lhsp()->exists([&](AstNodeVarRef* refp) {
-                    return refp->access().isWriteOrRW() && isIfaceVariable(refp->varp())
-                           && canHoldZ(refp->varp());
+                    AstVar* const varp = refp->varp();
+                    const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+                    if (!refp->access().isWriteOrRW() || !canHoldZ(varp)) return false;
+                    if (isIfaceVariable(varp)) return true;
+                    return varp->aboveLoopp() == m_modp && !varp->isNet()
+                           && dtypep->isIntegralOrPacked() && !VN_IS(dtypep, NodeUOrStructDType);
                 })) {
                 iterate(assignp);
             }
         });
-        // A task reads the same resolved net as a comparison in the declaring module.
         nodep->foreach([&](AstNodeBiop* cmpp) {
             if (!VN_IS(cmpp, EqCase) && !VN_IS(cmpp, NeqCase)) return;
             const AstConst* const constp = VN_CAST(cmpp->lhsp(), Const);
+            // The mask can decide the comparison without evaluating its data.
             if (constp && constp->num().hasZ() && cmpp->rhsp()->isPure()
-                && isModuleNetCaseOperand(cmpp->rhsp())) {
+                && hasSubroutineCaseEnable(cmpp->rhsp())) {
                 iterate(cmpp);
             }
         });

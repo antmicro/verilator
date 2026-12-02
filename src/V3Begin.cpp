@@ -286,6 +286,9 @@ class BeginVisitor final : public VNVisitor {
                                                       new AstVarRef{flp, portp, VAccess::WRITE},
                                                       new AstVarRef{flp, nodep, VAccess::READ}});
                 }
+                // Only the cloned task port passes arguments. Its backing storage is a
+                // local variable in the enclosing module, even for an inout argument.
+                nodep->varType2Var();
             } else {
                 nodep->unlinkFrBack();
             }

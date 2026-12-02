@@ -2789,6 +2789,12 @@ public:
     bool libInoutEnable() const { return m_libInoutEnable; }
     void libInoutEnable(bool flag) { m_libInoutEnable = flag; }
     void varType(VVarType type) { m_varType = type; }
+    void varType2Var() {
+        m_varType = VVarType::VAR;
+        m_direction = VDirection::NONE;
+        m_declDirection = VDirection::NONE;
+        m_tristate = false;
+    }
     void varType2Out() {
         m_tristate = false;
         m_direction = VDirection::OUTPUT;

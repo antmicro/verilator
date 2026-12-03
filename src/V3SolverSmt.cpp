@@ -232,6 +232,7 @@ class ConstraintExprVisitor final : public VNVisitor {
 
     const RandomizeVarNames& m_varNames;  // Maps declarations to names used in solver expressions
 
+    const std::set<const AstFunc*>& m_hiddenFunctions;  // Base bodies with another implementation
     AstClass* const m_classp;  // Class being processed
     AstBegin* const m_inlineInitBlockp;  // Block to add write_var calls to
                                          // (may be null, then new() is used)
@@ -756,22 +757,146 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
     }
 
-    // Extract return expression from a simple function body, or nullptr if too complex.
-    // Uses foreach to walk all assigns regardless of body organization (JumpBlock nesting etc.).
-    // Takes the last assignment to the return variable -- the first is the initializer.
+    // Clone exprp with references to function locals replaced by their values
+    static AstNodeExpr* cloneSubstLocals(AstNodeExpr* exprp,
+                                         const std::map<const AstVar*, AstNodeExpr*>& values) {
+        AstNodeExpr* newp = exprp->cloneTreePure(false);
+        if (const AstVarRef* const refp = VN_CAST(newp, VarRef)) {
+            const auto it = values.find(refp->varp());
+            if (it == values.end()) return newp;
+            VL_DO_DANGLING(newp->deleteTree(), newp);
+            return it->second->cloneTreePure(false);
+        }
+        newp->foreach([&](AstVarRef* refp) {
+            const auto it = values.find(refp->varp());
+            if (it == values.end()) return;
+            refp->replaceWith(it->second->cloneTreePure(false));
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+        });
+        return newp;
+    }
+
+    // LinkJump expresses return as an assignment followed by a jump to the function exit.
+    // Work back from that exit, substituting assignments to automatic locals. Each arm of
+    // an if starts with the same continuation, so both early returns and fallthrough work.
+    static bool branchReturnExpr(AstNode* stmtp, AstVar* retp, AstJumpBlock* exitp,
+                                 AstNodeExpr*& resultp) {
+        const auto pure = [retp](AstNodeExpr* exprp) {
+            return !exprp->exists([retp](AstNode* nodep) {
+                if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+                    return refp->varp() != retp && !refp->varp()->isFuncLocal();
+                }
+                return !nodep->isPure() || VN_IS(nodep, NodeFTaskRef);
+            });
+        };
+        std::vector<AstNode*> stmts;
+        for (; stmtp; stmtp = stmtp->nextp()) stmts.push_back(stmtp);
+        for (auto it = stmts.rbegin(); it != stmts.rend(); ++it) {
+            AstNode* const nodep = *it;
+            if (const AstJumpGo* const jumpp = VN_CAST(nodep, JumpGo)) {
+                if (jumpp->blockp() != exitp) return false;
+                if (resultp) VL_DO_DANGLING(resultp->deleteTree(), resultp);
+                resultp = new AstVarRef{nodep->fileline(), retp, VAccess::READ};
+            } else if (AstAssign* const assignp = VN_CAST(nodep, Assign)) {
+                const AstVarRef* const refp = VN_CAST(assignp->lhsp(), VarRef);
+                if (!refp || (refp->varp() != retp && !refp->varp()->isFuncLocal())) return false;
+                if (VN_IS(assignp->rhsp(), CReset))
+                    continue;  // Unassigned reads are rejected below
+                if (!pure(assignp->rhsp())) return false;
+                if (resultp) {
+                    AstNodeExpr* const nextp
+                        = cloneSubstLocals(resultp, {{refp->varp(), assignp->rhsp()}});
+                    VL_DO_DANGLING(resultp->deleteTree(), resultp);
+                    resultp = nextp;
+                }
+            } else if (AstIf* const ifp = VN_CAST(nodep, If)) {
+                if (!pure(ifp->condp())) return false;
+                AstNodeExpr* thenp = resultp ? resultp->cloneTreePure(false) : nullptr;
+                if (!branchReturnExpr(ifp->thensp(), retp, exitp, thenp)
+                    || !branchReturnExpr(ifp->elsesp(), retp, exitp, resultp) || !thenp
+                    || !resultp) {
+                    if (thenp) VL_DO_DANGLING(thenp->deleteTree(), thenp);
+                    return false;
+                }
+                resultp = new AstCond{ifp->fileline(), ifp->condp()->cloneTreePure(false), thenp,
+                                      resultp};
+                resultp->dtypeFrom(retp);
+            } else if (AstBegin* const beginp = VN_CAST(nodep, Begin)) {
+                if (beginp->declsp() || !branchReturnExpr(beginp->stmtsp(), retp, exitp, resultp))
+                    return false;
+            } else if (AstInitialAutomaticStmt* const initp
+                       = VN_CAST(nodep, InitialAutomaticStmt)) {
+                if (!branchReturnExpr(initp->stmtsp(), retp, exitp, resultp)) return false;
+            } else {
+                return false;
+            }
+            // Inlining both continuations can grow exponentially for successive branches.
+            if (resultp && resultp->isLargerThan(v3Global.opt.unrollStmts())) return false;
+        }
+        return true;
+    }
+
+    // Return a new expression for the return value of a simple function in terms of its
+    // ports, or nullptr if too complex.
     AstNodeExpr* extractReturnExpr(AstFunc* funcp) {
         AstVar* const retVarp = funcp->fvarp();
         if (!retVarp) return nullptr;
+        if (funcp->exists([](const AstIf*) { return true; })) {
+            // The solver cannot replace a dynamically dispatched call with one fixed body.
+            if (m_hiddenFunctions.count(funcp)) return nullptr;
+            for (AstNode* const declp : funcp->declspList()) {
+                const AstVar* const varp = VN_CAST(declp, Var);
+                if (!varp
+                    || (varp != retVarp && !varp->isInput()
+                        && (!varp->isFuncLocal() || varp->isIO() || varp->lifetime().isStatic())))
+                    return nullptr;
+            }
+            AstJumpBlock* const blockp = VN_CAST(funcp->stmtsp(), JumpBlock);
+            if (!blockp || blockp->nextp()) return nullptr;
+            AstNodeExpr* resultp = nullptr;
+            if (!branchReturnExpr(blockp->stmtsp(), retVarp, blockp, resultp)
+                || (resultp && resultp->exists([](const AstVarRef* refp) {
+                       return !refp->varp()->isInput();
+                   }))) {
+                if (resultp) VL_DO_CLEAR(resultp->deleteTree(), resultp = nullptr);
+            }
+            return resultp;
+        }
+        // In straight-line code the last assignment supplies the result after initialization.
+        const auto isLocal
+            = [](const AstVar* varp) { return varp->isFuncLocal() && !varp->isIO(); };
+        std::map<const AstVar*, AstNodeExpr*> localValues;  // Values of assigned locals
         AstNodeExpr* retExprp = nullptr;
         int assignCount = 0;
+        bool simple = true;
         funcp->foreach([&](AstAssign* assignp) {
             AstVarRef* const lhsp = VN_CAST(assignp->lhsp(), VarRef);
-            if (!lhsp || lhsp->varp() != retVarp) return;
-            retExprp = assignp->rhsp();
-            ++assignCount;
+            if (!lhsp) {
+                // Substitution tracks whole variables. A partial write invalidates that value.
+                simple = false;
+                return;
+            }
+            const AstVar* const varp = lhsp->varp();
+            if (varp == retVarp) {
+                ++assignCount;
+            } else if (!isLocal(varp) || VN_IS(assignp->rhsp(), CReset)) {
+                return;
+            }
+            AstNodeExpr* const valuep = cloneSubstLocals(assignp->rhsp(), localValues);
+            AstNodeExpr*& slotr = varp == retVarp ? retExprp : localValues[varp];
+            if (slotr) VL_DO_DANGLING(slotr->deleteTree(), slotr);
+            slotr = valuep;
         });
         // Simple function: initializer + return (2) or just return (1)
-        if (assignCount > 2 || !retExprp) return nullptr;
+        simple = simple && retExprp && assignCount <= 2;
+        // Locals are evaluated as straight-line code, and must be assigned before read
+        if (simple && !localValues.empty()) {
+            simple = !funcp->exists([](const AstLoop*) {
+                return true;
+            }) && !retExprp->exists([&](const AstVarRef* refp) { return isLocal(refp->varp()); });
+        }
+        for (const auto& it : localValues) it.second->deleteTree();
+        if (!simple && retExprp) VL_DO_CLEAR(retExprp->deleteTree(), retExprp = nullptr);
         return retExprp;
     }
 
@@ -3606,8 +3731,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             return;
         }
 
-        AstNodeExpr* const retExprp = extractReturnExpr(funcp);
-        if (!retExprp) {
+        AstNodeExpr* inlinedp = extractReturnExpr(funcp);
+        if (!inlinedp) {
             nodep->v3warn(CONSTRAINTIGN,
                           "Unsupported: complex function in constraint, treating as state");
             nodep->user1(false);
@@ -3619,12 +3744,6 @@ class ConstraintExprVisitor final : public VNVisitor {
         const V3TaskConnects tconnects
             = V3Task::taskConnects(nodep, funcp->declsp(), nullptr, false);
 
-        // Clone return expression, substitute params with args.
-        // Track the root via a local pointer: when the root itself is a VarRef to a port
-        // (e.g. body `F = d;`), the cloned root has no back pointer, so foreach's
-        // replaceWith would trip the "no back" assertion -- substitute the root pointer
-        // directly instead.
-        AstNodeExpr* inlinedp = retExprp->cloneTreePure(false);
         // A nonargument property is state of the called receiver. Preserve that receiver
         // before substituting the caller's expressions for the function inputs.
         AstMethodCall* const methodp = VN_CAST(nodep, MethodCall);
@@ -3652,6 +3771,12 @@ class ConstraintExprVisitor final : public VNVisitor {
         inlinedp = holderp->exprp()->unlinkFrBack();
         VL_DO_DANGLING(holderp->deleteTree(), holderp);
         inlinedp->foreach([](AstNodeExpr* exprp) { exprp->user1(false); });
+
+        // Substitute params with args in the return expression.
+        // Track the root via a local pointer: when the root itself is a VarRef to a port
+        // (e.g. body `F = d;`), the cloned root has no back pointer, so foreach's
+        // replaceWith would trip the "no back" assertion -- substitute the root pointer
+        // directly instead.
         for (const auto& tconnect : tconnects) {
             const AstVar* const portp = tconnect.first;
             AstArg* const argp = tconnect.second;
@@ -3719,9 +3844,10 @@ class ConstraintExprVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit ConstraintExprVisitor(const RandomizeVarNames& varNames, AstClass* classp,
-                                   VMemberMap& memberMap, AstNode* nodep, AstBegin* inlineInitp,
-                                   AstVar* genp, AstVar* randModeVarp,
+    explicit ConstraintExprVisitor(const RandomizeVarNames& varNames,
+                                   const std::set<const AstFunc*>& hiddenFunctions,
+                                   AstClass* classp, VMemberMap& memberMap, AstNode* nodep,
+                                   AstBegin* inlineInitp, AstVar* genp, AstVar* randModeVarp,
                                    std::set<std::string>& writtenVars,
                                    uint32_t* uniqueConstraintIdp, V3UniqueNames& uniqueNames,
                                    AstNodeFTask* memberrefInitTaskp = nullptr,
@@ -3730,6 +3856,7 @@ public:
                                    AstNodeFTask* constrSetupTaskp = nullptr,
                                    std::vector<AstNode*>* nativeBlocksp = nullptr)
         : m_varNames{varNames}
+        , m_hiddenFunctions{hiddenFunctions}
         , m_classp{classp}
         , m_inlineInitBlockp{inlineInitp}
         , m_memberrefInitTaskp{memberrefInitTaskp}
@@ -3756,6 +3883,7 @@ public:
 
 class SolverSmtLowering final : public V3SolverLowering {
     // STATE
+    std::set<const AstFunc*> m_hiddenFunctions;  // Functions redeclared in derived classes
     int m_distNum = 0;  // Dist bucket variable counter within a class for var naming
     std::set<std::string> m_writtenVars;  // Track write_var calls per class to avoid duplicates
     std::map<AstClass*, VInsertionSet<AstVar*>> m_sizeConstrainedArrays;  // Per-class arrays
@@ -4958,7 +5086,21 @@ public:
     // CONSTRUCTORS
     SolverSmtLowering(VMemberMap& memberMap, V3UniqueNames& uniqueNames,
                       const RandModeVars& modeVars, VNDeleter& deleter)
-        : V3SolverLowering{memberMap, uniqueNames, modeVars, deleter} {}
+        : V3SolverLowering{memberMap, uniqueNames, modeVars, deleter} {
+        v3Global.rootp()->foreach([&](AstClass* classp) {
+            for (AstNode* const itemp : classp->memberspList()) {
+                const AstFunc* const funcp = VN_CAST(itemp, Func);
+                if (!funcp) continue;
+                for (AstClass* basep = classp; basep->extendsp();) {
+                    basep = basep->extendsp()->classp();
+                    if (const AstFunc* const hiddenp
+                        = VN_CAST(memberMap.findMember(basep, funcp->name()), Func)) {
+                        m_hiddenFunctions.insert(hiddenp);
+                    }
+                }
+            }
+        });
+    }
     ~SolverSmtLowering() override = default;
 
     // V3SolverLowering
@@ -5059,12 +5201,22 @@ public:
                     taskp->addStmtsp(m_modeVars.wrapConstraintMode(nodep, constrp, holderp));
                     const bool copied = m_modeVars.isNestedConstraint(constrp);
                     std::vector<AstNode*> nativeBlocks;
-                    ConstraintExprVisitor{
-                        m_modeVars.varNames, classp,        m_memberMap,
-                        holderp->declsp(),   nullptr,       genp,
-                        randModeVarp,        m_writtenVars, &m_uniqueConstraintId,
-                        m_uniqueNames,       randomizep,    &sizeArrays,
-                        prepareArraysTaskp,  taskp,         copied ? &nativeBlocks : nullptr};
+                    ConstraintExprVisitor{m_modeVars.varNames,
+                                          m_hiddenFunctions,
+                                          classp,
+                                          m_memberMap,
+                                          holderp->declsp(),
+                                          nullptr,
+                                          genp,
+                                          randModeVarp,
+                                          m_writtenVars,
+                                          &m_uniqueConstraintId,
+                                          m_uniqueNames,
+                                          randomizep,
+                                          &sizeArrays,
+                                          prepareArraysTaskp,
+                                          taskp,
+                                          copied ? &nativeBlocks : nullptr};
                     SmtUtil::replaceWithLowered(holderp);
                     if (copied) {
                         SmtUtil::narrowConstraintReceivers(m_memberMap, taskp);
@@ -5384,10 +5536,11 @@ public:
         // class-level size-constrained arrays.
         VInsertionSet<AstVar*> allSizeArrays;
         expandUniqueElementList(holderp->declsp());
-        ConstraintExprVisitor{m_modeVars.varNames, classp,        m_memberMap,
-                              holderp->declsp(),   setupBlockp,   localGenp,
-                              randModeVarp,        m_writtenVars, &m_uniqueConstraintId,
-                              m_uniqueNames,       nullptr,       &allSizeArrays};
+        ConstraintExprVisitor{
+            m_modeVars.varNames, m_hiddenFunctions,     classp,        m_memberMap,
+            holderp->declsp(),   setupBlockp,           localGenp,     randModeVarp,
+            m_writtenVars,       &m_uniqueConstraintId, m_uniqueNames, nullptr,
+            &allSizeArrays};
         SmtUtil::replaceWithLowered(holderp);
 
         // A with-block touching a size-constrained array (class-level, or made so by
@@ -5554,10 +5707,18 @@ public:
             AstBegin* const elementSetupBlockp
                 = new AstBegin{fl, "__Vsetup_constraints", capturedClonep, true};
             randomizeFuncp->addStmtsp(elementSetupBlockp);
-            ConstraintExprVisitor{
-                m_modeVars.varNames,   classp,        m_memberMap,  capturedClonep->declsp(),
-                elementSetupBlockp,    localGenp,     randModeVarp, m_writtenVars,
-                &m_uniqueConstraintId, m_uniqueNames, nullptr};
+            ConstraintExprVisitor{m_modeVars.varNames,
+                                  m_hiddenFunctions,
+                                  classp,
+                                  m_memberMap,
+                                  capturedClonep->declsp(),
+                                  elementSetupBlockp,
+                                  localGenp,
+                                  randModeVarp,
+                                  m_writtenVars,
+                                  &m_uniqueConstraintId,
+                                  m_uniqueNames,
+                                  nullptr};
             SmtUtil::replaceWithLowered(capturedClonep);
 
             // Pin the sizes so the final solve can't move them
@@ -6299,9 +6460,10 @@ public:
         }
         randomizeFuncp->addStmtsp(setupBlockp);
         expandUniqueElementList(holderp->declsp());
-        ConstraintExprVisitor{m_modeVars.varNames,   nullptr,       m_memberMap, holderp->declsp(),
-                              setupBlockp,           stdrandp,      nullptr,     m_writtenVars,
-                              &m_uniqueConstraintId, m_uniqueNames, nullptr,     &arrays};
+        ConstraintExprVisitor{
+            m_modeVars.varNames, m_hiddenFunctions, nullptr, m_memberMap,   holderp->declsp(),
+            setupBlockp,         stdrandp,          nullptr, m_writtenVars, &m_uniqueConstraintId,
+            m_uniqueNames,       nullptr,           &arrays};
         SmtUtil::replaceWithLowered(holderp);
         if (priorSetupp) setupBlockp->addStmtsp(priorSetupp);
 

@@ -619,6 +619,7 @@ class AssertVisitor final : public VNVisitor {
     bool m_hasAttemptArguments = false;  // Assertion has values captured on activation
     bool m_sampleAttemptHistory = false;  // Sample history before this attempt advances it
     bool m_inSampled = false;  // True inside a sampled expression
+    bool m_inReactiveAction = false;  // Evaluating a concurrent assertion action after NBA
     bool m_inRestrict = false;  // True inside restrict assertion
     AstNodeStmt* m_passsp = nullptr;  // Current pass statement
     AstNodeStmt* m_failsp = nullptr;  // Current fail statement
@@ -1289,8 +1290,15 @@ class AssertVisitor final : public VNVisitor {
         m_hasAttemptArguments = capturep;
         VL_RESTORER(m_sampleAttemptHistory);
         m_sampleAttemptHistory = pendingp;
+        const auto visitAction = [&](AstNodeStmt* actionp) {
+            VL_RESTORER(m_inReactiveAction);
+            AstPropSpec* const specp = VN_CAST(nodep->propp(), PropSpec);
+            m_inReactiveAction = (pendingp || (m_assertCoverp && specp && specp->failCountp()))
+                                 && VN_IS(nodep, Assert) && specp && !VN_IS(specp->propp(), PExpr);
+            iterateAndNextNull(actionp);
+        };
         if (AstAssert* const assertp = VN_CAST(nodep, Assert)) {
-            iterateAndNextNull(assertp->failsp());
+            visitAction(assertp->failsp());
         } else if (AstAssertIntrinsic* const assertp = VN_CAST(nodep, AssertIntrinsic)) {
             iterateAndNextNull(assertp->failsp());
         } else if (AstCover* const coverp = VN_CAST(nodep, Cover)) {
@@ -1298,7 +1306,7 @@ class AssertVisitor final : public VNVisitor {
         } else if (!VN_IS(nodep, Restrict)) {
             nodep->v3fatalSrc("Unhandled assert type");
         }
-        iterateAndNextNull(nodep->passsp());
+        visitAction(nodep->passsp());
         AstSenTree* sentreep = nodep->sentreep();
         if (nodep->immediate()) {
             UASSERT_OBJ(!sentreep, nodep, "Immediate assertions don't have sensitivity");
@@ -1401,12 +1409,22 @@ class AssertVisitor final : public VNVisitor {
         AstNode* propExprp;
         AstNodeExpr* disablep = nullptr;
         AstNodeExpr* matchCountp = nullptr;
-        if (AstPropSpec* const specp = VN_CAST(nodep->propp(), PropSpec)) {
+        AstPropSpec* const specp = VN_CAST(nodep->propp(), PropSpec);
+        if (specp) {
             propExprp = specp->propp()->unlinkFrBack();
             if (specp->disablep()) disablep = specp->disablep()->unlinkFrBack();
             matchCountp = specp->matchCountp();
         } else {
             propExprp = nodep->propp()->unlinkFrBack();
+        }
+        // A failed Boolean antecedent starts one vacuous pass independently of all
+        // nonvacuous matches and failures finishing on this clock.
+        AstNodeStmt* vacuousPassp = nullptr;
+        if (specp && specp->hasVacuousPass()) {
+            UASSERT_OBJ(passsp && passsp->nextp(), nodep,
+                        "Expected split implication pass actions");
+            vacuousPassp = passsp;
+            passsp = VN_AS(passsp->nextp()->unlinkFrBackWithNext(), NodeStmt);
         }
         bool passspAlreadyGated = false;
         if (passsp && VN_IS(passsp, If)) passspAlreadyGated = VN_AS(passsp, If)->user1();
@@ -1416,35 +1434,23 @@ class AssertVisitor final : public VNVisitor {
                                        /*vacuous=*/false);
         }
         if (failsp && !VN_IS(propExprp, PExpr)) { failsp = newIfAssertFailOn(failsp, nodep); }
-        const auto repeatActions = [&](AstNodeExpr* countp, AstNodeStmt* actionsp) {
-            AstVar* const remainingp
-                = newModuleTemp(flp, m_matchCountNames.get(""), countp->dtypep(), m_modp);
-            AstNodeStmt* const replayp
-                = new AstAssign{flp, new AstVarRef{flp, remainingp, VAccess::WRITE}, countp};
-            AstLoop* const loopp = new AstLoop{flp};
-            loopp->addStmtsp(
-                new AstLoopTest{flp, loopp, new AstVarRef{flp, remainingp, VAccess::READ}});
-            loopp->addStmtsp(actionsp);
-            loopp->addStmtsp(new AstAssign{
-                flp, new AstVarRef{flp, remainingp, VAccess::WRITE},
-                new AstSub{flp, new AstVarRef{flp, remainingp, VAccess::READ},
-                           new AstConst{flp, AstConst::WidthedValue{}, countp->width(), 1}}});
-            replayp->addNext(loopp);
-            return replayp;
-        };
-        if (coverp && matchCountp && passsp) {
-            passsp = repeatActions(matchCountp->unlinkFrBack(), passsp);
-        }
-        // Multi-cycle directives have their own match/replay machinery. For a
-        // single-cycle assertion, sample the predicate before its history advances,
-        // snapshot disable iff in Observed and execute its action in Reactive.
-        const AstPropSpec* const specp = VN_CAST(nodep->propp(), PropSpec);
-        const bool reactive = sentreep && VN_IS(nodep, Assert) && specp
-                              && !specp->sequenceLowered() && !VN_IS(propExprp, PExpr);
+        const bool reactive
+            = sentreep && VN_IS(nodep, Assert) && specp && !VN_IS(propExprp, PExpr)
+              && (!specp->sequenceLowered() || specp->failCountp() || specp->matchCountp());
         const auto markAssertionRefs = [](AstNode* exprp) {
             exprp->foreach([](AstNodeVarRef* refp) {
                 refp->fileline()->modifyWarnOff(V3ErrorCode::SYNCASYNCNET, true);
             });
+        };
+        // Capture the verdict and its multiplicity before the NFA advances. User action
+        // statements consume those results in Reactive, after ordinary NBA updates.
+        const auto snapshot = [&](AstNodeExpr* exprp, const char* name) {
+            markAssertionRefs(exprp);
+            AstVar* const varp = newModuleTemp(flp, m_obsNames.get(name), exprp->dtypep(), m_modp);
+            m_modp->addStmtsp(new AstAlways{
+                flp, VAlwaysKwd::ALWAYS, sentreep->cloneTree(false),
+                new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, exprp}});
+            return new AstVarRef{flp, varp, VAccess::READ};
         };
         if (reactive && pendingp) {
             // Resolve one verdict per activation in Observed. The action consumes
@@ -1466,16 +1472,9 @@ class AssertVisitor final : public VNVisitor {
                 flp, new AstSel{flp, new AstVarRef{flp, valp, VAccess::READ}, 1, 1}};
             propExprp = new AstSel{flp, new AstVarRef{flp, valp, VAccess::READ}, 0, 1};
         } else if (reactive) {
-            markAssertionRefs(propExprp);
-            if (disablep) markAssertionRefs(disablep);
-            AstVar* const resultp
-                = newModuleTemp(flp, m_obsNames.get("Result"), nodep->findBitDType(), m_modp);
-            m_modp->addStmtsp(
-                new AstAlways{flp, VAlwaysKwd::ALWAYS, sentreep->cloneTree(false),
-                              new AstAssign{flp, new AstVarRef{flp, resultp, VAccess::WRITE},
-                                            VN_AS(propExprp, NodeExpr)}});
-            propExprp = new AstVarRef{flp, resultp, VAccess::READ};
+            propExprp = snapshot(VN_AS(propExprp, NodeExpr), "Result");
             if (disablep) {
+                markAssertionRefs(disablep);
                 AstVar* const offp = newModuleTemp(flp, m_obsNames.get("Disabled"),
                                                    nodep->findBitDType(), m_modp);
                 m_modp->addStmtsp(new AstAlwaysObserved{
@@ -1484,7 +1483,50 @@ class AssertVisitor final : public VNVisitor {
                 disablep = new AstVarRef{flp, offp, VAccess::READ};
             }
         }
-        AstNodeStmt* bodysp = assertBody(nodep, propExprp, passsp, failsp);
+        // Replay all resolved attempts using the same action and its runtime controls.
+        const auto repeatActions = [&](AstNodeExpr* countp, AstNodeStmt* actionsp) {
+            AstVar* const remainingp
+                = newModuleTemp(flp, m_matchCountNames.get(""), countp->dtypep(), m_modp);
+            AstNodeStmt* const replayp
+                = new AstAssign{flp, new AstVarRef{flp, remainingp, VAccess::WRITE}, countp};
+            AstLoop* const loopp = new AstLoop{flp};
+            loopp->addStmtsp(
+                new AstLoopTest{flp, loopp, new AstVarRef{flp, remainingp, VAccess::READ}});
+            loopp->addStmtsp(actionsp);
+            loopp->addStmtsp(new AstAssign{
+                flp, new AstVarRef{flp, remainingp, VAccess::WRITE},
+                new AstSub{flp, new AstVarRef{flp, remainingp, VAccess::READ},
+                           new AstConst{flp, AstConst::WidthedValue{}, countp->width(), 1}}});
+            replayp->addNext(loopp);
+            return replayp;
+        };
+        if (failsp && specp && specp->failCountp()) {
+            // The Boolean failure already accounts for one attempt even when a rejection
+            // source supplies no multiplicity. Replay any additional counted attempts.
+            AstVar* const varp = specp->failCountp();
+            AstNodeExpr* const countp = new AstVarRef{flp, varp, VAccess::READ};
+            failsp = repeatActions(
+                new AstCond{flp, new AstRedOr{flp, countp->cloneTreePure(false)}, countp,
+                            new AstConst{flp, AstConst::WidthedValue{}, varp->width(), 1}},
+                failsp);
+        }
+        AstNodeStmt* countedPassp = nullptr;
+        if (matchCountp && passsp) {
+            matchCountp->unlinkFrBack();
+            if (reactive) matchCountp = snapshot(matchCountp, "MatchCount");
+            AstNodeStmt* const replaysp = repeatActions(matchCountp, passsp);
+            if (coverp) {
+                passsp = replaysp;
+            } else {
+                // Other attempts may fail on this same tick. Run successful attempts
+                // independently of the Boolean that controls the failure action.
+                countedPassp = replaysp;
+                passsp = nullptr;
+            }
+        }
+        AstNodeStmt* const directivep = assertBody(nodep, propExprp, passsp, failsp);
+        AstNodeStmt* bodysp = AstNode::addNext(vacuousPassp, countedPassp);
+        bodysp = AstNode::addNext(bodysp, directivep);
         if (disablep) bodysp = new AstIf{flp, new AstLogNot{flp, disablep}, bodysp};
         // Add assertOn check last, for better combining
         // The NFA gates the start of an attempt. Off leaves ongoing attempts running.
@@ -1876,11 +1918,12 @@ class AssertVisitor final : public VNVisitor {
             inp = condp;
         } else {
             inp = getPastValue(exprp, initp, senTreep, ticks);
-            if (m_sampleAttemptHistory && !nodep->propertyTiming()) {
-                AstSampled* const readp = newSampledExpr(inp);
-                readp->user1(true);
+            if (m_inReactiveAction || (m_sampleAttemptHistory && !nodep->propertyTiming())) {
+                // A Reactive action reads the history register before this slot's NBA writes.
+                AstSampled* const samplep = newSampledExpr(inp);
+                samplep->user1(true);
                 v3Global.setHasSampled();
-                inp = readp;
+                inp = samplep;
             }
         }
         nodep->replaceWith(inp);

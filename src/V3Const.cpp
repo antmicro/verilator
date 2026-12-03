@@ -3368,7 +3368,8 @@ class ConstVisitor final : public VNVisitor {
         if (!operandsSame(from1p, from2p)) return false;
         // Each occurrence in an lvalue is a separate driver, even when the nets
         // are identical. A replication is a value expression, not an lvalue.
-        if (from1p->exists([](const AstNodeVarRef* refp) { return refp->access().isWriteOrRW(); })) {
+        if (from1p->exists(
+                [](const AstNodeVarRef* refp) { return refp->access().isWriteOrRW(); })) {
             return false;
         }
         from1p->unlinkFrBack();

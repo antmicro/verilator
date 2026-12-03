@@ -137,7 +137,8 @@ class AssertElabVisitor final : public VNVisitor {
 
     static bool isBooleanSequence(const AstNodeExpr* nodep) {
         return !nodep->exists([](const AstNodeExpr* exprp) {
-            return exprp->isMultiCycleSva() || VN_IS(exprp, Implication) || VN_IS(exprp, SchemaRef);
+            return exprp->isMultiCycleSva() || VN_IS(exprp, Implication)
+                   || VN_IS(exprp, SchemaRef);
         });
     }
 

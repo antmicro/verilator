@@ -1299,7 +1299,8 @@ static void lowerNamedInputPorts(AstNetlist* rootp) {
             }
             if (!bits || !internalp || modp->isTop()) {
                 if (!v3Global.opt.bboxUnsup()) {
-                    portp->v3warn(E_UNSUPPORTED, "Unsupported: complex ports (IEEE 1800-2023 23.2.2.1/2)");
+                    portp->v3warn(E_UNSUPPORTED,
+                                  "Unsupported: complex ports (IEEE 1800-2023 23.2.2.1/2)");
                 }
                 portp->exprp()->unlinkFrBack()->deleteTree();
                 continue;
@@ -1307,7 +1308,8 @@ static void lowerNamedInputPorts(AstNetlist* rootp) {
             // Keep the declared input's internal name and indexing for hierarchical reads.
             const string external = "__Vportexpr_" + portp->name();
             renamed[modp].emplace(portp->name(), external);
-            auto* const formalp = new AstVar{flp, VVarType::WIRE, external, VFlagLogicPacked{}, bits};
+            auto* const formalp
+                = new AstVar{flp, VVarType::WIRE, external, VFlagLogicPacked{}, bits};
             formalp->direction(VDirection::INPUT);
             formalp->declDirection(VDirection::INPUT);
             internalp->direction(VDirection::NONE);

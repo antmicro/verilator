@@ -16,7 +16,8 @@ for mode in ('CLOSED', 'OPEN', 'CONTACTS'):
     test.execute(check_finished=True)
 
 for mode in ('MIXED', 'MISSING', 'FORCED', 'CONTENDED', 'SHORTED'):
-    test.compile(verilator_flags2=['--binary', '--top', 't', '-Wno-fatal', '+define+' + mode], fails=True)
+    test.compile(verilator_flags2=['--binary', '--top', 't', '-Wno-fatal', '+define+' + mode],
+                 fails=True)
     test.file_grep(test.compile_log_filename, r'Unsupported: tranif0 with a variable control')
 
 test.passes()

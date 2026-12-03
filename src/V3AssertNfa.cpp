@@ -2666,7 +2666,8 @@ class SvaNfaLowering final {
                              const bool countTerminalFail) {
         SignalSet sigs;
 
-        if (c.graph.m_choice.entryp) computeGuardedChoice(c, sigs, needMatchCount);
+        if (c.graph.m_choice.entryp)
+            computeGuardedChoice(c, sigs, needMatchCount);
         else
             computeTerminalMatchAndReject(c, sigs, needMatchCount);
 
@@ -3272,7 +3273,8 @@ public:
                 firep = dispp;
                 if (v3Global.opt.stopFail()) firep->addNext(new AstStop{flp, false});
             }
-            AstNodeExpr* const enabledp = V3AssertCommon::actionOnCond(assertp, VAssertAction::FAIL);
+            AstNodeExpr* const enabledp
+                = V3AssertCommon::actionOnCond(assertp, VAssertAction::FAIL);
             m_modp->addStmtsp(
                 new AstFinal{flp, new AstIf{flp, new AstLogAnd{flp, condp, enabledp}, firep}});
         }

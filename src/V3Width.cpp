@@ -553,9 +553,11 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstBufIf1* nodep) override {
         if (nodep->checkSupply()) {
             const AstVarRef* const refp = VN_CAST(nodep->rhsp(), VarRef);
-            if (!refp || (refp->varp()->varType() != VVarType::SUPPLY0
-                          && refp->varp()->varType() != VVarType::SUPPLY1)) {
-                nodep->v3warn(E_UNSUPPORTED, "Unsupported: resistive MOS with a non-supply data net");
+            if (!refp
+                || (refp->varp()->varType() != VVarType::SUPPLY0
+                    && refp->varp()->varType() != VVarType::SUPPLY1)) {
+                nodep->v3warn(E_UNSUPPORTED,
+                              "Unsupported: resistive MOS with a non-supply data net");
             }
             nodep->checkSupply(false);
         }
@@ -8840,12 +8842,13 @@ class WidthVisitor final : public VNVisitor {
             // a private net; the internal drivers must never flow back into the expression.
             if (nodep->inputExprDriver()) {
                 FileLine* const flp = nodep->fileline();
-                AstVar* const wirep = new AstVar{flp, VVarType::WIRE,
-                    "__Vinput_" + m_cellp->name() + "__" + nodep->modVarp()->name(),
-                    nodep->modVarp()->dtypep()};
+                AstVar* const wirep
+                    = new AstVar{flp, VVarType::WIRE,
+                                 "__Vinput_" + m_cellp->name() + "__" + nodep->modVarp()->name(),
+                                 nodep->modVarp()->dtypep()};
                 AstNodeExpr* const valuep = VN_AS(nodep->exprp()->unlinkFrBack(), NodeExpr);
-                auto* const assignp = new AstAlways{new AstAssignW{
-                    flp, new AstVarRef{flp, wirep, VAccess::WRITE}, valuep}};
+                auto* const assignp = new AstAlways{
+                    new AstAssignW{flp, new AstVarRef{flp, wirep, VAccess::WRITE}, valuep}};
                 m_cellp->addNextHere(wirep);
                 wirep->addNextHere(assignp);
                 wirep->isContinuously(true);

@@ -75,14 +75,15 @@ static void resistiveMosStrength(AstNode* listp, const char* primitive) {
         const AstNodeExpr* const datap = bufp->rhsp();
         if (const AstConst* const railp = VN_CAST(datap, Const)) {
             if (railp->num().width() != 1 || railp->num().isFourState()) {
-                BBUNSUP(datap->fileline(), "Unsupported: " << primitive << " with a non-binary rail");
+                BBUNSUP(datap->fileline(),
+                        "Unsupported: " << primitive << " with a non-binary rail");
             }
         } else {
             // Distinguish supply nets from ordinary data nets after name resolution.
             bufp->checkSupply(true);
         }
-        assignp->strengthSpecp(new AstStrengthSpec{datap->fileline(), VStrength::PULL,
-                                                   VStrength::PULL});
+        assignp->strengthSpecp(
+            new AstStrengthSpec{datap->fileline(), VStrength::PULL, VStrength::PULL});
     }
 }
 //======================================================================

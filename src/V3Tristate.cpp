@@ -1125,7 +1125,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         // Group writes to the same procedural driver before combining independent drivers
         // using | to form assignments to varp and envarp.
         struct DriverGroup final {
-            const AstNode* m_procedurep;  // Procedural block or subroutine owning these assignments
+            const AstNode*
+                m_procedurep;  // Procedural block or subroutine owning these assignments
             std::vector<RefStrength*> m_refsp;  // Ordered assignments in this driver
         };
         std::vector<DriverGroup> drivers;
@@ -2609,14 +2610,14 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
         }
         // Keep this adapter distinct from the enable created for a data-pin temporary.
-        AstVar* const sensep = new AstVar{flp, VVarType::MODULETEMP,
-                                          "__VinputSense" + cvtToStr(m_unique++), enPortp->dtypep()};
+        AstVar* const sensep = new AstVar{
+            flp, VVarType::MODULETEMP, "__VinputSense" + cvtToStr(m_unique++), enPortp->dtypep()};
         sensep->isContinuously(true);
         m_cellp->addNextHere(sensep);
-        m_cellp->addNextHere(new AstAlways{new AstAssignW{
-            flp, new AstVarRef{flp, sensep, VAccess::WRITE}, maskp}});
+        m_cellp->addNextHere(
+            new AstAlways{new AstAssignW{flp, new AstVarRef{flp, sensep, VAccess::WRITE}, maskp}});
         AstPin* const enPinp = new AstPin{flp, pinp->pinNum(), enPortp->name(),
-                                         new AstVarRef{flp, sensep, VAccess::READ}};
+                                          new AstVarRef{flp, sensep, VAccess::READ}};
         enPinp->modVarp(enPortp);
         enPinp->user2Or(U2_BOTH);
         pinp->addNextHere(enPinp);
@@ -3318,15 +3319,17 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstSel* const selp = VN_CAST(exprp, Sel);
             AstVarXRef* const xrefp = VN_CAST(selp ? selp->fromp() : exprp, VarXRef);
             if (!xrefp || !xrefp->varp() || !xrefp->varp()->isNet()) continue;
-            if (selp && (!VN_IS(selp->lsbp(), Const) || selp->lsbConst() < 0
-                         || selp->msbConst() >= xrefp->width())) continue;
+            if (selp
+                && (!VN_IS(selp->lsbp(), Const) || selp->lsbConst() < 0
+                    || selp->msbConst() >= xrefp->width()))
+                continue;
             FileLine* const flp = pullp->fileline();
             const int lsb = selp ? selp->lsbConst() : 0;
             V3Number value{pullp, xrefp->width()};
             value.setAllBitsZ();
             for (int i = lsb; i < lsb + exprp->width(); ++i) value.setBit(i, pullp->direction());
-            AstAssignW* const assignp = new AstAssignW{
-                flp, xrefp->unlinkFrBack(), new AstConst{flp, value}};
+            AstAssignW* const assignp
+                = new AstAssignW{flp, xrefp->unlinkFrBack(), new AstConst{flp, value}};
             assignp->strengthSpecp(new AstStrengthSpec{flp, VStrength::PULL, VStrength::PULL});
             pullp->replaceWith(new AstAlways{assignp});
             VL_DO_DANGLING(pullp->deleteTree(), pullp);
@@ -3344,7 +3347,8 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstNodeExpr* lhsp = assignp->lhsp();
             if (AstSel* const selp = VN_CAST(lhsp, Sel)) {
                 if (!VN_IS(selp->lsbp(), Const) || selp->lsbConst() < 0
-                    || selp->msbConst() >= selp->fromp()->width()) return;
+                    || selp->msbConst() >= selp->fromp()->width())
+                    return;
                 lhsp = selp->fromp();
             }
             if (AstVarXRef* const xrefp = VN_CAST(lhsp, VarXRef)) {
@@ -3762,7 +3766,8 @@ class TranSupplyControls final {
             const size_t scope = node.first;
             AstVar* const vp = node.second;
             if (m_uncertain.count(vp) || vp->varType() == opposite || vp->varType().isWiredNet()
-                || vp->isForced() || vp->isSigUserRWPublic() || vp->isPrimaryIO()) return false;
+                || vp->isForced() || vp->isSigUserRWPublic() || vp->isPrimaryIO())
+                return false;
             if (vp->isWritable()) {
                 if (!scope) return false;  // The enclosing design may contribute a driver.
                 const Connection edge{scopes[scope].second, vp};
@@ -3785,6 +3790,7 @@ class TranSupplyControls final {
         }
         return true;
     }
+
 public:
     explicit TranSupplyControls(AstNetlist* rootp) {
         std::vector<std::pair<AstTran*, AstVar*>> gates;
@@ -3799,10 +3805,14 @@ public:
         rootp->foreach([&](AstAlias* ap) { exclude(ap); });
         rootp->foreach([&](AstAssignW* ap) {
             AstStrengthSpec* const sp = ap->strengthSpecp();
-            if (!sp || (sp->strength0() != VStrength::SUPPLY && sp->strength1() != VStrength::SUPPLY)) return;
+            if (!sp
+                || (sp->strength0() != VStrength::SUPPLY && sp->strength1() != VStrength::SUPPLY))
+                return;
             const AstVarRef* const refp = VN_CAST(ap->lhsp(), VarRef);
-            if (refp && ((refp->varp()->varType() == VVarType::SUPPLY0 && ap->rhsp()->isZero())
-                         || (refp->varp()->varType() == VVarType::SUPPLY1 && ap->rhsp()->isOne()))) return;
+            if (refp
+                && ((refp->varp()->varType() == VVarType::SUPPLY0 && ap->rhsp()->isZero())
+                    || (refp->varp()->varType() == VVarType::SUPPLY1 && ap->rhsp()->isOne())))
+                return;
             exclude(ap->lhsp());
         });
         std::unordered_map<AstVar*, bool> checked;
@@ -3818,7 +3828,8 @@ public:
             });
             if (safe) {
                 AstNodeExpr* const oldp = gate.first->offp();
-                oldp->replaceWith(new AstConst{oldp->fileline(), AstConst::BitTrue{}, type == VVarType::SUPPLY1});
+                oldp->replaceWith(new AstConst{oldp->fileline(), AstConst::BitTrue{},
+                                               type == VVarType::SUPPLY1});
                 VL_DO_DANGLING(oldp->deleteTree(), oldp);
             }
         }
@@ -3867,7 +3878,8 @@ class TranNets final {
     }
     void connect(AstNode* nodep, Bit left, Bit right) {
         if (!left.first || !right.first) {
-            nodep->v3warn(E_UNSUPPORTED, "Unsupported: tran connection requires statically selected wire nets");
+            nodep->v3warn(E_UNSUPPORTED,
+                          "Unsupported: tran connection requires statically selected wire nets");
             return;
         }
         left = representative(left);
@@ -3898,8 +3910,8 @@ class TranNets final {
         int start = 0;
         int end = varp->width();
         if (AstSel* const selp = VN_CAST(refp->backp(), Sel)) {
-            if (selp->fromp() == refp && VN_IS(selp->lsbp(), Const)
-                && selp->lsbConst() >= 0 && selp->msbConst() < end) {
+            if (selp->fromp() == refp && VN_IS(selp->lsbp(), Const) && selp->lsbConst() >= 0
+                && selp->msbConst() < end) {
                 oldp = selp;
                 start = selp->lsbConst();
                 end = start + selp->widthConst();
@@ -3916,7 +3928,8 @@ class TranNets final {
             const Bit bit = lookup(index);
             int width = 1;
             while (index + width < end
-                   && lookup(index + width) == Bit{bit.first, bit.second + width}) ++width;
+                   && lookup(index + width) == Bit{bit.first, bit.second + width})
+                ++width;
             AstNodeExpr* const slicep = sliceRef(refp, bit, width);
             resultp = resultp ? new AstConcat{refp->fileline(), slicep, resultp} : slicep;
             index += width;
@@ -3944,7 +3957,8 @@ class TranNets final {
             const auto actual = [&](AstVar* formalp) -> AstNodeExpr* {
                 AstPin*& pinp = pins[formalp];
                 if (!pinp) {
-                    pinp = new AstPin{cellp->fileline(), formalp->pinNum(), formalp->name(), nullptr};
+                    pinp = new AstPin{cellp->fileline(), formalp->pinNum(), formalp->name(),
+                                      nullptr};
                     pinp->modVarp(formalp);
                     cellp->addPinsp(pinp);
                 }
@@ -3952,9 +3966,10 @@ class TranNets final {
                     // An open switch terminal still participates in the child circuit. Give
                     // each instance its own floating net for drivers returning through it.
                     FileLine* const flp = pinp->fileline();
-                    AstVar* const wirep = new AstVar{
-                        flp, VVarType::WIRE, "__VtranOpen__" + cellp->name() + "__" + formalp->name(),
-                        formalp->dtypep()};
+                    AstVar* const wirep
+                        = new AstVar{flp, VVarType::WIRE,
+                                     "__VtranOpen__" + cellp->name() + "__" + formalp->name(),
+                                     formalp->dtypep()};
                     cellp->addNextHere(wirep);
                     pinp->exprp(new AstVarRef{flp, wirep, VAccess::WRITE});
                 }
@@ -3963,7 +3978,8 @@ class TranNets final {
             for (const auto& pair : it->second) {
                 AstNodeExpr* const leftp = actual(pair.first.first);
                 AstNodeExpr* const rightp = actual(pair.second.first);
-                connect(cellp, terminal(leftp, pair.first.second), terminal(rightp, pair.second.second));
+                connect(cellp, terminal(leftp, pair.first.second),
+                        terminal(rightp, pair.second.second));
             }
         });
         if (m_order.empty()) return;
@@ -3985,7 +4001,8 @@ class TranNets final {
             AstVar* const aliasp = bit.first;
             if (aliasp->isIO()) {
                 if (modp->isTop()) {
-                    aliasp->v3warn(E_UNSUPPORTED, "Unsupported: tran between external model ports");
+                    aliasp->v3warn(E_UNSUPPORTED,
+                                   "Unsupported: tran between external model ports");
                 }
                 m_ports[modp].emplace_back(bit, target);
             } else {
@@ -3995,8 +4012,8 @@ class TranNets final {
                     if (which.first->width() == 1) return refp;
                     return new AstSel{fl, refp, which.second, 1};
                 };
-                modp->addStmtsp(new AstAlways{new AstAssignW{
-                    fl, makeBit(bit, VAccess::WRITE), makeBit(target, VAccess::READ)}});
+                modp->addStmtsp(new AstAlways{new AstAssignW{fl, makeBit(bit, VAccess::WRITE),
+                                                             makeBit(target, VAccess::READ)}});
             }
         }
         m_representative.clear();

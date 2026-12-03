@@ -337,8 +337,7 @@ void V3Class::checkMemberAccess(AstNode* nodep, AstNode* defp, const AstClass* d
                                             << " is hidden as " << how
                                             << " within this context (IEEE 1800-2023 8.18)\n"
                                             << nodep->warnContextPrimary() << "\n"
-                                            << nodep->warnOther()
-                                            << "... Location of definition\n"
+                                            << nodep->warnOther() << "... Location of definition\n"
                                             << defp->warnContextSecondary());
         }
     }

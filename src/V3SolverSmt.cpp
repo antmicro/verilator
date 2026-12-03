@@ -915,8 +915,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (!assignp) return nullptr;
         const AstVarRef* const lhsp = VN_CAST(assignp->lhsp(), VarRef);
         const AstJumpGo* const jumpp = VN_CAST(assignp->nextp(), JumpGo);
-        if (!lhsp || lhsp->varp() != retp || !jumpp || jumpp->blockp() != exitp
-            || jumpp->nextp() || !pureInputExpr(assignp->rhsp())) {
+        if (!lhsp || lhsp->varp() != retp || !jumpp || jumpp->blockp() != exitp || jumpp->nextp()
+            || !pureInputExpr(assignp->rhsp())) {
             return nullptr;
         }
         return assignp->rhsp()->cloneTreePure(false);
@@ -974,8 +974,9 @@ class ConstraintExprVisitor final : public VNVisitor {
         simple = simple && retExprp && assignCount <= 2;
         // Locals are evaluated as straight-line code, and must be assigned before read
         if (simple && !localValues.empty()) {
-            simple = !funcp->exists([](const AstLoop*) { return true; })
-                     && !retExprp->exists([&](const AstVarRef* refp) { return isLocal(refp->varp()); });
+            simple = !funcp->exists([](const AstLoop*) {
+                return true;
+            }) && !retExprp->exists([&](const AstVarRef* refp) { return isLocal(refp->varp()); });
         }
         for (const auto& it : localValues) it.second->deleteTree();
         if (!simple && retExprp) VL_DO_CLEAR(retExprp->deleteTree(), retExprp = nullptr);
@@ -1281,9 +1282,9 @@ class ConstraintExprVisitor final : public VNVisitor {
                 if (!memberVarp || !memberVarp->rand().isRandomizable()) continue;
                 AstNodeDType* const memberDtp = memberVarp->dtypep()->skipRefp();
                 if (VN_IS(memberDtp, ClassRefDType)) continue;
-                const bool container
-                    = VN_IS(memberDtp, UnpackArrayDType) || VN_IS(memberDtp, QueueDType)
-                      || VN_IS(memberDtp, DynArrayDType);
+                const bool container = VN_IS(memberDtp, UnpackArrayDType)
+                                       || VN_IS(memberDtp, QueueDType)
+                                       || VN_IS(memberDtp, DynArrayDType);
                 if (memberDtp->isNonPackedArray() && !container) continue;
                 AstNodeDType* const elementp = SmtUtil::arrayElementDTypep(memberDtp);
                 if (container && !elementp->isIntegralOrPacked()) continue;
@@ -5033,10 +5034,21 @@ public:
                     AstBegin* const holderp = SmtUtil::newItemsHolderp(
                         constrp->fileline(), constrp->itemsp()->unlinkFrBackWithNext());
                     taskp->addStmtsp(m_modeVars.wrapConstraintMode(nodep, constrp, holderp));
-                    ConstraintExprVisitor{
-                        m_hiddenFunctions, m_backrefSizeVars, classp, m_memberMap, holderp->declsp(),
-                        nullptr, genp, randModeVarp, m_writtenVars, &m_uniqueConstraintId,
-                        m_uniqueNames, randomizep, &sizeArrays, prepareArraysTaskp, taskp};
+                    ConstraintExprVisitor{m_hiddenFunctions,
+                                          m_backrefSizeVars,
+                                          classp,
+                                          m_memberMap,
+                                          holderp->declsp(),
+                                          nullptr,
+                                          genp,
+                                          randModeVarp,
+                                          m_writtenVars,
+                                          &m_uniqueConstraintId,
+                                          m_uniqueNames,
+                                          randomizep,
+                                          &sizeArrays,
+                                          prepareArraysTaskp,
+                                          taskp};
                     SmtUtil::replaceWithLowered(holderp);
                 }
             });
@@ -5351,9 +5363,10 @@ public:
         VInsertionSet<AstVar*> allSizeArrays;
         expandUniqueElementList(holderp->declsp());
         ConstraintExprVisitor{
-            m_hiddenFunctions, m_backrefSizeVars, classp, m_memberMap, holderp->declsp(),
-            setupBlockp, localGenp, randModeVarp, m_writtenVars, &m_uniqueConstraintId,
-            m_uniqueNames, nullptr, &allSizeArrays};
+            m_hiddenFunctions, m_backrefSizeVars,     classp,        m_memberMap,
+            holderp->declsp(), setupBlockp,           localGenp,     randModeVarp,
+            m_writtenVars,     &m_uniqueConstraintId, m_uniqueNames, nullptr,
+            &allSizeArrays};
         SmtUtil::replaceWithLowered(holderp);
 
         // A with-block touching a size-constrained array (class-level, or made so by
@@ -5506,10 +5519,18 @@ public:
             AstBegin* const elementSetupBlockp
                 = new AstBegin{fl, "__Vsetup_constraints", capturedClonep, true};
             randomizeFuncp->addStmtsp(elementSetupBlockp);
-            ConstraintExprVisitor{
-                m_hiddenFunctions, m_backrefSizeVars, classp, m_memberMap, capturedClonep->declsp(),
-                elementSetupBlockp, localGenp, randModeVarp, m_writtenVars, &m_uniqueConstraintId,
-                m_uniqueNames, nullptr};
+            ConstraintExprVisitor{m_hiddenFunctions,
+                                  m_backrefSizeVars,
+                                  classp,
+                                  m_memberMap,
+                                  capturedClonep->declsp(),
+                                  elementSetupBlockp,
+                                  localGenp,
+                                  randModeVarp,
+                                  m_writtenVars,
+                                  &m_uniqueConstraintId,
+                                  m_uniqueNames,
+                                  nullptr};
             SmtUtil::replaceWithLowered(capturedClonep);
 
             // Pin the sizes so the final solve can't move them
@@ -5618,9 +5639,9 @@ public:
         randomizeFuncp->addStmtsp(setupBlockp);
         expandUniqueElementList(holderp->declsp());
         ConstraintExprVisitor{
-            m_hiddenFunctions, m_backrefSizeVars, nullptr, m_memberMap, holderp->declsp(),
-            setupBlockp, stdrandp, nullptr, m_writtenVars, &m_uniqueConstraintId, m_uniqueNames,
-            nullptr, &arrays};
+            m_hiddenFunctions, m_backrefSizeVars, nullptr, m_memberMap,   holderp->declsp(),
+            setupBlockp,       stdrandp,          nullptr, m_writtenVars, &m_uniqueConstraintId,
+            m_uniqueNames,     nullptr,           &arrays};
         SmtUtil::replaceWithLowered(holderp);
 
         AstCExpr* const solverCallp = new AstCExpr{fl};

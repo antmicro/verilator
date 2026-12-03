@@ -416,8 +416,9 @@ public:
 // Link class functions
 
 static bool plainNet(const AstVar* varp) {
-    return varp && (varp->varType() == VVarType::WIRE || varp->varType() == VVarType::TRIWIRE
-                    || varp->varType() == VVarType::PORT);
+    return varp
+           && (varp->varType() == VVarType::WIRE || varp->varType() == VVarType::TRIWIRE
+               || varp->varType() == VVarType::PORT);
 }
 
 // Return the nets in a collapsible port actual. Only constant selects participate.
@@ -430,7 +431,8 @@ static bool collectPortNets(const AstNode* exprp, std::vector<AstVar*>& nets) {
         return collectPortNets(concatp->lhsp(), nets) && collectPortNets(concatp->rhsp(), nets);
     }
     while (const AstNodePreSel* const selp = VN_CAST(exprp, NodePreSel)) {
-        if (!VN_IS(selp->rhsp(), Const) || (selp->thsp() && !VN_IS(selp->thsp(), Const))) return false;
+        if (!VN_IS(selp->rhsp(), Const) || (selp->thsp() && !VN_IS(selp->thsp(), Const)))
+            return false;
         exprp = selp->fromp();
     }
     const AstVarRef* const refp = VN_CAST(exprp, VarRef);

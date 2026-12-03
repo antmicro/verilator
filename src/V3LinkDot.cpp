@@ -5698,8 +5698,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
             && nodep->name() != "local::") {
             const bool inherited = m_ds.m_dotPos == DP_PACKAGE && mayInheritScope(m_ds.m_dotSymp);
             const bool defer = inherited || (m_statep->forPrimary() && m_insideClassExtParam);
-            if (!m_statep->resolveClassOrPackage(m_ds.m_dotSymp, nodep, m_ds.m_dotPos != DP_PACKAGE,
-                                                 false, ":: reference", defer)
+            if (!m_statep->resolveClassOrPackage(m_ds.m_dotSymp, nodep,
+                                                 m_ds.m_dotPos != DP_PACKAGE, false,
+                                                 ":: reference", defer)
                 && inherited) {
                 m_ds.m_unresolvedClass = true;
                 return;

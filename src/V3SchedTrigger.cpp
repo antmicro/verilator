@@ -695,13 +695,19 @@ TriggerKit TriggerKit::create(AstNetlist* netlistp,  //
         trigps.emplace_back(pair.first);
 
         // Add initialization time trigger
-        if (pair.second || v3Global.opt.xInitialEdge()) {
+        // A named event wakes its subscribers only when the event is explicitly triggered.
+        if (pair.second
+            || (v3Global.opt.xInitialEdge() && senItemp->edgeType() != VEdgeType::ET_EVENT)) {
             const int wrdIndex = static_cast<int>(i / WORD_SIZE);
             const int bitIndex = static_cast<int>(i % WORD_SIZE);
             AstNodeExpr* const wordp = new AstArraySel{flp, wr(kit.m_vscp), wrdIndex};
             AstNodeExpr* const lhsp = new AstSel{flp, wordp, bitIndex, 1};
             AstNodeExpr* const rhsp = new AstConst{flp, AstConst::BitTrue{}};
-            initialTrigsp = AstNode::addNext(initialTrigsp, new AstAssign{flp, lhsp, rhsp});
+            AstNodeStmt* setp = new AstAssign{flp, lhsp, rhsp};
+            if (AstNodeExpr* const condp = senExprBuilder.initialTriggerCondition(senItemp)) {
+                setp = new AstIf{flp, condp, setp};
+            }
+            initialTrigsp = AstNode::addNext(initialTrigsp, setp);
         }
 
         // Add a debug statement for this trigger

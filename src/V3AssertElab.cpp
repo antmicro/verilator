@@ -135,6 +135,13 @@ class AssertElabVisitor final : public VNVisitor {
     VDouble0 m_statPropInlined;  // Statistic tracking
     VDouble0 m_statSeqInlined;  // Statistic tracking
 
+    static bool isBooleanSequence(const AstNodeExpr* nodep) {
+        return !nodep->exists([](const AstNodeExpr* exprp) {
+            return exprp->isMultiCycleSva() || VN_IS(exprp, Implication)
+                   || VN_IS(exprp, SchemaRef);
+        });
+    }
+
     // METHODS
     // Fold and validate ranged eventually bounds after substituting property arguments.
     static bool checkSvaEventuallyBounds(AstEventually* nodep) {
@@ -405,18 +412,22 @@ class AssertElabVisitor final : public VNVisitor {
         // V3LinkResolve substituted every let, so this is a property instance
         inlineNestedProperty(nodep, VN_AS(nodep->schemap(), Property));
     }
+    void visit(AstSOr* nodep) override {
+        iterateChildren(nodep);
+        // Two Boolean sequences match at the same tick (IEEE 1800-2023 16.9.7).
+        // Keep that endpoint as one predicate for consumers such as ranged delays.
+        if (!isBooleanSequence(nodep->lhsp()) || !isBooleanSequence(nodep->rhsp())) return;
+        nodep->replaceWith(new AstLogOr{nodep->fileline(), nodep->lhsp()->unlinkFrBack(),
+                                        nodep->rhsp()->unlinkFrBack()});
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
     void visit(AstSThroughout* nodep) override {
         iterateChildren(nodep);
         // A Boolean sequence has just one sampling tick (IEEE 1800-2023 16.9.9).
         // A temporal combination may need its own endpoint accounting. Leave its
         // operands for the NFA builder, which knows whether it can combine their starts.
         if (VN_IS(nodep->backp(), SAnd) || VN_IS(nodep->backp(), SOr)) return;
-        if (nodep->rhsp()->exists([](const AstNodeExpr* exprp) {
-                return exprp->isMultiCycleSva() || VN_IS(exprp, Implication)
-                       || VN_IS(exprp, SchemaRef);
-            })) {
-            return;
-        }
+        if (!isBooleanSequence(nodep->rhsp())) return;
         nodep->replaceWith(new AstLogAnd{nodep->fileline(), nodep->lhsp()->unlinkFrBack(),
                                          nodep->rhsp()->unlinkFrBack()});
         VL_DO_DANGLING(pushDeletep(nodep), nodep);

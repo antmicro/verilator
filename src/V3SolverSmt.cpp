@@ -2023,7 +2023,115 @@ class ConstraintExprVisitor final : public VNVisitor {
     void visit(AstShiftRS* nodep) override { handleShift(nodep); }
     void visit(AstNodeBiop* nodep) override {
         if (editFormat(nodep)) return;
+        const bool isAnd = VN_IS(nodep, LogAnd);
+        if ((isAnd || VN_IS(nodep, LogOr))
+            && nodep->rhsp()->exists([](const AstMemberRef* fieldp) {
+                   return !fieldp->fromp()->user1()
+                          && VN_IS(fieldp->fromp()->dtypep()->skipRefp(), ClassRefDType);
+               })) {
+            // A state term on the left can determine the result before the solver
+            // formats a field access on the right.
+            FileLine* const fl = nodep->fileline();
+            AstNodeExpr* const lhsp = nodep->lhsp()->unlinkFrBack();
+            AstNodeExpr* rhsp = nodep->rhsp()->unlinkFrBack();
+            if (rhsp->width() != 1) {
+                AstRedOr* const boolp = new AstRedOr{fl, rhsp};
+                boolp->user1(rhsp->user1());
+                rhsp = boolp;
+            }
+            AstConst* const shortCircuitp = new AstConst{fl, AstConst::BitTrue{}, !isAnd};
+            AstCond* const condp = new AstCond{fl, lhsp, isAnd ? rhsp : shortCircuitp,
+                                               isAnd ? shortCircuitp : rhsp};
+            condp->dtypeFrom(nodep);
+            condp->user1(true);
+            nodep->replaceWith(condp);
+            pushDeletep(nodep);
+            iterate(condp);
+            return;
+        }
         editSMT(nodep, nodep->lhsp(), nodep->rhsp());
+    }
+    // The state factor belongs to the underlying conjunction/disjunction. A logical
+    // negation exchanges which arm that factor can rule out.
+    static AstNodeExpr* guardOperandp(AstNodeExpr* exprp, bool& inverted) {
+        while (VN_IS(exprp, LogNot)
+               || (VN_IS(exprp, Not) && exprp->width() == 1
+                   && VN_AS(exprp, Not)->lhsp()->width() == 1)) {
+            inverted = !inverted;
+            exprp = VN_AS(exprp, NodeUniop)->lhsp();
+        }
+        return exprp;
+    }
+
+    // State factors can decide a logical condition before the solver sees any object field names.
+    static void collectGuardTerms(AstNodeExpr* exprp, bool isAnd,
+                                  std::vector<AstNodeExpr*>& stateTerms,
+                                  std::vector<AstNodeExpr*>& solverTerms) {
+        if (!exprp->user1()) {
+            stateTerms.push_back(exprp);
+        } else if (isAnd ? VN_IS(exprp, LogAnd) : VN_IS(exprp, LogOr)) {
+            AstNodeBiop* const op = VN_AS(exprp, NodeBiop);
+            collectGuardTerms(op->lhsp(), isAnd, stateTerms, solverTerms);
+            collectGuardTerms(op->rhsp(), isAnd, stateTerms, solverTerms);
+        } else {
+            solverTerms.push_back(exprp);
+        }
+    }
+    static AstNodeExpr* guardTermsp(const std::vector<AstNodeExpr*>& terms, bool isAnd,
+                                    bool clone = false) {
+        AstNodeExpr* resultp = nullptr;
+        for (AstNodeExpr* termp : terms) {
+            termp = clone ? termp->cloneTreePure(false) : termp->unlinkFrBack();
+            if (resultp) {
+                if (isAnd) {
+                    resultp = new AstLogAnd{termp->fileline(), resultp, termp};
+                } else {
+                    resultp = new AstLogOr{termp->fileline(), resultp, termp};
+                }
+                resultp->user1(termp->user1());
+            } else {
+                resultp = termp;
+            }
+        }
+        return resultp;
+    }
+    void visit(AstLogIf* nodep) override {
+        bool inverted = false;
+        AstNodeExpr* const guardp = guardOperandp(nodep->lhsp(), inverted);
+        const bool negatedOr = inverted && VN_IS(guardp, LogOr);
+        std::vector<AstNodeExpr*> stateTerms;
+        std::vector<AstNodeExpr*> solverTerms;
+        // !(state || rand) can be split just like !state && !rand.
+        if (negatedOr || (!inverted && VN_IS(guardp, LogAnd))) {
+            collectGuardTerms(guardp, !negatedOr, stateTerms, solverTerms);
+        } else {
+            collectGuardTerms(nodep->lhsp(), true, stateTerms, solverTerms);
+        }
+        if (stateTerms.empty()) {
+            visit(static_cast<AstNodeBiop*>(nodep));
+            return;
+        }
+        // An inactive branch may refer to a field of an object that does not exist.
+        // Build only its active SMT term; keep the solver-dependent factors symbolic.
+        FileLine* const fl = nodep->fileline();
+        AstNodeExpr* statep = guardTermsp(stateTerms, !negatedOr);
+        if (negatedOr) statep = new AstLogNot{fl, statep};
+        AstNodeExpr* activep = nodep->rhsp()->unlinkFrBack();
+        if (AstNodeExpr* solverp = guardTermsp(solverTerms, !negatedOr)) {
+            if (negatedOr) {
+                solverp = new AstLogNot{fl, solverp};
+                solverp->user1(true);
+            }
+            activep = new AstLogIf{fl, solverp, activep};
+            activep->user1(true);
+        }
+        AstCond* const condp
+            = new AstCond{fl, statep, activep, new AstConst{fl, AstConst::BitTrue{}}};
+        condp->dtypeSetBit();
+        condp->user1(nodep->user1());
+        nodep->replaceWith(condp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        iterate(condp);
     }
     void visit(AstNodeUniop* nodep) override {
         if (editFormat(nodep)) return;
@@ -2044,6 +2152,30 @@ class ConstraintExprVisitor final : public VNVisitor {
                 "Branches of conditional expression in constraint not converted to strings");
             nodep->dtypeSetString();
             return;
+        }
+        bool inverted = false;
+        AstNodeExpr* const guardp = guardOperandp(nodep->condp(), inverted);
+        const bool isAnd = VN_IS(guardp, LogAnd);
+        if (isAnd || VN_IS(guardp, LogOr)) {
+            std::vector<AstNodeExpr*> stateTerms;
+            std::vector<AstNodeExpr*> solverTerms;
+            collectGuardTerms(guardp, isAnd, stateTerms, solverTerms);
+            if (AstNodeExpr* const statep = guardTermsp(stateTerms, isAnd, true)) {
+                // A false conjunction factor rules out the true arm; a true disjunction
+                // factor rules out the false arm. The solver still chooses between both
+                // arms whenever the state alone cannot determine the result.
+                FileLine* const fl = nodep->fileline();
+                AstNodeExpr* const armp = (isAnd != inverted) ? nodep->thenp() : nodep->elsep();
+                VNRelinker handle;
+                armp->unlinkFrBack(&handle);
+                AstConst* const zerop
+                    = new AstConst{fl, AstConst::WidthedValue{}, nodep->width(), 0};
+                AstCond* const selectedp
+                    = new AstCond{fl, statep, isAnd ? armp : zerop, isAnd ? zerop : armp};
+                selectedp->dtypeFrom(nodep);
+                selectedp->user1(true);
+                handle.relink(selectedp);
+            }
         }
         // Fall back to "(ite cond then else)"
         visit(static_cast<AstNodeTriop*>(nodep));
@@ -2589,13 +2721,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         const AstConst* const nullp = neqp ? VN_CAST(neqp->rhsp(), Const) : nullptr;
         const bool handleGuard = nullp && nullp->num().isNull()
                                  && VN_IS(neqp->lhsp()->dtypep()->skipRefp(), ClassRefDType);
-        // A disabled state-only branch can name a field of an unallocated handle.
-        const bool guardedMember
-            = !nodep->condp()->user1() && nodep->exists([](AstMemberRef* refp) {
-                  return VN_IS(refp->fromp()->dtypep()->skipRefp(), ClassRefDType);
-              });
         if (foldOwner
-            && (handleGuard || nodep->user4() || guardedMember
+            && (handleGuard || nodep->user4()
                 || (!nodep->condp()->user1() && nodep->exists([](AstCMethodHard* methodp) {
                        return SmtUtil::objectFieldArrayp(methodp) != nullptr;
                    })))) {

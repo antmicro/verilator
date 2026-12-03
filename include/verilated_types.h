@@ -983,12 +983,6 @@ protected:
     void append(const T_Arg& value) {
         m_deque.push_back(T_Value{value});
     }
-    void appendAll() {}
-    template <typename T_Arg, typename... T_Args>
-    void appendAll(const T_Arg& arg, const T_Args&... args) {
-        append(arg);
-        appendAll(args...);
-    }
 
 public:
     // CONSTRUCTORS
@@ -1008,7 +1002,8 @@ public:
     // Verilog: '{a, b} or {a, q}
     template <typename... T_Args>
     explicit VlQueue(const T_Args&... args) {
-        appendAll(args...);
+        // Braced initializers append in operand order without recursive instantiation.
+        (void)std::initializer_list<int>{(append(args), 0)...};
     }
     // Verilog: '{index: value, default: value}, sized by new[size], else by the largest index
     explicit VlQueue(size_t size, const T_Value& defaultValue,

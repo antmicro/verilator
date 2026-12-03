@@ -1259,6 +1259,45 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
     }
 
+    // Registration is hoisted out of the source constraint. A child field or
+    // array is present only when every enclosing handle and downcast exists.
+    AstBegin* guardReceiverPath(AstBegin* initp, const AstMemberRef* memberp) const {
+        std::vector<AstNodeExpr*> handles;
+        AstClass* declarerp = memberp ? VN_CAST(memberp->varp()->user2p(), Class) : nullptr;
+        for (AstNodeExpr* p = memberp ? memberp->fromp() : nullptr; p;) {
+            if (VN_IS(p->dtypep()->skipRefp(), ClassRefDType)) {
+                if (AstNodeExpr* const narrowedp
+                    = V3Randomize::narrowReceiver(m_memberMap, p, declarerp, true)) {
+                    handles.push_back(narrowedp);
+                }
+                handles.push_back(p->cloneTree(false));
+            }
+            declarerp = nullptr;
+            if (const AstMemberRef* const refp = VN_CAST(p, MemberRef)) {
+                declarerp = VN_CAST(refp->varp()->user2p(), Class);
+                p = refp->fromp();
+            } else if (const AstMethodCall* const callp = VN_CAST(p, MethodCall)) {
+                p = callp->fromp();
+            } else if (const AstNodeSel* const selp = VN_CAST(p, NodeSel)) {
+                p = selp->fromp();
+            } else if (const AstCMethodHard* const methodp = VN_CAST(p, CMethodHard)) {
+                p = methodp->fromp();
+            } else {
+                break;
+            }
+        }
+        for (auto it = handles.rbegin(); it != handles.rend(); ++it) {
+            AstNodeExpr* const handlep = *it;
+            FileLine* const fl = handlep->fileline();
+            AstBegin* const bodyp = new AstBegin{fl, "", nullptr, true};
+            AstNodeExpr* const presentp
+                = new AstNeq{fl, handlep, new AstConst{fl, AstConst::Null{}}};
+            initp->addStmtsp(new AstIf{fl, presentp, bodyp});
+            initp = bodyp;
+        }
+        return initp;
+    }
+
     void createSolverArrayHandle(AstVar* const varp, AstClassRefDType* elemClassRefDtp,
                                  AstNodeModule* const classOrPackagep,
                                  const bool isUnpackedClassRefArray, const std::string& smtName,
@@ -1327,6 +1366,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             UASSERT_OBJ(taskp, varClassp, "No randomize() in class");
             initp = newInitBlockp(taskp);
         }
+        initp = guardReceiverPath(initp, memberRefp);
         // At the beginning, so declared before referenced
         initp->addDeclsp(iterVarp);
         if (assocDtp) {
@@ -1349,23 +1389,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                                const RandomizeMode randMode, AstMemberRef* const memberRefp,
                                const std::string& smtName, AstNodeModule* const classOrPackagep,
                                AstNodeModule* const classp, AstBegin* initp) {
-        // Registration is hoisted out of the source guard. Only bind fields for
-        // which storage exists, including intermediate handles of a member path.
-        if (memberRefp) {
-            FileLine* const fl = memberRefp->fileline();
-            AstNodeExpr* presentp = nullptr;
-            for (AstNodeExpr* p = memberRefp->fromp(); p;) {
-                AstNodeExpr* const checkp
-                    = new AstNeq{fl, p->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
-                presentp = presentp ? new AstLogAnd{fl, checkp, presentp} : checkp;
-                const AstMemberRef* const parentp = VN_CAST(p, MemberRef);
-                p = parentp ? parentp->fromp() : nullptr;
-            }
-            AstBegin* const guardedp
-                = new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), nullptr, true};
-            initp->addStmtsp(new AstIf{fl, presentp, guardedp});
-            initp = guardedp;
-        }
+        initp = guardReceiverPath(initp, memberRefp);
         uint32_t unpackedDims = 0;
         if (varp->dtypeSkipRefp()->isNonPackedArray()) {
             unpackedDims = varp->dtypep()->dimensions(false).second;
@@ -2558,34 +2582,6 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (!narrowedp) return false;
         memberp->fromp(narrowedp);
         return true;
-    }
-    // A hoisted registration is live only when its enclosing object handles exist.
-    AstBegin* guardReceiverPath(AstBegin* initp, const AstMemberRef* memberp) const {
-        std::vector<AstNodeExpr*> handles;
-        for (AstNodeExpr* p = memberp->fromp(); p;) {
-            if (VN_IS(p->dtypep()->skipRefp(), ClassRefDType)) handles.push_back(p);
-            if (const AstMemberRef* const refp = VN_CAST(p, MemberRef)) {
-                p = refp->fromp();
-            } else if (const AstMethodCall* const callp = VN_CAST(p, MethodCall)) {
-                p = callp->fromp();
-            } else if (const AstNodeSel* const selp = VN_CAST(p, NodeSel)) {
-                p = selp->fromp();
-            } else if (const AstCMethodHard* const methodp = VN_CAST(p, CMethodHard)) {
-                p = methodp->fromp();
-            } else {
-                break;
-            }
-        }
-        for (auto it = handles.rbegin(); it != handles.rend(); ++it) {
-            AstNodeExpr* const handlep = *it;
-            FileLine* const fl = handlep->fileline();
-            AstBegin* const bodyp = new AstBegin{fl, "", nullptr, true};
-            AstNodeExpr* const presentp
-                = new AstNeq{fl, handlep->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
-            initp->addStmtsp(new AstIf{fl, presentp, bodyp});
-            initp = bodyp;
-        }
-        return initp;
     }
     void editArrayHandleMember(AstMemberRef* nodep) {
         AstMemberRef* const origp = nodep->cloneTree(false);

@@ -197,6 +197,10 @@ public:
 
     void tagNodep(AstNode* nodep) { m_tagNodep = nodep; }
     AstNode* tagNodep() const { return m_tagNodep; }
+    void resetTimescale() {
+        m_timeLastUnit = v3Global.opt.timeDefaultUnit();
+        m_timeLastPrec = v3Global.opt.timeDefaultPrec();
+    }
     void lexTimescaleParse(FileLine* fl, const char* textp) VL_MT_DISABLED;
     AstPragma* createTimescale(FileLine* fl, bool unitSet, double unitVal, bool precSet,
                                double precVal) VL_MT_DISABLED;
@@ -302,8 +306,7 @@ public:
         : m_rootp{rootp}
         , m_filterp{filterp} {
         m_lexKwdLast = stateVerilogRecent();
-        m_timeLastUnit = v3Global.opt.timeDefaultUnit();
-        m_timeLastPrec = v3Global.opt.timeDefaultPrec();
+        resetTimescale();
     }
     ~V3ParseImp() VL_MT_DISABLED;
     void parserClear() VL_MT_DISABLED;

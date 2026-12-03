@@ -77,6 +77,26 @@ public:
     // this trigger should be fired on the first evaluation (at initialization)
     std::pair<AstNodeExpr*, bool> build(const AstSenItem* senItemp) VL_MT_DISABLED;
 
+    // Qualify a synthetic startup trigger with its edge direction and event guard.
+    AstNodeExpr* initialTriggerCondition(const AstSenItem* senItemp) {
+        FileLine* const flp = senItemp->fileline();
+        AstNodeExpr* conditionp = nullptr;
+        if (senItemp->edgeType() == VEdgeType::ET_POSEDGE
+            || senItemp->edgeType() == VEdgeType::ET_NEGEDGE) {
+            AstNodeExpr* const sensp = senItemp->sensp();
+            AstNodeExpr* const valuep
+                = hasNullableBase(sensp) ? sensp->cloneTree(false) : getCurr(sensp);
+            AstNodeExpr* levelp = new AstSel{flp, valuep, 0, 1};
+            if (senItemp->edgeType() == VEdgeType::ET_NEGEDGE) levelp = new AstNot{flp, levelp};
+            conditionp = guardExpr(levelp);
+        }
+        if (AstNodeExpr* const condp = senItemp->condp()) {
+            AstNodeExpr* const guardp = guardExpr(condp->cloneTreePure(false));
+            conditionp = conditionp ? new AstLogAnd{flp, guardp, conditionp} : guardp;
+        }
+        return conditionp;
+    }
+
     // Like above, but for a whole SenTree
     std::pair<AstNodeExpr*, bool> build(const AstSenTree* senTreep) VL_MT_DISABLED;
 

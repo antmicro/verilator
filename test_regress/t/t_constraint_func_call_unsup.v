@@ -9,7 +9,10 @@ class Cls;
   rand bit [7:0] y;
 
   function bit [7:0] complex_func(bit [7:0] m);
-    if (m > 128) return m;
+    if (m > 128) begin
+      repeat (2) m = {m[6:0], m[7]};
+      return m;
+    end
     else return m + 1;
   endfunction
 

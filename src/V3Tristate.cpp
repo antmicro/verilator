@@ -719,6 +719,14 @@ class TristateVisitor final : public TristateBaseVisitor {
 
     AstNodeExpr* getEnExprBasedOnOriginalp(AstNodeExpr* const nodep) {
         if (AstVarRef* const varrefp = VN_CAST(nodep, VarRef)) {
+            // A local variable without a Z driver can contain 0, 1 or X. Reading an
+            // undriven enable for it would incorrectly classify a stored zero as Z.
+            AstVar* const varp = varrefp->varp();
+            if (varp->varType() == VVarType::VAR && !varp->isIO()
+                && findParentModule(varp) == m_modp && !m_tgraph.isTristate(varp)
+                && !hasHierVariableDriver(varp) && !m_forceEnVars.count(varp)) {
+                return newAllZerosOrOnes(nodep, true);
+            }
             return newEnVarRefp(varrefp);
         } else if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
             return hierReadEnablep(xrefp);

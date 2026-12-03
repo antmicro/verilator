@@ -1913,6 +1913,63 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (editFormat(nodep)) return;
         editSMT(nodep, nodep->lhsp(), nodep->rhsp());
     }
+    // State factors can decide a logical condition before the solver sees any object field names.
+    static void collectGuardTerms(AstNodeExpr* exprp, bool isAnd,
+                                  std::vector<AstNodeExpr*>& stateTerms,
+                                  std::vector<AstNodeExpr*>& solverTerms) {
+        if (!exprp->user1()) {
+            stateTerms.push_back(exprp);
+        } else if (isAnd ? VN_IS(exprp, LogAnd) : VN_IS(exprp, LogOr)) {
+            AstNodeBiop* const op = VN_AS(exprp, NodeBiop);
+            collectGuardTerms(op->lhsp(), isAnd, stateTerms, solverTerms);
+            collectGuardTerms(op->rhsp(), isAnd, stateTerms, solverTerms);
+        } else {
+            solverTerms.push_back(exprp);
+        }
+    }
+    static AstNodeExpr* guardTermsp(const std::vector<AstNodeExpr*>& terms, bool isAnd,
+                                    bool clone = false) {
+        AstNodeExpr* resultp = nullptr;
+        for (AstNodeExpr* termp : terms) {
+            termp = clone ? termp->cloneTreePure(false) : termp->unlinkFrBack();
+            if (resultp) {
+                if (isAnd) {
+                    resultp = new AstLogAnd{termp->fileline(), resultp, termp};
+                } else {
+                    resultp = new AstLogOr{termp->fileline(), resultp, termp};
+                }
+                resultp->user1(termp->user1());
+            } else {
+                resultp = termp;
+            }
+        }
+        return resultp;
+    }
+    void visit(AstLogIf* nodep) override {
+        std::vector<AstNodeExpr*> stateTerms;
+        std::vector<AstNodeExpr*> solverTerms;
+        collectGuardTerms(nodep->lhsp(), true, stateTerms, solverTerms);
+        if (stateTerms.empty()) {
+            visit(static_cast<AstNodeBiop*>(nodep));
+            return;
+        }
+        // An inactive branch may refer to a field of an object that does not exist.
+        // Build only its active SMT term; keep the solver-dependent factors symbolic.
+        FileLine* const fl = nodep->fileline();
+        AstNodeExpr* const statep = guardTermsp(stateTerms, true);
+        AstNodeExpr* activep = nodep->rhsp()->unlinkFrBack();
+        if (AstNodeExpr* const solverp = guardTermsp(solverTerms, true)) {
+            activep = new AstLogIf{fl, solverp, activep};
+            activep->user1(true);
+        }
+        AstCond* const condp
+            = new AstCond{fl, statep, activep, new AstConst{fl, AstConst::BitTrue{}}};
+        condp->dtypeSetBit();
+        condp->user1(nodep->user1());
+        nodep->replaceWith(condp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        iterate(condp);
+    }
     void visit(AstNodeUniop* nodep) override {
         if (editFormat(nodep)) return;
         editSMT(nodep, nodep->lhsp());
@@ -1932,6 +1989,28 @@ class ConstraintExprVisitor final : public VNVisitor {
                 "Branches of conditional expression in constraint not converted to strings");
             nodep->dtypeSetString();
             return;
+        }
+        const bool isAnd = VN_IS(nodep->condp(), LogAnd);
+        if (isAnd || VN_IS(nodep->condp(), LogOr)) {
+            std::vector<AstNodeExpr*> stateTerms;
+            std::vector<AstNodeExpr*> solverTerms;
+            collectGuardTerms(nodep->condp(), isAnd, stateTerms, solverTerms);
+            if (AstNodeExpr* const statep = guardTermsp(stateTerms, isAnd, true)) {
+                // A false conjunction factor rules out the true arm; a true disjunction
+                // factor rules out the false arm. The solver still chooses between both
+                // arms whenever the state alone cannot determine the result.
+                FileLine* const fl = nodep->fileline();
+                AstNodeExpr* const armp = isAnd ? nodep->thenp() : nodep->elsep();
+                VNRelinker handle;
+                armp->unlinkFrBack(&handle);
+                AstConst* const zerop
+                    = new AstConst{fl, AstConst::WidthedValue{}, nodep->width(), 0};
+                AstCond* const selectedp
+                    = new AstCond{fl, statep, isAnd ? armp : zerop, isAnd ? zerop : armp};
+                selectedp->dtypeFrom(nodep);
+                selectedp->user1(true);
+                handle.relink(selectedp);
+            }
         }
         // Fall back to "(ite cond then else)"
         visit(static_cast<AstNodeTriop*>(nodep));

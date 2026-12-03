@@ -3862,12 +3862,14 @@ void AstPropSpec::dump(std::ostream& str) const {
     }
     if (fromInstanceChain()) str << " [CHAIN]";
     if (sequenceLowered()) str << " [NFA]";
+    if (hasVacuousPass()) str << " [VACUOUSPASS]";
 }
 void AstPropSpec::dumpJson(std::ostream& str) const {
     if (propStrength() != VPropStrength::DEFAULT)
         dumpJsonStr(str, "strength", propStrength().ascii());
     dumpJsonBoolFuncIf(str, fromInstanceChain);
     dumpJsonBoolFuncIf(str, sequenceLowered);
+    dumpJsonBoolFuncIf(str, hasVacuousPass);
     dumpJsonGen(str);
 }
 void AstPull::dump(std::ostream& str) const {

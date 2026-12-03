@@ -1896,9 +1896,11 @@ class AstPropSpec final : public AstNode {
     // @astgen op2 := disablep : Optional[AstNodeExpr]
     // @astgen op3 := propp : AstNodeExpr
     // @astgen op4 := matchCountp : Optional[AstNodeExpr] // Cover sequence matches this tick
+    // @astgen ptr := m_failCountp : Optional[AstVar]  // Number of rejected attempts this tick
     VPropStrength m_propStrength = VPropStrength::DEFAULT;
     bool m_sequenceLowered = false;  // NFA supplies the match and action-replay logic
     bool m_fromInstanceChain = false;  // Body of a property instance whose body is an instance
+    bool m_hasVacuousPass = false;  // First pass action checks the current implication antecedent
 
 public:
     AstPropSpec(FileLine* fl, AstSenItem* sensesp, AstNodeExpr* disablep, AstNodeExpr* propp,
@@ -1916,6 +1918,10 @@ public:
         return true;
     }  // Used under Cover, which expects a bool child
     VPropStrength propStrength() const { return m_propStrength; }
+    AstVar* failCountp() const { return m_failCountp; }
+    void failCountp(AstVar* varp) { m_failCountp = varp; }
+    bool hasVacuousPass() const { return m_hasVacuousPass; }
+    void hasVacuousPass(bool flag) { m_hasVacuousPass = flag; }
     bool sequenceLowered() const { return m_sequenceLowered; }
     void sequenceLowered(bool flag) { m_sequenceLowered = flag; }
     bool fromInstanceChain() const { return m_fromInstanceChain; }

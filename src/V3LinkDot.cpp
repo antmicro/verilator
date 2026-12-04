@@ -4754,7 +4754,6 @@ class LinkDotResolveVisitor final : public VNVisitor {
             }
         }
         const DotPosition initialDotPos = m_ds.m_dotPos;
-        VL_RESTORER(m_randSymp);
         {
             if (start) {  // Starting dot sequence
                 UINFOTREE(9, nodep, "", "dot-in");
@@ -4982,6 +4981,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         const DotStates lastStates = m_ds;
         const bool start = (m_ds.m_dotPos == DP_NONE);  // Save, as m_dotp will be changed
         bool first = start || m_ds.m_dotPos == DP_FIRST;
+        VL_RESTORER(m_randSymp);
 
         if (start) {
             m_ds.init(m_curSymp);
@@ -5054,6 +5054,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 AstClassOrPackageRef* const cpackagerefp
                     = VN_AS(m_ds.m_dotp->lhsp(), ClassOrPackageRef);
                 if (cpackagerefp->name() == "local::") {
+                    // Bypass the target only for this name, not for expressions in its selects.
                     m_randSymp = nullptr;
                     first = true;
                 } else if (!cpackagerefp->classOrPackageSkipp()) {

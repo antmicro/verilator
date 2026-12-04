@@ -2851,9 +2851,13 @@ AstNodeDType::CTypeRecursed AstNodeDType::cTypeRecurse(bool compound, bool packe
     const AstNodeDType* const dtypep = this->skipRefp();
     if (const auto* const adtypep = VN_CAST(dtypep, AssocArrayDType)) {
         UASSERT_OBJ(!packed, this, "Unsupported type for packed struct or union");
-        const CTypeRecursed key = adtypep->keyDTypep()->cTypeRecurse(true, false);
+        const AstNodeDType* const keyp = adtypep->keyDTypep()->skipRefp();
+        const CTypeRecursed key = keyp->cTypeRecurse(true, false);
         const CTypeRecursed val = adtypep->subDTypep()->cTypeRecurse(true, false);
-        info.m_type = "::VlAssocArray<" + key.m_type + ", " + val.m_type + ">";
+        const string cmp = keyp->isIntegralOrPacked() && keyp->isSigned()
+                               ? ", ::VlSignedKeyLess<" + cvtToStr(keyp->width()) + ">"
+                               : "";
+        info.m_type = "::VlAssocArray<" + key.m_type + ", " + val.m_type + cmp + ">";
     } else if (const auto* const adtypep = VN_CAST(dtypep, CDType)) {
         UASSERT_OBJ(!packed, this, "Unsupported type for packed struct or union");
         info.m_type = adtypep->name();

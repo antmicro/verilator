@@ -232,6 +232,11 @@ class WidthSelVisitor final : public VNVisitor {
             // SELBIT(array, index) -> ARRAYSEL(array, index)
             AstNodeExpr* subp = rhsp;
             if (fromRange.lo() != 0 || fromRange.hi() < 0) {
+                // The declared bounds are int values. Preserve the signed value of a
+                // narrower subscript before the unsigned internal offset arithmetic.
+                if (subp->isSigned() && subp->width() < 32) {
+                    subp = new AstExtendS{nodep->fileline(), subp, 32};
+                }
                 subp = newSubNeg(subp, fromRange.lo());
             }
             AstArraySel* const newp = new AstArraySel{nodep->fileline(), fromp, subp};

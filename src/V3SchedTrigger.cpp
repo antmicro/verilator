@@ -859,6 +859,11 @@ class AwaitBeforeTrigVisitor final : public VNVisitor {
     std::map<size_t, std::map<size_t, std::vector<AstNodeExpr*>>>
     getUsedTriggersToTrees(const std::set<size_t>& usedTriggers) {
         std::map<size_t, std::map<size_t, std::vector<AstNodeExpr*>>> usedTrigsToUsingTrees;
+        // A shared previous-value update can consume an edge used only by a
+        // static process. Its word still has to reach the trigger accumulator.
+        for (const size_t idx : usedTriggers) {
+            (void)usedTrigsToUsingTrees[idx / TriggerKit::WORD_SIZE];
+        }
         for (const BeforeTrig& beforeTrig : m_beforeTrigs) {
             const AstSenTree* const senTreep = beforeTrig.m_senTreep;
             AstNodeExpr* const schedp = beforeTrig.m_schedp;

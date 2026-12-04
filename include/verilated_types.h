@@ -1575,11 +1575,11 @@ struct VlContainsCustomStruct<VlQueue<T_Value, N_MaxSize>> : VlContainsCustomStr
 // There are no multithreaded locks on this; the base variable must
 // be protected by other means
 //
-template <typename T_Key, typename T_Value>
+template <typename T_Key, typename T_Value, typename T_Compare = std::less<T_Key>>
 class VlAssocArray final {
 private:
     // TYPES
-    using Map = std::map<T_Key, T_Value>;
+    using Map = std::map<T_Key, T_Value, T_Compare>;
 
 public:
     using key_type = T_Key;
@@ -1611,6 +1611,12 @@ public:
         , m_hasExplicitDefault{true} {}
     ~VlAssocArray() = default;
     VlAssocArray(const VlAssocArray&) = default;
+    // Equivalent HDL index types can iterate the same keys in different orders.
+    template <typename T_OtherCompare>
+    VlAssocArray(const VlAssocArray<T_Key, T_Value, T_OtherCompare>& rhs)
+        : m_map{rhs.begin(), rhs.end()}
+        , m_defaultValue{rhs.atDefault()}
+        , m_hasExplicitDefault{rhs.hasExplicitDefault()} {}
     VlAssocArray(VlAssocArray&&) = default;
     VlAssocArray& operator=(const VlAssocArray&) = default;
     VlAssocArray& operator=(VlAssocArray&&) = default;
@@ -1922,17 +1928,19 @@ public:
     }
 };
 
-template <typename T_Key, typename T_Value>
-std::string VL_TO_STRING(const VlAssocArray<T_Key, T_Value>& obj) {
+template <typename T_Key, typename T_Value, typename T_Compare>
+std::string VL_TO_STRING(const VlAssocArray<T_Key, T_Value, T_Compare>& obj) {
     return obj.to_string();
 }
 
-template <typename T_Key, typename T_Value>
-struct VlContainsCustomStruct<VlAssocArray<T_Key, T_Value>> : VlContainsCustomStruct<T_Value> {};
+template <typename T_Key, typename T_Value, typename T_Compare>
+struct VlContainsCustomStruct<VlAssocArray<T_Key, T_Value, T_Compare>>
+    : VlContainsCustomStruct<T_Value> {};
 
-template <typename T_Key, typename T_Value>
+template <typename T_Key, typename T_Value, typename T_Compare>
 void VL_READMEM_N(bool hex, int bits, const std::string& filename,
-                  VlAssocArray<T_Key, T_Value>& obj, QData start, QData end) VL_MT_SAFE {
+                  VlAssocArray<T_Key, T_Value, T_Compare>& obj, QData start,
+                  QData end) VL_MT_SAFE {
     VlReadMem rmem{hex, bits, filename, start, end};
     if (VL_UNLIKELY(!rmem.isOpen())) return;
     while (true) {
@@ -1946,15 +1954,16 @@ void VL_READMEM_N(bool hex, int bits, const std::string& filename,
     }
 }
 
-template <typename T_Key, typename T_Value>
+template <typename T_Key, typename T_Value, typename T_Compare>
 void VL_WRITEMEM_N(bool hex, int bits, const std::string& filename,
-                   const VlAssocArray<T_Key, T_Value>& obj, QData start, QData end) VL_MT_SAFE {
+                   const VlAssocArray<T_Key, T_Value, T_Compare>& obj, QData start,
+                   QData end) VL_MT_SAFE {
     VlWriteMem wmem{hex, bits, filename, start, end};
     if (VL_UNLIKELY(!wmem.isOpen())) return;
     const QData lo = std::min(start, end);
     const QData hi = std::max(start, end);
     const auto printIfInRange
-        = [&](const typename VlAssocArray<T_Key, T_Value>::const_iterator& it) {
+        = [&](const typename VlAssocArray<T_Key, T_Value, T_Compare>::const_iterator& it) {
               const QData addr = it->first;
               if (addr >= lo && addr <= hi) wmem.print(addr, true, &(it->second));
           };

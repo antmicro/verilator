@@ -59,8 +59,9 @@ class VlRandArraySnapshot final {
         dst.resize(src.size());
         for (int i = 0; i < src.size(); ++i) apply(dst.atWrite(i), src.at(i));
     }
-    template <typename K, typename T>
-    static void apply(VlAssocArray<K, T>& dst, const VlAssocArray<K, T>& src) {
+    template <typename K, typename T, typename T_Compare>
+    static void apply(VlAssocArray<K, T, T_Compare>& dst,
+                      const VlAssocArray<K, T, T_Compare>& src) {
         for (auto it = dst.begin(); it != dst.end();) {
             const auto curr = it++;
             if (!src.exists(curr->first)) dst.erase(curr->first);
@@ -218,8 +219,8 @@ template <typename T>
 struct VlRandomAssocKeyWidths final {
     static void push(std::vector<size_t>&) {}
 };
-template <typename T_Key, typename T_Value>
-struct VlRandomAssocKeyWidths<VlAssocArray<T_Key, T_Value>> final {
+template <typename T_Key, typename T_Value, typename T_Compare>
+struct VlRandomAssocKeyWidths<VlAssocArray<T_Key, T_Value, T_Compare>> final {
     static void push(std::vector<size_t>& widths) {
         widths.push_back(std::is_same<T_Key, std::string>::value ? 128 : sizeof(T_Key) * 8);
         VlRandomAssocKeyWidths<T_Value>::push(widths);
@@ -875,16 +876,17 @@ public:
     }
 
     // Register associative array of non-struct types
-    template <typename T_Key, typename T_Value>
+    template <typename T_Key, typename T_Value, typename T_Compare>
     typename std::enable_if<!VlContainsCustomStruct<T_Value>::value, void>::type
-    write_var(VlAssocArray<T_Key, T_Value>& var, int width, const char* name, int dimension,
+    write_var(VlAssocArray<T_Key, T_Value, T_Compare>& var, int width, const char* name,
+              int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
+        using Array = VlAssocArray<T_Key, T_Value, T_Compare>;
         if (m_vars.find(name) == m_vars.end()) {
             std::vector<size_t> keyWidths;
-            VlRandomAssocKeyWidths<VlAssocArray<T_Key, T_Value>>::push(keyWidths);
-            m_vars[name]
-                = std::make_shared<const VlRandomArrayVarTemplate<VlAssocArray<T_Key, T_Value>>>(
-                    name, width, &var, dimension, randmodeIdx, keyWidths);
+            VlRandomAssocKeyWidths<Array>::push(keyWidths);
+            m_vars[name] = std::make_shared<const VlRandomArrayVarTemplate<Array>>(
+                name, width, &var, dimension, randmodeIdx, keyWidths);
         }
         if (dimension > 0) {
             m_index = 0;
@@ -895,9 +897,10 @@ public:
     }
 
     // Register associative array of structs
-    template <typename T_Key, typename T_Value>
+    template <typename T_Key, typename T_Value, typename T_Compare>
     typename std::enable_if<VlContainsCustomStruct<T_Value>::value, void>::type
-    write_var(VlAssocArray<T_Key, T_Value>& var, int /*width*/, const char* name, int dimension,
+    write_var(VlAssocArray<T_Key, T_Value, T_Compare>& var, int /*width*/, const char* name,
+              int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
         record_struct_arr(var, name, dimension, {}, {}, randmodeIdx);
     }
@@ -1000,8 +1003,8 @@ public:
     }
 
     // Recursively record all elements in an associative array
-    template <typename T_Key, typename T_Value>
-    void record_arr_table(VlAssocArray<T_Key, T_Value>& var, const std::string& name,
+    template <typename T_Key, typename T_Value, typename T_Compare>
+    void record_arr_table(VlAssocArray<T_Key, T_Value, T_Compare>& var, const std::string& name,
                           int dimension, std::vector<IData> indices,
                           std::vector<size_t> idxWidths) {
         if ((dimension > 0) && (var.size() != 0)) {
@@ -1030,8 +1033,8 @@ public:
     }
 
     // Recursively update pointers to all elements in an associative array
-    template <typename T_Key, typename T_Value>
-    void update_arr_table(VlAssocArray<T_Key, T_Value>& var, const std::string& name,
+    template <typename T_Key, typename T_Value, typename T_Compare>
+    void update_arr_table(VlAssocArray<T_Key, T_Value, T_Compare>& var, const std::string& name,
                           int dimension) {
         assert(dimension > 0);
         for (auto it = var.begin(); it != var.end(); ++it) {
@@ -1122,8 +1125,8 @@ public:
     }
 
     // Recursively process associative arrays of structs
-    template <typename T_Key, typename T_Value>
-    void record_struct_arr(VlAssocArray<T_Key, T_Value>& var, const std::string& name,
+    template <typename T_Key, typename T_Value, typename T_Compare>
+    void record_struct_arr(VlAssocArray<T_Key, T_Value, T_Compare>& var, const std::string& name,
                            int dimension, const std::vector<IData>& indices,
                            const std::vector<size_t>& idxWidths, std::uint32_t randmodeIdx) {
         if ((dimension > 0) && (!var.empty())) {
@@ -1136,8 +1139,8 @@ public:
         }
     }
 
-    template <typename T_Key, typename T_Value>
-    void update_struct_arr(VlAssocArray<T_Key, T_Value>& var, const std::string& name) {
+    template <typename T_Key, typename T_Value, typename T_Compare>
+    void update_struct_arr(VlAssocArray<T_Key, T_Value, T_Compare>& var, const std::string& name) {
         for (auto it = var.begin(); it != var.end(); ++it) {
             const T_Key& key = it->first;
 
@@ -1220,24 +1223,24 @@ public:
         update_struct_arr(var, name);
     }
 
-    template <typename T_Key, typename T_Value>
+    template <typename T_Key, typename T_Value, typename T_Compare>
     typename std::enable_if<!VlContainsCustomStruct<T_Value>::value, void>::type
-    update_var(VlAssocArray<T_Key, T_Value>& var, const char* name) {
+    update_var(VlAssocArray<T_Key, T_Value, T_Compare>& var, const char* name) {
+        using Array = VlAssocArray<T_Key, T_Value, T_Compare>;
         auto it = m_vars.find(name);
         assert(it != m_vars.end());
         const int dimension = it->second->dimension();
         std::vector<size_t> keyWidths;
-        VlRandomAssocKeyWidths<VlAssocArray<T_Key, T_Value>>::push(keyWidths);
-        it->second
-            = std::make_shared<const VlRandomArrayVarTemplate<VlAssocArray<T_Key, T_Value>>>(
-                name, it->second->width(), &var, dimension, it->second->randModeIdx(), keyWidths);
+        VlRandomAssocKeyWidths<Array>::push(keyWidths);
+        it->second = std::make_shared<const VlRandomArrayVarTemplate<Array>>(
+            name, it->second->width(), &var, dimension, it->second->randModeIdx(), keyWidths);
         m_index = 0;
         update_arr_table(var, name, dimension);
     }
 
-    template <typename T_Key, typename T_Value>
+    template <typename T_Key, typename T_Value, typename T_Compare>
     typename std::enable_if<VlContainsCustomStruct<T_Value>::value, void>::type
-    update_var(VlAssocArray<T_Key, T_Value>& var, const char* name) {
+    update_var(VlAssocArray<T_Key, T_Value, T_Compare>& var, const char* name) {
         update_struct_arr(var, name);
     }
 
@@ -1770,8 +1773,8 @@ public:
     }
 
     // Associative array randomization
-    template <typename T_Key, typename T_Value>
-    bool basicStdRandomization(VlAssocArray<T_Key, T_Value>& value, size_t width) {
+    template <typename T_Key, typename T_Value, typename T_Compare>
+    bool basicStdRandomization(VlAssocArray<T_Key, T_Value, T_Compare>& value, size_t width) {
         T_Key key;
         for (int exists = value.first(key); exists; exists = value.next(key)) {
             basicStdRandomization(value.atWrite(key), width);
@@ -1799,8 +1802,8 @@ public:
         }
         return true;
     }
-    template <typename T_Key, typename T_Value, typename T_Table>
-    bool basicStdRandomization(VlAssocArray<T_Key, T_Value>& value, size_t width,
+    template <typename T_Key, typename T_Value, typename T_Compare, typename T_Table>
+    bool basicStdRandomization(VlAssocArray<T_Key, T_Value, T_Compare>& value, size_t width,
                                const T_Table& table) {
         T_Key key;
         for (int exists = value.first(key); exists; exists = value.next(key)) {

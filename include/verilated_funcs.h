@@ -1242,6 +1242,16 @@ inline int _vl_cmps_w(int lbits, WDataInP const lwp, WDataInP const rwp) VL_PURE
     return 0;  // ==
 }
 
+// Integral associative-array keys are ordered at their declared width (IEEE 1800-2023 7.8.4).
+template <int N_Bits>
+struct VlSignedKeyLess final {
+    bool operator()(QData lhs, QData rhs) const { return VL_LTS_IQQ(N_Bits, lhs, rhs); }
+    template <std::size_t N_Words>
+    bool operator()(const VlWide<N_Words>& lhs, const VlWide<N_Words>& rhs) const {
+        return _vl_cmps_w(N_Bits, lhs, rhs) < 0;
+    }
+};
+
 //=========================================================================
 // Expressions
 

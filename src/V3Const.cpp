@@ -173,7 +173,8 @@ class ConstBitOpTreeVisitor final : public VNVisitorConst {
         int msb() const { return std::min(m_msb, varWidth() - 1); }
         int varWidth() const {
             UASSERT(m_refp, "m_refp should be set");
-            const int width = m_refp->varp()->widthMin();
+            // Not widthMin(): bits above it may be set, as in temporaries of uncleaned values
+            const int width = m_refp->varp()->width();
             if (!m_refp->isWide()) {
                 UASSERT_OBJ(m_wordIdx == -1, m_refp, "Bad word index into non-wide");
                 return width;
@@ -2441,6 +2442,10 @@ class ConstVisitor final : public VNVisitor {
         AstNodeAssign* const nextp = VN_CAST(nodep->nextp(), NodeAssign);
         if (!nextp) return false;
         if (nodep->type() != nextp->type()) return false;
+        // Merging would apply the first's intra-assignment timing control to both
+        if (!AstNode::sameGateTree(nodep->timingControlp(), nextp->timingControlp())) return false;
+        // Blocking assignments wait for each timing control in turn
+        if (nodep->timingControlp() && !VN_IS(nodep, AssignDly)) return false;
         const AstSel* const sel2p = VN_CAST(nextp->lhsp(), Sel);
         if (!sel2p) return false;
         AstVarRef* const varref1p = VN_CAST(sel1p->fromp(), VarRef);

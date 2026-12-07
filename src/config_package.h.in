@@ -49,6 +49,9 @@ PACKAGE_VERSION_STRING_CHAR
 // Define if compiled with AddressSanitizer
 #undef HAVE_DEV_ASAN
 
+// Define if compiled with UndefinedBehaviorSanitizer
+#undef HAVE_DEV_UBSAN
+
 // Define if compiled with code coverage collection
 #undef HAVE_DEV_GCOV
 

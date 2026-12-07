@@ -631,9 +631,11 @@ AC_SUBST(HAVE_DEV_ASAN)
 if test "$CFG_WITH_DEV_UBSAN" = "yes"; then
   _MY_CXX_CHECK_IFELSE(-fsanitize=undefined,
     [CFG_CXXFLAGS_SRC="$CFG_CXXFLAGS_SRC -fsanitize=undefined"
-     CFG_LDFLAGS_SRC="$CFG_LDFLAGS_SRC -fsanitize=undefined"]
+     CFG_LDFLAGS_SRC="$CFG_LDFLAGS_SRC -fsanitize=undefined"
+     AC_DEFINE([HAVE_DEV_UBSAN],[1],[Defined if built with UndefinedBehaviorSanitizer])]
   )
 fi
+AC_SUBST(HAVE_DEV_UBSAN)
 _MY_CXX_CHECK_OPT(CFG_CXXFLAGS_SRC,-Qunused-arguments)
 _MY_CXX_CHECK_OPT(CFG_CXXFLAGS_SRC,-Wno-shadow)
 _MY_CXX_CHECK_OPT(CFG_CXXFLAGS_SRC,-Wno-unnecessary-virtual-specifier)

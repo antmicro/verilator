@@ -888,6 +888,8 @@ string V3Options::getSupported(const string& var) {
         return "1";
     } else if (var == "DEV_GCOV" && devGcov()) {
         return "1";
+    } else if (var == "DEV_UBSAN" && devUbsan()) {
+        return "1";
         // cppcheck-suppress knownConditionTrueFalse
     } else if (var == "SYSTEMC" && systemCFound()) {
         return "1";
@@ -927,6 +929,14 @@ bool V3Options::devAsan() {
 
 bool V3Options::devGcov() {
 #ifdef HAVE_DEV_GCOV
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool V3Options::devUbsan() {
+#ifdef HAVE_DEV_UBSAN
     return true;
 #else
     return false;

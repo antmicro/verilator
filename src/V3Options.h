@@ -903,6 +903,7 @@ public:
     static bool coroutineSupport();  // Configured C++ compiler supports coroutines
     static bool devAsan();  // 'verilator_bin' built with AddressSanitizer
     static bool devGcov();  // 'verilator_bin' built with code coverage for gcov
+    static bool devUbsan();  // 'verilator_bin' built with UndefinedBehaviorSanitizer
     static bool tsanSupport();  // Configured C++ compiler supports ThreadSanitizer
 
     // METHODS (file utilities using these options)

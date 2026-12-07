@@ -23,6 +23,7 @@ source "$(dirname "$0")/ci-common.bash"
 # Parse arguments
 
 OPT_ASAN=0
+OPT_UBSAN=0
 OPT_CCWARN=0
 OPT_GCOV=0
 OPT_LIGHT_DEBUG=0
@@ -31,6 +32,7 @@ OPT_PREFIX=
 while [ $# -gt 0 ]; do
   case "$1" in
     --asan) OPT_ASAN=1 ;;
+    --ubsan) OPT_UBSAN=1 ;;
     --ccwarn) OPT_CCWARN=1 ;;
     --compiler)
       [ $# -ge 2 ] || fatal "--compiler requires an argument"
@@ -72,6 +74,9 @@ if [ "$OPT_ASAN" = 1 ]; then
   # Replaces VNUser's union with a std::variant to validate type usage.
   # Only takes effect when the build is C++17 or newer.
   CXX="$CXX -DVL_USER_TYPE_CHECKS"
+fi
+if [ "$OPT_UBSAN" = 1 ]; then
+  CONFIGURE_ARGS="$CONFIGURE_ARGS --enable-dev-ubsan"
 fi
 if [ "$OPT_GCOV" = 1 ]; then
   CONFIGURE_ARGS="$CONFIGURE_ARGS --enable-dev-gcov"

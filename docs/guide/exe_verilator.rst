@@ -1237,7 +1237,7 @@ Summary:
    :file:`*.mk` files.
 
    Feature may be one of the following: COROUTINES, DEV_ASAN, DEV_GCOV,
-   SYSTEMC, TSAN.
+   DEV_UBSAN, SYSTEMC, TSAN.
 
 .. option:: --getenv <variable>
 

@@ -26,6 +26,11 @@ on:
         required: false
         default: false
         type: boolean
+      dev-ubsan:
+        description: "Build Verilator with the undefined behavior sanitizer (--enable-dev-ubsan)"
+        required: false
+        default: false
+        type: boolean
       install:
         description: "Archive the Verilator installation, not the repo tree"
         required: false
@@ -45,7 +50,8 @@ on:
         value: ${{ jobs.build.outputs.archive }}
 
 env:
-  CACHE_BASE_KEY: build-${{ inputs.runs-on }}-${{ inputs.cc }}${{ inputs.ccwarn && '-ccwarn' || '' }}${{ inputs.dev-asan && '-asan' || '' }}${{ inputs.dev-gcov && '-gcov' || '' }}
+  CACHE_BASE_KEY: build-${{ inputs.runs-on }}-${{ inputs.cc }}${{ inputs.ccwarn && '-ccwarn' || '' }}${{ inputs.dev-asan && '-asan' || '' }}${{ inputs.dev-gcov && '-gcov' || '' }}${{ inputs.dev-ubsan &&
+    '-ubsan' || '' }}
   CCACHE_COMPILERCHECK: content
   CCACHE_DIR: ${{ github.workspace }}/.ccache
 
@@ -102,7 +108,8 @@ jobs:
             --light-debug \
             ${{ inputs.ccwarn && '--ccwarn' || '' }} \
             ${{ inputs.dev-asan && '--asan' || '' }} \
-            ${{ inputs.dev-gcov && '--gcov' || '' }}
+            ${{ inputs.dev-gcov && '--gcov' || '' }} \
+            ${{ inputs.dev-ubsan && '--ubsan' || '' }}
 
       - name: Install
         if: ${{ inputs.install }}
@@ -117,6 +124,7 @@ jobs:
           ARCHIVE="$ARCHIVE${{ inputs.ccwarn && '-ccwarn' || '' }}"
           ARCHIVE="$ARCHIVE${{ inputs.dev-asan && '-asan' || '' }}"
           ARCHIVE="$ARCHIVE${{ inputs.dev-gcov && '-gcov' || '' }}"
+          ARCHIVE="$ARCHIVE${{ inputs.dev-ubsan && '-ubsan' || '' }}"
           ARCHIVE="$ARCHIVE.tar.zst"
           # zstd compresses faster than gzip and decompresses far faster in the many downstream jobs
           ZSTD_NBTHREADS=0 tar --posix --zstd -c -f "$ARCHIVE" ${{ inputs.install && 'install' || 'repo' }}

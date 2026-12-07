@@ -168,6 +168,7 @@ class Capabilities:
     _cached_have_cxx_module_scan = None
     _cached_have_dev_asan = None
     _cached_have_dev_gcov = None
+    _cached_have_dev_ubsan = None
     _cached_have_gdb = None
     _cached_have_lldb = None
     _cached_have_sc = None
@@ -237,6 +238,13 @@ class Capabilities:
         return Capabilities._cached_have_dev_gcov
 
     @staticproperty
+    def have_dev_ubsan() -> bool:  # pylint: disable=no-method-argument
+        if Capabilities._cached_have_dev_ubsan is None:
+            Capabilities._cached_have_dev_ubsan = bool(
+                Capabilities._verilator_get_supported('DEV_UBSAN'))
+        return Capabilities._cached_have_dev_ubsan
+
+    @staticproperty
     def have_gdb() -> bool:  # pylint: disable=no-method-argument
         if Capabilities._cached_have_gdb is None:
             out = VtOs.run_capture('gdb --version 2>/dev/null', check=False)
@@ -296,6 +304,7 @@ class Capabilities:
         _ignore = Capabilities.have_coroutines
         _ignore = Capabilities.have_dev_asan
         _ignore = Capabilities.have_dev_gcov
+        _ignore = Capabilities.have_dev_ubsan
         _ignore = Capabilities.have_gdb
         _ignore = Capabilities.have_lldb
         _ignore = Capabilities.have_sc
@@ -1942,6 +1951,10 @@ class VlTest:
     @property
     def have_dev_gcov(self) -> bool:
         return Capabilities.have_dev_gcov
+
+    @property
+    def have_dev_ubsan(self) -> bool:
+        return Capabilities.have_dev_ubsan
 
     @property
     def have_gdb(self) -> bool:

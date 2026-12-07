@@ -98,6 +98,7 @@ jobs:
     uses: ./.github/workflows/reusable-build.yml
     with:
       cc: gcc
+      dev-ubsan: true
       runs-on: ubuntu-26.04
       sha: ${{ github.sha }}
 
@@ -108,6 +109,7 @@ jobs:
     with:
       cc: clang
       dev-asan: true  # Build (and run) with address sanitizer
+      dev-ubsan: true  # Build (and run) with undefined behavior sanitizer
       runs-on: ubuntu-26.04
       sha: ${{ github.sha }}
 
@@ -117,6 +119,7 @@ jobs:
     uses: ./.github/workflows/reusable-build.yml
     with:
       cc: gcc
+      dev-ubsan: true
       runs-on: ubuntu-24.04
       sha: ${{ github.sha }}
 
@@ -126,6 +129,7 @@ jobs:
     uses: ./.github/workflows/reusable-build.yml
     with:
       cc: clang
+      dev-ubsan: true
       runs-on: ubuntu-24.04
       sha: ${{ github.sha }}
 
@@ -135,6 +139,7 @@ jobs:
     uses: ./.github/workflows/reusable-build.yml
     with:
       cc: gcc
+      dev-ubsan: true
       runs-on: ubuntu-22.04
       sha: ${{ github.sha }}
 

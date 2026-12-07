@@ -17,6 +17,12 @@ if test.have_coroutines:
              expect_filename="t/t_flag_supported_1.out",
              verilator_run=True)
 
+test.run(cmd=[os.environ["VERILATOR_ROOT"] + "/bin/verilator --get-supported DEV_UBSAN"],
+         logfile=test.obj_dir + "/vlt_dev_ubsan.log",
+         expect_filename=("t/t_flag_supported_1.out"
+                          if test.have_dev_ubsan else "t/t_flag_supported_empty.out"),
+         verilator_run=True)
+
 if test.have_sc:
     test.run(cmd=[os.environ["VERILATOR_ROOT"] + "/bin/verilator --get-supported SYSTEMC"],
              logfile=test.obj_dir + "/vlt_systemc.log",

@@ -2502,7 +2502,10 @@ void VlRandomizer::appendSizeFallbacks(std::vector<std::string>& terms) const {
         if (!alternatives.empty()) allowed = "(or " + allowed + alternatives + ")";
         terms.push_back("(__Vbv " + allowed + ")");
     };
-    for (const auto& entry : m_scopeSizes) append(entry.second.activation, entry.second.prior);
+    for (const auto& entry : m_scopeSizes) {
+        if (!entry.second.activation.term.empty())
+            append(entry.second.activation, entry.second.prior);
+    }
     if (!haveRows) return;
     for (const auto& entry : m_rowActivation) {
         const SizeActivation& row = entry.second;
@@ -2536,7 +2539,6 @@ void VlRandomizer::clearConstraints() {
     m_rowNames.clear();
     m_rowActivation.clear();
     m_scopeSizes.clear();
-    m_referencedSizes.clear();
     m_constraints.clear();
     m_constraintVarNames.clear();
     m_constraintVarEnds.clear();

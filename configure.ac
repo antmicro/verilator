@@ -74,6 +74,22 @@ AC_ARG_ENABLE([dev-asan],
                CFG_WITH_DEV_ASAN=no)
 AC_MSG_RESULT($CFG_WITH_DEV_ASAN)
 
+# Flag to enable compiling with UndefinedBehaviorSanitizer
+AC_MSG_CHECKING(whether to use UndefinedBehaviorSanitizer)
+AC_ARG_ENABLE([dev-ubsan],
+              [AS_HELP_STRING([--enable-dev-ubsan],
+                              [Enable compiling Verilator with UBSAN
+                               UndefinedBehaviorSanitizer for undefined behavior
+                               detection. Can be combined with --enable-dev-asan.
+                               Does not affect Verilated models using UBSAN.])],
+              [case "${enableval}" in
+                yes) CFG_WITH_DEV_UBSAN=yes ;;
+                no)  CFG_WITH_DEV_UBSAN=no ;;
+                *)   AC_MSG_ERROR([bad value '${enableval}' for --enable-dev-ubsan]) ;;
+               esac],
+               CFG_WITH_DEV_UBSAN=no)
+AC_MSG_RESULT($CFG_WITH_DEV_UBSAN)
+
 # Flag to enable linking Verilator with tcmalloc if available
 AC_MSG_CHECKING(whether to use tcmalloc)
 AC_ARG_ENABLE([tcmalloc],
@@ -612,6 +628,12 @@ if test "$CFG_WITH_DEV_ASAN" = "yes"; then
   )
 fi
 AC_SUBST(HAVE_DEV_ASAN)
+if test "$CFG_WITH_DEV_UBSAN" = "yes"; then
+  _MY_CXX_CHECK_IFELSE(-fsanitize=undefined,
+    [CFG_CXXFLAGS_SRC="$CFG_CXXFLAGS_SRC -fsanitize=undefined"
+     CFG_LDFLAGS_SRC="$CFG_LDFLAGS_SRC -fsanitize=undefined"]
+  )
+fi
 _MY_CXX_CHECK_OPT(CFG_CXXFLAGS_SRC,-Qunused-arguments)
 _MY_CXX_CHECK_OPT(CFG_CXXFLAGS_SRC,-Wno-shadow)
 _MY_CXX_CHECK_OPT(CFG_CXXFLAGS_SRC,-Wno-unnecessary-virtual-specifier)

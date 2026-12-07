@@ -964,6 +964,7 @@ void V3Options::notify() VL_MT_DISABLED {
     // Notify that all arguments have been passed and final modification can be made.
     FileLine* const cmdfl = new FileLine{FileLine::commandLineFilename()};
 
+    if (!m_vpiLibs.empty() && !vpi()) cmdfl->v3error("--vpi-lib requires VPI support");
     if (!outFormatOk() && v3Global.opt.main()) ccSet();  // --main implies --cc if not provided
     if (!outFormatOk() && !dpiHdrOnly() && !lintOnly() && !preprocOnly() && !serializeOnly()) {
         v3fatal("verilator: Need --binary, --cc, --sc, --dpi-hdr-only, --lint-only, "
@@ -1992,6 +1993,12 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
         v3Global.vlExit(0);
     });
     DECL_OPTION("-vpi", OnOff, &m_vpi);
+    DECL_OPTION("-vpi-lib", CbVal, [this, &optdir](const char* valp) {
+        const string path = V3Os::filenameRealPath(parseFileArg(optdir, valp));
+        if (std::find(m_vpiLibs.begin(), m_vpiLibs.end(), path) == m_vpiLibs.end())
+            m_vpiLibs.push_back(path);
+        m_vpi = VOptionBool::OPT_TRUE;
+    });
 
     DECL_OPTION("-Wall", CbCall, []() { FileLine::globalWarnOff(V3ErrorCode::I_LINT, false); });
     DECL_OPTION("-Werror-", CbPartialMatch, [this, fl](const char* optp) {

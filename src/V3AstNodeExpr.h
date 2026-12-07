@@ -3139,6 +3139,42 @@ public:
     bool cleanOut() const override { return true; }
     bool sameNode(const AstNode* /*samep*/) const override { return true; }
 };
+class AstVpiCall final : public AstNodeExpr {
+    // @astgen op1 := argsp : List[AstNodeExpr]
+public:
+    struct Argument final {
+        int bits;
+        bool sign;
+        int kind;
+        string name;
+        bool writable;
+    };
+
+private:
+    const string m_name;  // Registered HDL system name
+    int m_resultBits = 0;  // Return width at the HDL call site
+    std::vector<Argument> m_arguments;  // HDL metadata retained across C++ width lowering
+public:
+    int resultBits() const { return m_resultBits; }
+    void resultBits(int bits) { m_resultBits = bits; }
+    std::vector<Argument>& arguments() { return m_arguments; }
+
+    AstVpiCall(FileLine* fl, const string& name)
+        : ASTGEN_SUPER_VpiCall(fl)
+        , m_name{name} {}
+    ASTGEN_MEMBERS_AstVpiCall;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    string name() const override { return m_name; }
+    string emitVerilog() override { return name(); }
+    string emitC() override { V3ERROR_NA_RETURN(""); }
+    bool cleanOut() const override { return true; }
+    bool isGateOptimizable() const override { return false; }
+    bool isPredictOptimizable() const override { return false; }
+    bool isPure() override { return false; }
+    bool isOutputter() override { return true; }
+    int instrCount() const override { return INSTR_COUNT_PLI; }
+};
 class AstWithParse final : public AstNodeExpr {
     // In early parse, FUNC(index) WITH equation-using-index
     // Replaced with AstWith

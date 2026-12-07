@@ -224,6 +224,9 @@ set(HEADERS
 )
 
 set(COMMON_SOURCES
+    ../include/verilated.cpp
+    ../include/verilated_threads.cpp
+    ../include/verilated_vpi.cpp
     Verilator.cpp
     V3Active.cpp
     V3ActiveTop.cpp
@@ -613,7 +616,15 @@ add_dependencies(
     V3PreLex_yy_cpp${CMAKE_BUILD_TYPE}
 )
 
-target_link_libraries(${verilator} PRIVATE Threads::Threads)
+set_target_properties(${verilator} PROPERTIES ENABLE_EXPORTS TRUE)
+set_source_files_properties(
+    ../include/verilated.cpp
+    ../include/verilated_threads.cpp
+    ../include/verilated_vpi.cpp
+    PROPERTIES
+        COMPILE_DEFINITIONS "VM_VPI=1;VL_TIME_CONTEXT;VL_EXTERNAL_OS_IMPL"
+)
+target_link_libraries(${verilator} PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 
 if(NOT MSVC)
     target_compile_features(${verilator} PRIVATE cxx_std_11)

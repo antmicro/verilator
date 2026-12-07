@@ -1,0 +1,11 @@
+%Error: t/t_vpi_systf_bad.v:16:19: Invalid VPI function width 0
+                                 : ... note: In instance 't'
+   16 |     result = int'($zero_width());
+      |                   ^~~~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error-UNSUPPORTED: t/t_vpi_systf_bad.v:17:17: Unsupported VPI call argument type 'class C'
+                                             : ... note: In instance 't'
+   17 |     $check_args(obj);
+      |                 ^~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to

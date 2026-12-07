@@ -444,8 +444,20 @@ VPI is enabled with the Verilator :vlopt:`--vpi` option.
 Startup routines may register system tasks and functions with
 ``vpi_register_systf``. Applications can enumerate these registrations with
 ``vpi_iterate(vpiUserSystf, nullptr)`` and retrieve their callback
-information with ``vpi_get_systf_info``. HDL calls to user-defined VPI
-system tasks and functions remain unsupported.
+information with ``vpi_get_systf_info``. To invoke these registrations from
+HDL, give Verilator the shared library using :vlopt:`--vpi-lib`.
+Elaboration runs the startup routines, calls ``sizetf`` for a sized
+function at each call site, and runs its ``compiletf`` callback if
+provided. The generated simulator loads the library into its own process
+and invokes ``calltf`` when execution reaches the HDL call.
+
+Use ``vpi_handle(vpiSysTfCall, 0)`` and ``vpi_iterate(vpiArgument, call)``
+inside a callback. Function results support integer, time, real and sized
+signed or unsigned types. Argument handles expose packed values, reals and
+strings. Immediate writes to direct packed variables and the function
+return handle use ``vpi_put_value``. Call and argument handles are valid
+during the callback. HDL calls require the library during elaboration as
+well as at simulation time.
 
 To access signals via the VPI, Verilator must be told exactly which signals
 are to be accessed. This is done using the Verilator public pragmas

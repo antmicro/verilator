@@ -2452,6 +2452,14 @@ Summary:
 
    Enable the use of VPI and linking against the :file:`verilated_vpi.cpp` files.
 
+.. option:: --vpi-lib <library>
+
+   Load a VPI shared library during elaboration to resolve calls to its
+   registered system tasks and functions. This enables :vlopt:`--vpi`.
+   The generated :vlopt:`--binary` driver loads the same library before
+   simulation. Specify the option once per library. A custom C++ driver
+   must load the library before evaluating the model.
+
 .. option:: --waiver-multiline
 
    When using :vlopt:`--waiver-output \<filename\> <--waiver-output>`,

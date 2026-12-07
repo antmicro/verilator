@@ -358,6 +358,7 @@ private:
     bool m_traceUnderscore = false; // main switch: --trace-underscore
     bool m_underlineZero = false;   // main switch: --underline-zero; undocumented old Verilator 2
     bool m_verilate = true;         // main switch: --verilate
+    std::vector<string> m_vpiLibs;  // VPI modules used during elaboration and simulation
     VOptionBool m_vpi;              // main switch: --vpi
     bool m_waiverMultiline = false;  // main switch: --waiver-multiline
     bool m_xInitialEdge = false;    // main switch: --x-initial-edge
@@ -679,6 +680,7 @@ public:
     bool reportUnoptflat() const { return m_reportUnoptflat; }
     bool rtmd() const { return m_rtmd; }
     bool verilate() const { return m_verilate; }
+    const std::vector<string>& vpiLibs() const { return m_vpiLibs; }
     bool vpi() const { return m_vpi.isTrue(); }
     bool waiverMultiline() const { return m_waiverMultiline; }
     bool xInitialEdge() const { return m_xInitialEdge; }

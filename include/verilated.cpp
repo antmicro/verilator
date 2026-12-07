@@ -5186,4 +5186,6 @@ VlDequeImpl::difference_type VlDequeImpl::iterator::operator-(const iterator& rh
 // OS functions (last, so we have minimal OS dependencies above)
 
 #define VL_ALLOW_VERILATEDOS_C
+#ifndef VL_EXTERNAL_OS_IMPL
 #include "verilatedos_c.h"
+#endif

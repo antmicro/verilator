@@ -623,6 +623,7 @@ detailed descriptions of these arguments.
      +verilog2001ext+<ext>      Synonym for +1364-2001ext+<ext>
     --version                   Show program version and exits
     --vpi                       Enable VPI compiles
+    --vpi-lib <library>         Elaborate and call registered VPI system tasks/functions
     --waiver-multiline          Create multiline --match for waivers
     --waiver-output <filename>  Create a waiver file based on linter warnings
      -Wall                      Enable all style warnings

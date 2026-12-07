@@ -1038,6 +1038,7 @@ void EmitCSyms::emitSymHdr() {
     puts("\n");
     ofp()->putsIntTopInclude();
     puts("#include \"verilated.h\"\n");
+    if (!v3Global.opt.vpiLibs().empty()) puts("#include \"verilated_vpi_systf.h\"\n");
     if (v3Global.usesVpiDeposits()) puts("#include \"verilated_vpi.h\"\n");
 
     if (v3Global.needTraceDumper()) {

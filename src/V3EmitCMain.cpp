@@ -90,6 +90,11 @@ private:
         if (v3Global.opt.trace()) puts("contextp->traceEverOn(true);\n");
         puts("contextp->threads(" + std::to_string(v3Global.opt.modelThreads()) + ");\n");
         puts("contextp->commandArgs(argc, argv);\n");
+        for (const string& path : v3Global.opt.vpiLibs()) {
+            puts("Verilated::loadVpiLib(");
+            putsQuoted(path);
+            puts(");\n");
+        }
         puts("\n");
 
         if (v3Global.opt.debugRuntimeTimeout()) {

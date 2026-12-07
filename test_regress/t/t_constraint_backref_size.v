@@ -14,7 +14,8 @@ module t;
   class Rule;
     Holder parent;
     int wanted;
-    constraint shape {parent.entries.size() == wanted;}
+    bit enabled = 1;
+    constraint shape {if (enabled) parent.entries.size() == wanted;}
   endclass
 
   class Holder;
@@ -23,8 +24,17 @@ module t;
     constraint contents {foreach (entries[i]) entries[i] == i + 5;}
   endclass
 
+  class Direct;
+    rand bit enabled;
+    rand int entries[$:15];
+    constraint shape { if (enabled) entries.size() == 3; }
+  endclass
+
   initial begin
     Holder h;
+    Direct direct;
+    int scoped[$:15];
+    bit enabled;
     Rule a, b;
     int success;
     h = new;
@@ -66,6 +76,25 @@ module t;
       success = h.randomize();
       `checkd(success, 1);
       `checkd(h.entries.size(), 2);
+    end
+    a.parent = h;
+    a.shape.constraint_mode(1);
+    a.enabled = 0;
+    h.entries = '{0, 0, 0, 0, 0};
+    success = h.randomize();
+    `checkd(success, 1);
+    `checkd(h.entries.size(), 5);
+    direct = new;
+    for (int step = 0; step < 2; ++step) begin
+      enabled = step != 0;
+      scoped = '{0, 0};
+      direct.entries = '{0, 0};
+      success = direct.randomize() with { enabled == local::enabled; };
+      `checkd(success, 1);
+      success = std::randomize(scoped) with { if (enabled) scoped.size() == 3; };
+      `checkd(success, 1);
+      `checkd(direct.entries.size(), enabled ? 3 : 2);
+      `checkd(scoped.size(), direct.entries.size());
     end
     $write("*-* All Finished *-*\n");
     $finish;

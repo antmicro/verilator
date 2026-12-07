@@ -551,7 +551,6 @@ private:
         IData prior = 0;
     };
     std::map<std::string, ScopeSize> m_scopeSizes;
-    std::set<std::string> m_referencedSizes;
     size_t m_rowDepth = 0;
     std::vector<std::string> m_membershipPredicates;  // Symbolic element tests during sizing
     bool m_quantifiedSize = false;  // A constraint ranges over a future array dimension
@@ -1372,14 +1371,15 @@ public:
         m_membershipPredicates.emplace_back(std::move(predicate));
         return "(__Vbv (__Vmembership" + suffix + " __Vwitness" + suffix + "))";
     }
-    std::string foreachSizeTerm(const std::string& predicate, size_t rank = 0) {
+    std::string foreachSizeTerm(const std::string& predicate, size_t rank = 0, bool any = false) {
         if (!m_sizePhase) return "#b1";
         m_quantifiedSize = true;
         std::string vars;
         if (!rank) vars = "(__VforeachIdx (_ BitVec 32))";
         for (size_t i = 0; i < rank; ++i)
             vars += "(__VforeachIdx" + std::to_string(i) + " (_ BitVec 32))";
-        return "(__Vbv (forall (" + vars + ") (__Vbool " + predicate + ")))";
+        return std::string{any ? "(__Vbv (exists (" : "(__Vbv (forall ("} + vars + ") (__Vbool "
+               + predicate + ")))";
     }
     bool sizePhase() const { return m_sizePhase; }
     std::string shapeAt(const std::string& array, std::string extent,
@@ -1419,8 +1419,14 @@ public:
         m_sizePhaseVars.insert(sizes.begin(), sizes.end());
         m_rowDepth = 0;
     }
-    std::string sizeReference(const char* name) {
-        if (m_sizePhase) m_referencedSizes.emplace(name);
+    std::string classSizeUse(const std::string& name, std::string guard, bool soft,
+                             int boundRank = -1) {
+        if (m_sizePhase && !m_rowDepth && m_sizePhaseVars.count(name)) {
+            // Moving a guard outside a symbolic foreach must bind its indices again.
+            // One matching element suffices to activate a reference to the outer size.
+            if (boundRank >= 0) guard = foreachSizeTerm(guard, boundRank, true);
+            return scopeSizeUse(name, std::move(guard), soft);
+        }
         return name;
     }
     void priorScopeSize(const std::string& name, IData prior) {
@@ -1433,7 +1439,6 @@ public:
             soft ? m_softVariableBegin : std::string::npos, std::move(guard));
         return name;
     }
-    bool usesSize(const std::string& name) const { return m_referencedSizes.count(name); }
     bool beforeRowDepth(size_t depth) const { return m_sizePhase && m_rowDepth < depth; }
     void beginRowSizes() {
         if (!m_rowDepth) m_priorRowSizes = std::make_shared<std::map<const void*, IData>>();

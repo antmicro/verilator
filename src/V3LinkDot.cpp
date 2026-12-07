@@ -65,6 +65,9 @@
 
 #include "V3LinkDot.h"
 
+#include "verilated_vpi_systf.h"
+#undef vpiName  // Also an AstNode method
+
 #include "V3Class.h"
 #include "V3Global.h"
 #include "V3Graph.h"
@@ -6429,6 +6432,20 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     }
                 } else if (nodep->dotted() == "") {
                     if (nodep->pli()) {
+                        const string name = nodep->prettyName();
+                        if (const auto* const tfp = VlVpiSystf::find(name.c_str())) {
+                            if (tfp->type == vpiSysTask && VN_IS(nodep, FuncRef))
+                                nodep->v3error("System task used as a function: " << name);
+                            auto* const callp = new AstVpiCall{nodep->fileline(), name};
+                            while (AstArg* const argp = nodep->argsp()) {
+                                // The PLI grammar wraps only nonempty expressions in AstArg.
+                                callp->addArgsp(argp->exprp()->unlinkFrBack());
+                                pushDeletep(argp->unlinkFrBack());
+                            }
+                            nodep->replaceWith(callp);
+                            pushDeletep(nodep);
+                            return;
+                        }
                         if (v3Global.opt.bboxSys()) {
                             AstNode* newp;
                             if (VN_IS(nodep, FuncRef)) {

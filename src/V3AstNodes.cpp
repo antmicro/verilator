@@ -5420,6 +5420,29 @@ void AstVoidDType::dumpSmall(std::ostream& str) const {
     Super::dumpSmall(str);
     str << "void";
 }
+void AstVpiCall::dump(std::ostream& str) const {
+    Super::dump(str);
+    str << " resultBits=" << m_resultBits;
+    for (const Argument& arg : m_arguments)
+        str << " arg=" << arg.name << "[" << arg.bits << (arg.sign ? "s" : "u") << "]";
+}
+void AstVpiCall::dumpJson(std::ostream& str) const {
+    dumpJsonNumFunc(str, resultBits);
+    str << ",\"arguments\":[";
+    bool first = true;
+    for (const Argument& arg : m_arguments) {
+        if (!first) str << ',';
+        first = false;
+        str << "{\"bits\":" << arg.bits;
+        dumpJsonNum(str, "kind", arg.kind);
+        dumpJsonStr(str, "name", arg.name);
+        dumpJsonBoolIf(str, "signed", arg.sign);
+        dumpJsonBoolIf(str, "writable", arg.writable);
+        str << '}';
+    }
+    str << ']';
+    dumpJsonGen(str);
+}
 void AstWildcardArrayDType::dumpSmall(std::ostream& str) const {
     Super::dumpSmall(str);
     str << "[*]";

@@ -50,6 +50,7 @@
 #include "verilated_force.h"
 #include "verilated_imp.h"
 #include "verilated_vpi.h"
+#include "verilated_vpi_systf.h"
 
 #include <algorithm>
 #include <cstdarg>
@@ -308,6 +309,75 @@ public:
         if (m_it != m_end) return (new VerilatedVpioSystf{*m_it++})->castVpiHandle();
         delete this;
         return nullptr;
+    }
+};
+
+// A callback may release its handles explicitly. Reclaim the remaining handles when
+// the call finishes, including partially consumed argument iterators.
+class VlSystfFrame final {
+    VlSystfFrame* const m_previousp;  // Enclosing callback for a nested invocation
+public:
+    static thread_local VlSystfFrame* currentp;
+    const s_vpi_systf_data& data;
+    std::vector<VlVpiSystfValue> args;
+    VlVpiSystfValue result;
+    std::set<VerilatedVpio*> handles;
+    VlSystfFrame(const s_vpi_systf_data& tf, int width, std::vector<VlVpiSystfValue> values)
+        : m_previousp{currentp}
+        , data{tf}
+        , args{std::move(values)}
+        , result{width, tf.sysfunctype == vpiIntFunc || tf.sysfunctype == vpiSizedSignedFunc,
+                 tf.type == vpiSysTask ? vpiSysTaskCall : vpiSysFuncCall, tf.tfname} {
+        if (tf.type == vpiSysFunc && tf.sysfunctype == vpiRealFunc)
+            result.nativeFormat = vpiRealVal;
+        currentp = this;
+    }
+    ~VlSystfFrame() {
+        while (!handles.empty()) delete *handles.begin();
+        currentp = m_previousp;
+    }
+};
+thread_local VlSystfFrame* VlSystfFrame::currentp = nullptr;
+
+class VerilatedVpioTfHandle VL_NOT_FINAL : public VerilatedVpio {
+protected:
+    VlSystfFrame& m_frame;  // Owns this handle until release or callback return
+public:
+    explicit VerilatedVpioTfHandle(VlSystfFrame& frame)
+        : m_frame{frame} {
+        m_frame.handles.insert(this);
+    }
+    ~VerilatedVpioTfHandle() override { m_frame.handles.erase(this); }
+    VlSystfFrame& frame() const { return m_frame; }
+};
+
+class VerilatedVpioTfValue final : public VerilatedVpioTfHandle {
+    VlVpiSystfValue& m_value;  // Argument or function result in the active call
+public:
+    VerilatedVpioTfValue(VlSystfFrame& frame, VlVpiSystfValue& value)
+        : VerilatedVpioTfHandle{frame}
+        , m_value{value} {}
+    VlVpiSystfValue& value() const { return m_value; }
+    bool isCall() const { return &m_value == &m_frame.result; }
+    uint32_t type() const override { return m_value.type; }
+    uint32_t size() const override { return m_value.width; }
+    const char* name() const override { return m_value.name.c_str(); }
+    const char* fullname() const override { return name(); }
+    uint32_t constType() const override { return vpiDecConst; }
+};
+
+class VerilatedVpioTfArgs final : public VerilatedVpioTfHandle {
+    size_t m_index = 0;  // Next argument in HDL source order
+public:
+    explicit VerilatedVpioTfArgs(VlSystfFrame& frame)
+        : VerilatedVpioTfHandle{frame} {}
+    uint32_t type() const override { return vpiIterator; }
+    vpiHandle dovpi_scan() override {
+        if (m_index == m_frame.args.size()) {
+            delete this;
+            return nullptr;
+        }
+        return (new VerilatedVpioTfValue{m_frame, m_frame.args[m_index++]})->castVpiHandle();
     }
 };
 
@@ -2457,6 +2527,42 @@ const char* VerilatedVpiError::strFromVpiConstType(PLI_INT32 constType) VL_PURE 
         SELF_CHECK_RESULT_CSTR(strVal, #enumn); \
     } while (0)
 
+void VlVpiSystf::load(const std::string& path) { Verilated::loadVpiLib(path); }
+
+const s_vpi_systf_data* VlVpiSystf::find(const char* name) {
+    for (const auto& registration : VerilatedVpiImp::systfs()) {
+        if (std::strcmp(registration.data().tfname, name) == 0) return &registration.data();
+    }
+    return nullptr;
+}
+
+int VlVpiSystf::elaborate(const s_vpi_systf_data& data, std::vector<VlVpiSystfValue> args) {
+    VlSystfFrame frame{data, 0, std::move(args)};
+    int bits = 0;
+    if (data.type == vpiSysFunc) {
+        switch (data.sysfunctype) {
+        case vpiIntFunc: bits = 32; break;
+        case vpiTimeFunc:
+        case vpiRealFunc: bits = 64; break;
+        default: bits = data.sizetf ? data.sizetf(data.user_data) : 0; break;
+        }
+    }
+    frame.result.width = bits;
+    if (data.compiletf) data.compiletf(data.user_data);
+    return bits;
+}
+
+VlVpiSystfValue VlVpiSystf::invoke(const char* name, int width,
+                                   std::vector<VlVpiSystfValue> args) {
+    const s_vpi_systf_data* const tfp = find(name);
+    if (!tfp || !tfp->calltf) {
+        VL_FATAL_MT(__FILE__, __LINE__, "", (std::string{"No VPI calltf for "} + name).c_str());
+    }
+    VlSystfFrame frame{*tfp, width, std::move(args)};
+    tfp->calltf(tfp->user_data);
+    return std::move(frame.result);
+}
+
 void VerilatedVpi::selfTest() VL_MT_UNSAFE_ONE { VerilatedVpiError::selfTest(); }
 void VerilatedVpiError::selfTest() VL_MT_UNSAFE_ONE {
     VerilatedVpiImp::assertOneCheck();
@@ -2829,6 +2935,12 @@ void vpi_get_systf_info(vpiHandle object, p_vpi_systf_data datap) {
     VerilatedVpiImp::assertOneCheck();
     VL_VPI_ERROR_RESET_();
     const auto* const systfp = dynamic_cast<VerilatedVpioSystf*>(VerilatedVpio::castp(object));
+    if (auto* const vp = dynamic_cast<VerilatedVpioTfValue*>(VerilatedVpio::castp(object))) {
+        if (vp->isCall() && datap) {
+            *datap = vp->frame().data;
+            return;
+        }
+    }
     if (!systfp || !datap) {
         VL_VPI_ERROR_(__FILE__, __LINE__, "%s: Expected a registration handle and result",
                       __func__);
@@ -3276,6 +3388,11 @@ vpiHandle vpi_handle(PLI_INT32 type, vpiHandle object) {
     VerilatedVpiImp::assertOneCheck();
     VL_VPI_ERROR_RESET_();
     switch (type) {
+    case vpiSysTfCall: {
+        VlSystfFrame* const fp = VlSystfFrame::currentp;
+        if (object || !fp) return nullptr;
+        return (new VerilatedVpioTfValue{*fp, fp->result})->castVpiHandle();
+    }
     case vpiLeftRange: {
         if (const VerilatedVpioVarBase* const vop = VerilatedVpioVarBase::castp(object)) {
             if (VL_UNLIKELY(!vop->rangep())) return nullptr;
@@ -3356,6 +3473,11 @@ vpiHandle vpi_iterate(PLI_INT32 type, vpiHandle object) {
     VerilatedVpiImp::assertOneCheck();
     VL_VPI_ERROR_RESET_();
     switch (type) {
+    case vpiArgument: {
+        auto* const vp = dynamic_cast<VerilatedVpioTfValue*>(VerilatedVpio::castp(object));
+        if (!vp || !vp->isCall() || vp->frame().args.empty()) return nullptr;
+        return (new VerilatedVpioTfArgs{vp->frame()})->castVpiHandle();
+    }
     case vpiUserSystf: {
         if (object || VerilatedVpiImp::systfs().empty()) return nullptr;
         return (new VerilatedVpioSystfIter{VerilatedVpiImp::systfs()})->castVpiHandle();
@@ -3450,6 +3572,11 @@ PLI_INT32 vpi_get(PLI_INT32 property, vpiHandle object) {
     VL_DEBUG_IF_PLI(VL_DBG_MSGF("- vpi: vpi_get %d %p\n", property, object););
     VerilatedVpiImp::assertOneCheck();
     VL_VPI_ERROR_RESET_();
+    if (const auto* const vp = dynamic_cast<VerilatedVpioTfValue*>(VerilatedVpio::castp(object))) {
+        if (property == vpiSize) return vp->size();
+        if (property == vpiSigned) return vp->value().isSigned;
+        if (property == vpiFuncType && vp->isCall()) return vp->frame().data.sysfunctype;
+    }
     switch (property) {
     case vpiTimePrecision: {
         return Verilated::threadContextp()->timeprecision();
@@ -3922,6 +4049,47 @@ void vpi_get_value(vpiHandle object, p_vpi_value valuep) {
     VL_VPI_ERROR_RESET_();
     if (VL_UNLIKELY(!valuep)) return;
 
+    if (const auto* const vp = dynamic_cast<VerilatedVpioTfValue*>(VerilatedVpio::castp(object))) {
+        auto& v = vp->value();
+        if (v.refresh) v.refresh(v);
+        if (valuep->format == vpiObjTypeVal) valuep->format = v.nativeFormat;
+        if (valuep->format == vpiIntVal) {
+            uint32_t word = static_cast<uint32_t>(v.scalar());
+            if (v.isSigned && v.width > 0 && v.width < 32) word = VL_EXTENDS_II(32, v.width, word);
+            valuep->value.integer = static_cast<int32_t>(word);
+        } else if (valuep->format == vpiVectorVal) {
+            static thread_local std::vector<s_vpi_vecval> t_vector;
+            t_vector.resize(v.words.size());
+            for (size_t i = 0; i < v.words.size(); ++i) {
+                t_vector[i].aval = v.words[i];
+                t_vector[i].bval = 0;
+            }
+            valuep->value.vector = t_vector.data();
+        } else if (valuep->format == vpiRealVal) {
+            valuep->value.real = v.real;
+        } else if (valuep->format == vpiStringVal) {
+            if (v.nativeFormat != vpiStringVal) {
+                v.str.clear();
+                for (int i = (v.width + 7) / 8 - 1; i >= 0; --i) {
+                    const char c = static_cast<char>(v.words[i / 4] >> (8 * (i % 4)));
+                    if (c || !v.str.empty()) v.str += c ? c : ' ';
+                }
+            }
+            valuep->value.str = const_cast<PLI_BYTE8*>(v.str.c_str());
+        } else if (valuep->format == vpiTimeVal) {
+            static thread_local s_vpi_time t_time;
+            t_time.type = vpiSimTime;
+            t_time.high = v.scalar() >> 32;
+            t_time.low = static_cast<uint32_t>(v.scalar());
+            valuep->value.time = &t_time;
+        } else if (valuep->format == vpiScalarVal) {
+            valuep->value.scalar = v.scalar() & 1;
+        } else {
+            VL_VPI_ERROR_(__FILE__, __LINE__, "Unsupported VPI call value format %d",
+                          valuep->format);
+        }
+        return;
+    }
     if (const VerilatedVpioVar* const baseSignalVop = VerilatedVpioVar::castp(object)) {
         // If the signal is forceable, read the value from the __VforceRd signal instead of the
         // base signal
@@ -4004,6 +4172,37 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
     if (VL_UNLIKELY(!valuep)) {
         VL_VPI_WARNING_(__FILE__, __LINE__, "Ignoring vpi_put_value with nullptr value pointer");
         return nullptr;
+    }
+    if (auto* const vp = dynamic_cast<VerilatedVpioTfValue*>(VerilatedVpio::castp(object))) {
+        if ((vp->isCall() ? vp->type() != vpiSysFuncCall : !vp->value().store)
+            || flags != vpiNoDelay) {
+            VL_VPI_ERROR_(__FILE__, __LINE__,
+                          "Expected a writable VPI call handle and vpiNoDelay");
+            return nullptr;
+        }
+        auto& v = vp->value();
+        if (valuep->format == vpiRealVal) {
+            v.real = valuep->value.real;
+        } else if (valuep->format == vpiTimeVal && valuep->value.time
+                   && valuep->value.time->type == vpiSimTime) {
+            std::fill(v.words.begin(), v.words.end(), 0);
+            if (!v.words.empty()) v.words[0] = valuep->value.time->low;
+            if (v.words.size() > 1) v.words[1] = valuep->value.time->high;
+        } else if (valuep->format == vpiVectorVal && valuep->value.vector) {
+            for (size_t i = 0; i < v.words.size(); ++i) v.words[i] = valuep->value.vector[i].aval;
+        } else if (valuep->format == vpiIntVal || valuep->format == vpiScalarVal) {
+            const int32_t n = valuep->format == vpiIntVal ? valuep->value.integer
+                                                          : valuep->value.scalar == vpi1;
+            std::fill(v.words.begin(), v.words.end(), n < 0 ? ~uint32_t{0} : 0);
+            if (!v.words.empty()) v.words[0] = n;
+        } else {
+            VL_VPI_ERROR_(__FILE__, __LINE__, "Unsupported VPI function return format %d",
+                          valuep->format);
+            return nullptr;
+        }
+        if (!v.words.empty() && (v.width % 32)) v.words.back() &= VL_MASK_I(v.width);
+        if (v.store) v.store(v);
+        return object;
     }
     const PLI_INT32 delay_mode = flags & 0xfff;
     const PLI_INT32 forceFlag = flags & 0xfff;

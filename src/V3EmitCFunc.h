@@ -771,6 +771,7 @@ public:
             puts(cvtToStr(castp->dstElementBits()));
         } else if (nodep->isWide() && !unpackDtp && VN_IS(nodep->lhsp(), VarRef)  //
                    && !VN_IS(nodep->rhsp(), CExpr)  //
+                   && !VN_IS(nodep->rhsp(), VpiCall)  // Returns a VlWide value
                    && !VN_IS(nodep->rhsp(), CMethodHard)  //
                    // Although not here currently, note putting !VN_IS(Const) works,
                    // and means using '=' and bypasses using emitConstantW.
@@ -1367,6 +1368,41 @@ public:
         }
         iterateAndNextConstNull(nodep->lhsp());
         puts(");\n");
+    }
+    void visit(AstVpiCall* nodep) override {
+        putns(nodep, "VlVpiSystf::invoke(");
+        putsQuoted(nodep->name());
+        puts(", " + cvtToStr(nodep->resultBits()) + ", {");
+        auto meta = nodep->arguments().cbegin();
+        for (AstNodeExpr* argp = nodep->argsp(); argp;
+             argp = VN_AS(argp->nextp(), NodeExpr), ++meta) {
+            if (argp != nodep->argsp()) puts(", ");
+            const bool writable = meta->writable;
+            if (argp->isDouble())
+                puts("VlVpiSystfValue::floating(");
+            else if (argp->isString())
+                puts("VlVpiSystfValue::text(");
+            else if (writable)
+                puts(argp->isWide() ? "VlVpiSystfValue::wideVariable("
+                                    : "VlVpiSystfValue::variable(");
+            else
+                puts(argp->isWide() ? "VlVpiSystfValue::wide(" : "VlVpiSystfValue(");
+            puts(cvtToStr(meta->bits) + (meta->sign ? ", true, " : ", false, "));
+            puts(cvtToStr(meta->kind) + ", ");
+            putsQuoted(meta->name);
+            puts(", ");
+            iterateConst(argp);
+            if (argp->isWide() && !writable) puts(".data()");
+            puts(")");
+        }
+        puts("})");
+        if (VN_IS(nodep->dtypep(), VoidDType)) return;
+        if (nodep->isDouble())
+            puts(".real");
+        else if (nodep->isWide())
+            puts(".wideResult<VlWide<" + cvtToStr(nodep->widthWords()) + ">>()");
+        else
+            puts(".scalar()");
     }
     void visit(AstSystemF* nodep) override {
         putns(nodep, "VL_SYSTEM_I");

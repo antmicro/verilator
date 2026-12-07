@@ -1,0 +1,5 @@
+%Error: t/t_vpi_systf_bad.v:14:14: System task used as a function: $check_args
+   14 |     result = $check_args(1);
+      |              ^~~~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

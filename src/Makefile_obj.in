@@ -414,6 +414,9 @@ ASTGENFLAGS += $(foreach f,$(DFG_DEFS),--dfgdef $f)
 
 ifeq ($(VL_VLCOV),)
   PREDEP_H = V3Ast__gen_forward_class_decls.h
+  OBJS += verilated.o verilated_threads.o verilated_vpi.o
+  LDFLAGS += @CFG_LDFLAGS_DYNAMIC@
+  LIBS += @CFG_LDLIBS_DYNAMIC@
   OBJS += $(RAW_OBJS) $(RAW_OBJS_PCH_ASTMT) $(RAW_OBJS_PCH_ASTNOMT)
 else
   PREDEP_H =
@@ -431,6 +434,10 @@ $(TGT): $(PREDEP_H) $(OBJS)
 
 %.gch: %
 	$(OBJCACHE) ${CXX} ${CXXFLAGS} ${CXXFLAGSOBJ} ${CPPFLAGSWALL} ${CFG_CXXFLAGS_PCH} -c $< -o $@
+# Use the model's configured runtime flags for the runtime objects linked into the compiler.
+verilated.o verilated_threads.o verilated_vpi.o: %.o: $(incdir)/%.cpp
+	$(OBJCACHE) ${CXX} ${CXXFLAGS} $(filter-out -DVERILATOR_INTERNAL_ -fno-exceptions,$(CPPFLAGS)) @CFG_CXXFLAGS_NO_UNUSED@ -DVM_VPI=1 -DVL_EXTERNAL_OS_IMPL -DVL_TIME_CONTEXT -c $< -o $@
+
 %.o: %.cpp
 	$(OBJCACHE) ${CXX} ${CXXFLAGS} ${CXXFLAGSOBJ} ${CPPFLAGSWALL} -c $< -o $@
 

@@ -1033,9 +1033,22 @@ void schedule(AstNetlist* netlistp) {
         // Add the trigger indices of the input logic
         for (ProcessList* procListp : logic) addTriggerIndices(*procListp, trigKit, false);
 
-        AstCFunc* const funcp
-            = V3Order::order(logic, trigKit, trigVscp, cgRefBindings, name,
-                             name == "nba" && v3Global.opt.mtasks(), false, externalTriggers);
+        bool parallel = name == "nba" && v3Global.opt.mtasks();
+        if (parallel && !v3Global.opt.vpiLibs().empty()) {
+            // VPI callbacks can access simulator state on the evaluation thread only.
+            // Include non-inlined helpers, including dynamically dispatched methods.
+            const auto callsVpi
+                = [](AstNode* nodep) { return nodep->exists([](AstVpiCall*) { return true; }); };
+            for (const ProcessList* listp : logic) {
+                for (const Process& process : *listp) {
+                    if (callsVpi(process.m_procp)) parallel = false;
+                }
+            }
+            if (parallel && v3Global.rootp()->exists([&](AstCFunc* fp) { return callsVpi(fp); }))
+                parallel = false;
+        }
+        AstCFunc* const funcp = V3Order::order(logic, trigKit, trigVscp, cgRefBindings, name,
+                                               parallel, false, externalTriggers);
 
         return {trigVscp, funcp};
     };

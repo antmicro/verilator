@@ -91,6 +91,9 @@
 
 // More code; this file was getting too large; see actions there
 #define VERILATOR_V3WIDTH_CPP_
+#include "verilated_vpi_systf.h"
+#undef vpiName  // Also an AstNode method
+
 #include "V3WidthRemove.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -8671,6 +8674,62 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstStackTraceF* nodep) override { nodep->dtypeSetString(); }
     void visit(AstSysIgnore* nodep) override {
         userIterateAndNext(nodep->exprsp(), WidthVP{SELF, BOTH}.p());
+    }
+    void visit(AstVpiCall* nodep) override {
+        if (nodep->dtypep()) return;
+        userIterateAndNext(nodep->argsp(), WidthVP{SELF, BOTH}.p());
+        nodep->arguments().clear();
+        std::vector<VlVpiSystfValue> args;
+        for (AstNodeExpr* argp = nodep->argsp(); argp; argp = VN_AS(argp->nextp(), NodeExpr)) {
+            // sizetf may read an argument which is a constant expression or parameter.
+            if (argp->isPure() && (!VN_IS(argp, VarRef) || VN_AS(argp, VarRef)->varp()->isParam()))
+                argp = V3Const::constifyEdit(argp);
+            const auto* const cp = VN_CAST(argp, Const);
+            auto* const refp = VN_CAST(argp, VarRef);
+            if (!argp->dtypep()->skipRefp()->isIntegralOrPacked() && !argp->isString()
+                && !argp->isDouble())
+                argp->v3warn(E_UNSUPPORTED, "Unsupported VPI call argument type "
+                                                << argp->dtypep()->prettyDTypeNameQ());
+            if (refp && !refp->varp()->isParam() && !refp->varp()->isConst()
+                && refp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+                refp->access(VAccess::READWRITE);
+            }
+            const string argName = refp ? refp->prettyName() : "";
+            args.emplace_back(argp->width(), argp->isSigned(),
+                              cp     ? vpiConstant
+                              : refp ? vpiReg
+                                     : vpiOperation,
+                              argName.c_str());
+            const auto& value = args.back();
+            nodep->arguments().push_back({value.width, value.isSigned, value.type, value.name,
+                                          refp && refp->access().isWriteOrRW()});
+            if (argp->isDouble()) args.back().nativeFormat = vpiRealVal;
+            if (argp->isString()) args.back().nativeFormat = vpiStringVal;
+            if (cp && cp->isDouble())
+                args.back().real = cp->num().toDouble();
+            else if (cp && cp->isString())
+                args.back().str = cp->num().toString();
+            else if (cp && !cp->num().isFourState()) {
+                for (int i = 0; i < argp->widthWords(); ++i)
+                    args.back().words[i] = cp->num().edataWord(i);
+            }
+        }
+        const string name = nodep->name();
+        const auto* const tfp = VlVpiSystf::find(name.c_str());
+        UASSERT_OBJ(tfp, nodep, "Lost VPI registration");
+        const int bits = VlVpiSystf::elaborate(*tfp, std::move(args));
+        nodep->resultBits(bits);
+        if (tfp->type == vpiSysTask)
+            nodep->dtypeSetVoid();
+        else if (tfp->sysfunctype == vpiRealFunc)
+            nodep->dtypeSetDouble();
+        else {
+            if (bits <= 0) nodep->v3error("Invalid VPI function width " << bits);
+            const bool sign
+                = tfp->sysfunctype == vpiIntFunc || tfp->sysfunctype == vpiSizedSignedFunc;
+            nodep->dtypeSetBitSized(std::max(1, bits),
+                                    sign ? VSigning::SIGNED : VSigning::UNSIGNED);
+        }
     }
     void visit(AstSystemF* nodep) override {
         assertAtExpr(nodep);

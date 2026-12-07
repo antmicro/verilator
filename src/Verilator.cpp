@@ -16,6 +16,9 @@
 
 #define VL_MT_CONTROL_CODE_UNIT 1
 
+#include "verilated_vpi_systf.h"
+#undef vpiName  // Also an AstNode method
+
 #include "V3Active.h"
 #include "V3ActiveTop.h"
 #include "V3Assert.h"
@@ -743,6 +746,7 @@ static bool verilate(const string& argString) {
 
     // Can we skip doing everything if times are ok?
     V3File::addSrcDepend(v3Global.opt.buildDepBin());
+    for (const string& path : v3Global.opt.vpiLibs()) V3File::addSrcDepend(path);
     if (v3Global.opt.skipIdentical().isTrue()
         && V3File::checkTimes(v3Global.opt.hierTopDataDir() + "/" + v3Global.opt.prefix()
                                   + "__verFiles.dat",
@@ -795,6 +799,7 @@ static bool verilate(const string& argString) {
     }
 
     // Read first filename
+    for (const string& path : v3Global.opt.vpiLibs()) VlVpiSystf::load(path);
     v3Global.readFiles();
     v3Global.removeStd();
 

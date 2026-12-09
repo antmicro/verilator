@@ -2503,6 +2503,7 @@ void V3Options::optimize(int level) {
     m_fDecomposeUnpacked = flag;
     m_fExpand = flag;
     m_fGate = flag;
+    m_fIdlePoll = flag;
     m_fInline = flag;
     m_fInlineCFuncs = flag;
     m_fLife = flag;

@@ -115,6 +115,7 @@ class V3Global final {
     bool m_usesVpiDeposits = false;  // Design has public continuous drivers
     bool m_usesForce = false;  // Design uses force/release statements
     bool m_hasProgramExit = false;  // Parsed a program termination task
+    bool m_usesIdlePolls = false;  // Design has coalescible positive-delay polls
     bool m_usesZeroDelay = false;  // Design uses #0 delay (or non-constant delay)
     bool m_hasForceableSignals = false;  // Need to apply V3Force pass
     bool m_hasAssignDeassign = false;  // Need to apply V3Force pass for assign/deassign statements
@@ -208,6 +209,8 @@ public:
     void setUsesTiming() { m_usesTiming = true; }
     bool hasProgramExit() const { return m_hasProgramExit; }
     void setHasProgramExit() { m_hasProgramExit = true; }
+    bool usesIdlePolls() const { return m_usesIdlePolls; }
+    void setUsesIdlePolls() { m_usesIdlePolls = true; }
     bool usesZeroDelay() const { return m_usesZeroDelay; }
     void setUsesZeroDelay() { m_usesZeroDelay = true; }
     bool hasForceableSignals() const { return m_hasForceableSignals; }

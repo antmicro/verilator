@@ -18,6 +18,7 @@
 
 #include "V3EmitC.h"
 #include "V3EmitCFunc.h"
+#include "V3Os.h"
 #include "V3UniqueNames.h"
 
 #include <algorithm>
@@ -599,7 +600,8 @@ class EmitCModel final : public EmitCFunc {
             putns(modp, "uint64_t " + EmitCUtil::topClassName()
                             + "::nextTimeSlot() { return vlSymsp->vlInst.TOP.");
             puts(varName(delaySchedp));
-            puts(".nextTimeSlot(); }\n");
+            puts(v3Global.usesIdlePolls() ? ".nextTimeSlotCoalesced(); }\n"
+                                          : ".nextTimeSlot(); }\n");
         } else {
             putns(modp,
                   "bool " + EmitCUtil::topClassName() + "::eventsPending() { return false; }\n\n");

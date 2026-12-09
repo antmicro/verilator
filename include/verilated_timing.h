@@ -162,10 +162,31 @@ enum class VlDelayPhase : bool { ACTIVE, INACTIVE };
 // VlDelayScheduler stores coroutines to be resumed at a certain simulation time. If the current
 // time is equal to a coroutine's resume time, the coroutine gets resumed.
 
+template <typename Predicate>
+struct VlIdlePollDelay final {
+    uint64_t period;
+    Predicate unchanged;
+};
+template <typename Predicate>
+VlIdlePollDelay<Predicate> vlIdlePollDelay(uint64_t period, Predicate predicate) {
+    return {period, std::move(predicate)};
+}
+
 class VlDelayScheduler final {
     // TYPES
-    // Time-sorted queue of timestamps and handles
-    using VlDelayedCoroutineQueue = std::multimap<uint64_t, VlCoroutineHandle>;
+    struct IdlePoll VL_NOT_FINAL {
+        uint64_t period;
+        bool (*unchanged)(const IdlePoll*);
+    };
+    struct TimedCoroutine final {
+        VlCoroutineHandle handle;
+        // The awaiter lives in the suspended coroutine frame until resume().
+        const IdlePoll* pollp;
+        explicit TimedCoroutine(VlCoroutineHandle&& handle, const IdlePoll* pollp = nullptr)
+            : handle{std::move(handle)}
+            , pollp{pollp} {}
+    };
+    using VlDelayedCoroutineQueue = std::multimap<uint64_t, TimedCoroutine>;
 
     // MEMBERS
     VerilatedContext& m_context;  // Context to get current time from
@@ -227,6 +248,7 @@ public:
     // Returns the simulation time of the next time slot (aborts if there are no delayed
     // coroutines)
     uint64_t nextTimeSlot() const;
+    uint64_t nextTimeSlotCoalesced();
     // Are there no delayed coroutines awaiting?
     bool empty() const { return m_queue.empty() && m_zeroDelayed.empty(); }
     // Are there coroutines to resume at the current simulation time?
@@ -253,10 +275,12 @@ public:
             const VlFileLineDebug fileline;
 
             bool await_ready() const { return false; }  // Always suspend
-            void await_suspend(std::coroutine_handle<VlPromise> coro) {
+            void await_suspend(std::coroutine_handle<VlPromise> coro) { suspend(coro, nullptr); }
+            void suspend(std::coroutine_handle<VlPromise> coro, const IdlePoll* pollp) {
                 // Both active delays and fork..join_none #0 are resumed out of the time queue.
                 if (phase != VlDelayPhase::INACTIVE) {
-                    queue.emplace(delay, VlCoroutineHandle{coro, process, fileline});
+                    queue.emplace(
+                        delay, TimedCoroutine{VlCoroutineHandle{coro, process, fileline}, pollp});
                 } else {
                     queueZeroDelay.emplace_back(VlCoroutineHandle{coro, process, fileline});
                 }
@@ -280,6 +304,30 @@ public:
         return Awaitable{process,   m_queue,
                          zeroQueue, m_context.time() + delay,
                          phase,     VlFileLineDebug{filename, lineno}};
+    }
+
+    // Register stable module signal addresses only for compiler-qualified idle arms.
+    template <typename Predicate>
+    auto delay(VlIdlePollDelay<Predicate> poll, VlProcessRef process, const char* filename,
+               int lineno) {
+        auto base = delay(poll.period, process, filename, lineno);
+        struct IdleAwaitable final : IdlePoll {
+            decltype(base) timer;
+            Predicate predicate;
+            IdleAwaitable(decltype(base)&& timer_, VlIdlePollDelay<Predicate>&& poll)
+                : IdlePoll{poll.period,
+                           [](const IdlePoll* pollp) {
+                               return static_cast<const IdleAwaitable*>(pollp)->predicate();
+                           }}
+                , timer{std::move(timer_)}
+                , predicate{std::move(poll.unchanged)} {}
+            bool await_ready() const { return false; }
+            void await_suspend(std::coroutine_handle<VlPromise> coro) {
+                timer.suspend(coro, this);
+            }
+            void await_resume() const {}
+        };
+        return IdleAwaitable{std::move(base), std::move(poll)};
     }
 
     // Helper awaitable func for suspending coroutines forever.

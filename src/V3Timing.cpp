@@ -75,6 +75,7 @@
 #include "V3Graph.h"
 #include "V3LinkLValue.h"
 #include "V3MemberMap.h"
+#include "V3Os.h"
 #include "V3SenExprBuilder.h"
 #include "V3SenTree.h"
 #include "V3SharedTmps.h"
@@ -581,6 +582,10 @@ class TimingControlVisitor final : public VNVisitor {
     bool m_hasProcess = false;  // True if current scope has a VlProcess handle available
     int m_forkCnt = 0;  // Number of forks inside a module
     bool m_underProcedure = false;  // True if we are under an always or initial
+    // Whether the generated driver can skip inactive polling deadlines
+    const bool m_idlePolls = v3Global.opt.main() && !v3Global.opt.vpi() && !v3Global.opt.trace()
+                             && !v3Global.opt.coverage() && !v3Global.dpi()
+                             && v3Global.opt.fIdlePoll() && !hasPollObservers(m_netlistp);
     bool m_hasStaticZeroDelay = false;  // True if we have a static #0 delay
     std::vector<FileLine*> m_unknownDelayFlps;  // Locations of AstDelay with non-constant value
 
@@ -1192,6 +1197,129 @@ class TimingControlVisitor final : public VNVisitor {
         }
         iterateChildren(nodep);
     }
+    // Event and wait expressions can observe a time slot even if no HDL variable changes.
+    // Calls can hide such a read in an out-of-line function.
+    static bool hasPollObservers(AstNetlist* netlistp) {
+        const auto observes = [](AstNode* exprp) {
+            return exprp && exprp->exists([](AstNode* nodep) {
+                return VN_IS(nodep, Time) || VN_IS(nodep, TimeD) || VN_IS(nodep, NodeCCall)
+                       || VN_IS(nodep, CExprUser) || (VN_IS(nodep, NodeExpr) && !nodep->isPure());
+            });
+        };
+        return netlistp->exists([&](AstNode* nodep) {
+            if (AstWait* const waitp = VN_CAST(nodep, Wait)) return observes(waitp->condp());
+            if (AstSenItem* const senp = VN_CAST(nodep, SenItem)) {
+                return observes(senp->sensp()) || observes(senp->condp());
+            }
+            if (AstActive* const activep = VN_CAST(nodep, Active)) {
+                return activep->hasCombo() && observes(activep);
+            }
+            return false;
+        });
+    }
+    static bool isIdlePollConstant(const AstConst* constp) {
+        return constp && constp->num().isNumber() && !constp->isWide()
+               && !constp->num().isFourState();
+    }
+    // Generated-driver optimization for a bare always-if with an idle arm
+    // consisting of zero or more constant stores and a final positive delay.
+    AstCExpr* idlePredicate(AstDelay* delayp) const {
+        if (!m_idlePolls || m_hasProcess || delayp->stmtsp() || delayp->nextp()) return nullptr;
+        const auto* const procp = VN_CAST(m_procp, Always);
+        if (!procp || procp->sentreep() || !m_activep->sentreep()->hasInitial()) return nullptr;
+        AstNode* const bodyp = procp->stmtsp();
+        const AstIf* const ifp = VN_CAST(bodyp, If);
+        // Constant folding may turn the if/else into one conditional assignment.
+        const AstAssign* const storep = VN_CAST(bodyp, Assign);
+        const AstCond* const condp
+            = storep && !storep->timingControlp() ? VN_CAST(storep->rhsp(), Cond) : nullptr;
+        if (!ifp && !condp) return nullptr;
+        const bool commonDelay = bodyp->nextp() == delayp;
+        if (!commonDelay && (condp || bodyp->nextp())) return nullptr;
+        const auto storage = [](AstNode* nodep) -> AstVarRef* {
+            AstVarRef* const refp = VN_CAST(nodep, VarRef);
+            if (!refp || !refp->varScopep() || refp->width() > 64 || refp->varp()->isForced()
+                || refp->varp()->isSigPublic() || refp->varp()->isFuncLocal()
+                || refp->varp()->lifetime().isAutomatic()
+                || !refp->dtypep()->skipRefp()->isIntegralOrPacked())
+                return nullptr;
+            return refp;
+        };
+        AstNodeExpr* guardBasep = ifp ? ifp->condp() : condp->condp();
+        uint64_t guardValue = 1;
+        if (guardBasep->width() != 1) return nullptr;
+        bool negated = VN_IS(guardBasep, Not) || VN_IS(guardBasep, LogNot);
+        if (negated) {
+            guardBasep = VN_AS(guardBasep, NodeUniop)->lhsp();
+            if (guardBasep->width() != 1) return nullptr;
+        }
+        // A state comparison can guard the same idle work as a single enable bit.
+        if (VN_IS(guardBasep, Eq) || VN_IS(guardBasep, Neq)) {
+            const AstNodeBiop* const cmpp = VN_AS(guardBasep, NodeBiop);
+            negated = negated != VN_IS(cmpp, Neq);
+            const bool constLhs = VN_IS(cmpp->lhsp(), Const);
+            const AstConst* const valuep = VN_CAST(constLhs ? cmpp->lhsp() : cmpp->rhsp(), Const);
+            if (!isIdlePollConstant(valuep)) return nullptr;
+            guardValue = valuep->toUQuad();
+            guardBasep = constLhs ? cmpp->rhsp() : cmpp->lhsp();
+            if (guardBasep->width() != valuep->width()) return nullptr;
+        }
+        const int guardWidth = guardBasep->width();
+        int guardBit = 0;
+        if (const AstSel* const selp = VN_CAST(guardBasep, Sel)) {
+            const AstConst* const indexp = VN_CAST(selp->lsbp(), Const);
+            if (!isIdlePollConstant(indexp) || indexp->toUQuad() >= 64) return nullptr;
+            guardBit = static_cast<int>(indexp->toUQuad());
+            guardBasep = selp->fromp();
+        }
+        AstVarRef* const guardp = storage(guardBasep);
+        if (!guardp || guardWidth > guardp->width() - guardBit) return nullptr;
+        std::vector<std::pair<AstVarRef*, uint64_t>> checks{{guardp, guardValue}};
+        const auto addStore = [&](AstNodeExpr* destp, AstNodeExpr* valuep) {
+            AstVarRef* const lhsp = storage(destp);
+            const AstConst* const rhsp = VN_CAST(valuep, Const);
+            if (!lhsp || !isIdlePollConstant(rhsp)) return false;
+            checks.emplace_back(lhsp, rhsp->toUQuad());
+            return true;
+        };
+        const auto idleArm = [&](bool thenArm) {
+            checks.resize(1);  // Keep the guard, discard any stores from the other arm
+            if (condp) return addStore(storep->lhsp(), thenArm ? condp->thenp() : condp->elsep());
+            AstNode* stmtp = thenArm ? ifp->thensp() : ifp->elsesp();
+            while (stmtp && stmtp != delayp) {
+                const AstAssign* const assignp = VN_CAST(stmtp, Assign);
+                if (!assignp || assignp->timingControlp()
+                    || !addStore(assignp->lhsp(), assignp->rhsp()))
+                    return false;
+                stmtp = stmtp->nextp();
+            }
+            return stmtp == (commonDelay ? nullptr : delayp);
+        };
+        const bool idleWhenTrue = idleArm(true);
+        if (!idleWhenTrue && !idleArm(false)) return nullptr;
+        // The driver evaluates this predicate *after* eval() has settled.
+        FileLine* const flp = delayp->fileline();
+        AstCExpr* const exprp = new AstCExpr{flp, "["};
+        for (size_t i = 0; i < checks.size(); ++i) {
+            AstVarRef* const refp = checks[i].first;
+            refp->varp()->noSubst(true);
+            exprp->add((i ? ", p" : "p") + std::to_string(i) + " = &(");
+            exprp->add(new AstVarRef{flp, refp->varScopep(), VAccess::READWRITE});
+            exprp->add(")");
+        }
+        exprp->add("]() { return (((*p0 >> " + std::to_string(guardBit) + ") & "
+                   + std::to_string(VL_MASK_Q(guardWidth)) + "ULL)"
+                   + (idleWhenTrue != negated ? " == " : " != ") + std::to_string(guardValue)
+                   + "ULL)");
+        for (size_t i = 1; i < checks.size(); ++i) {
+            exprp->add(" && ");
+            exprp->add("(*p" + std::to_string(i) + " == " + std::to_string(checks[i].second)
+                       + "ULL)");
+        }
+        exprp->add("; }");
+        return exprp;
+    }
+
     void visit(AstDelay* nodep) override {
         UASSERT_OBJ(!nodep->isCycleDelay(), nodep,
                     "Cycle delays should have been handled in V3AssertPre");
@@ -1240,6 +1368,18 @@ class TimingControlVisitor final : public VNVisitor {
             }
         }
 
+        if (VN_IS(valuep, Const) && !valuep->isZero()
+            && VN_AS(valuep, Const)->toUQuad() != std::numeric_limits<uint64_t>::max()) {
+            if (AstCExpr* const predp = idlePredicate(nodep)) {
+                v3Global.setUsesIdlePolls();
+                AstCExpr* const specp = new AstCExpr{flp, "vlIdlePollDelay("};
+                specp->add(valuep);
+                specp->add(", ");
+                specp->add(predp);
+                specp->add(")");
+                valuep = specp;
+            }
+        }
         // Replace self with a 'co_await dlySched.delay(<valuep>)'
         AstCMethodHard* const delayMethodp = new AstCMethodHard{
             flp, new AstVarRef{flp, getCreateDelayScheduler(), VAccess::WRITE},

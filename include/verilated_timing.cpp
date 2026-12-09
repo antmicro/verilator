@@ -141,7 +141,7 @@ void VlDelayScheduler::resume() {
     bool resumed = std::exchange(m_activePending, false);
 
     while (!m_queue.empty() && (m_queue.cbegin()->first == m_context.time())) {
-        VlCoroutineHandle handle = std::move(m_queue.begin()->second);
+        VlCoroutineHandle handle = std::move(m_queue.begin()->second.handle);
         m_queue.erase(m_queue.begin());
         handle.resume();
         resumed = true;
@@ -212,6 +212,32 @@ void VlDelayScheduler::resumeZeroDelay() {
     m_zeroDelayesSwap.clear();
 }
 
+uint64_t VlDelayScheduler::nextTimeSlotCoalesced() {
+    if (!m_zeroDelayed.empty() || m_activePending || awaitingReactive()) { return nextTimeSlot(); }
+    // Find the next event that can change state. Retain the last normal poll
+    // strictly before it, so coincident Active and NBA events execute normally.
+    auto boundary = m_queue.begin();
+    for (; boundary != m_queue.end(); ++boundary) {
+        const IdlePoll* const pollp = boundary->second.pollp;
+        if (!pollp || !pollp->unchanged(pollp)) break;
+    }
+    if (boundary == m_queue.end() || boundary == m_queue.begin()) return nextTimeSlot();
+    const uint64_t deadline = boundary->first;
+    // Save the original iterators so a reinserted timer is never visited twice.
+    std::vector<VlDelayedCoroutineQueue::iterator> movable;
+    for (auto it = m_queue.begin(); it != boundary && it->first < deadline; ++it) {
+        const uint64_t period = it->second.pollp->period;
+        if (deadline - it->first > period) movable.push_back(it);
+    }
+    for (auto it : movable) {
+        const uint64_t period = it->second.pollp->period;
+        const uint64_t next = it->first + ((deadline - 1 - it->first) / period) * period;
+        m_queue.emplace(next, std::move(it->second));
+        m_queue.erase(it);
+    }
+    return nextTimeSlot();
+}
+
 uint64_t VlDelayScheduler::nextTimeSlot() const {
     if (!m_queue.empty()) return m_queue.cbegin()->first;
     if (m_zeroDelayed.empty())
@@ -241,7 +267,7 @@ void VlDelayScheduler::dump() const {
         }
         for (const auto& susp : m_queue) {
             VL_DBG_MSGF("             Awaiting time %" PRIu64 ": ", susp.first);
-            susp.second.dump();
+            susp.second.handle.dump();
         }
     }
 }

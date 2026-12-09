@@ -10785,9 +10785,9 @@ class WidthVisitor final : public VNVisitor {
         }
         return rhsp;
     }
-    // Whether a ref argument can bind to the expression: a variable, a class property, or an
-    // element or member of one (IEEE 1800-2023 13.5.2). As an extension, a const ref may also
-    // read a function's returned value, as it cannot write it.
+    // Whether a ref argument can bind to the expression. Legal options are a variable, a class
+    // property, or an element or member of one (IEEE 1800-2023 13.5.2). As an extension, a const
+    // ref may also read a function's returned value, as it cannot write it.
     static bool refArgOk(const AstNodeExpr* exprp, bool constRef) {
         if (VN_IS(exprp, NodeVarRef) || VN_IS(exprp, MemberRef)) return true;
         if (const AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {

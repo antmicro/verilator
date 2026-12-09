@@ -674,8 +674,8 @@ class TaskVisitor final : public VNVisitor {
                 VL_DO_DANGLING(argp->unlinkFrBack()->deleteTree(), argp);  // Args no longer needed
             }
             if (portp->isRef() || portp->isConstRef()) {
-                UASSERT_OBJ(VN_IS(pinp, VarRef) || VN_IS(pinp, MemberRef)
-                                || VN_IS(pinp, StructSel) || VN_IS(pinp, NodeSel),
+                UASSERT_OBJ(VN_IS(pinp, VarRef) || VN_IS(pinp, MemberRef) || VN_IS(pinp, StructSel)
+                                || VN_IS(pinp, NodeSel),
                             pinp, "Ref argument should have been rejected by V3Width");
                 if (AstVarRef* const varrefp = VN_CAST(pinp, VarRef)) {
                     varrefp->access(VAccess::READWRITE);

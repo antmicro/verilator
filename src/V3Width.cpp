@@ -9180,7 +9180,7 @@ class WidthVisitor final : public VNVisitor {
                     pinp->v3error("Ref argument " << portp->prettyNameQ()
                                                   << " requires a variable, or an element or "
                                                      "member of one, but connection is an "
-                                                     "expression (IEEE 1800-2023 13.5.2).");
+                                                     "expression (IEEE 1800-2023 13.5.2)");
                 } else if (portIfacep && portIfacep->isVirtual() && portp->isInput() && !pinIsNull
                            && !ifaceCastable.isAssignable()) {
                     pinp->v3error("Virtual interface argument "

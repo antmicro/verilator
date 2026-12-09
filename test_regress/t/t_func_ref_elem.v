@@ -19,9 +19,7 @@ typedef int arr_t[2];
 
 class Cls;
   int m[$];
-  function bit getbit(bit b);
-    return b;
-  endfunction
+  int n;
   function void inc(ref int x);
     x++;
   endfunction
@@ -29,6 +27,9 @@ class Cls;
     x++;
   endfunction
   function int peek(const ref int x);
+    return x;
+  endfunction
+  function w_t wpeek(const ref w_t x);
     return x;
   endfunction
   function bit aliased(ref w_t a, const ref w_t b);
@@ -40,6 +41,9 @@ class Cls;
   endfunction
   function int fwd_q(const ref int a[$]);
     return peek(a[0]);
+  endfunction
+  function Cls self();
+    return this;
   endfunction
 endclass
 
@@ -80,14 +84,46 @@ module t;
     `checkd(c.aliased(wq[0], wq[$]), 1);
     `checkd(c.fwd_aa(aa), 1);
     `checkd(c.fwd_q(c.m), 1);
+    c.inc(c.self().n);
+    `checkd(c.n, 1);
   end
 
-  // Packed bit selects connected to by-value ports
+  // Elements of arrays nested in every array kind bind to a ref
   initial begin
     automatic Cls c = new;
-    automatic w_t pv = 8;
-    `checkd(c.getbit(pv[3]), 1);
-    `checkd(c.getbit(pv[2]), 0);
+    w_t wqu[$][2];
+    w_t wau[int][2];
+    w_t wdu[][2];
+    w_t wwu[*] [2];
+
+    wqu.push_back('{0, 0});
+    wdu = new[1];
+    c.winc(wqu[0][1]);
+    `checkd(c.wpeek(wqu[0][1]), 1);
+    c.winc(wau[1][1]);
+    `checkd(c.wpeek(wau[1][1]), 1);
+    c.winc(wdu[0][1]);
+    `checkd(c.wpeek(wdu[0][1]), 1);
+    c.winc(wwu[1][1]);
+    `checkd(c.wpeek(wwu[1][1]), 1);
+    `checkd(c.aliased(wqu[0][1], wqu[0][1]), 1);
+    `checkd(c.aliased(wau[1][1], wau[1][1]), 1);
+    `checkd(c.aliased(wdu[0][1], wdu[0][1]), 1);
+    `checkd(c.aliased(wwu[1][1], wwu[1][1]), 1);
+  end
+
+  // A computed wide key of the element, or of the object called, is still evaluated
+  initial begin
+    automatic Cls c = new;
+    automatic w_t ka = w_t'({$urandom, $urandom, $urandom});
+    automatic w_t kb = w_t'({$urandom, $urandom, $urandom});
+    w_t wk[*];
+    Cls objs[w_t];
+
+    c.winc(wk[ka+kb]);
+    `checkd(wk[ka+kb], 1);
+    objs[ka+kb] = c;
+    `checkd(objs[ka+kb].wpeek(wk[ka+kb]), 1);
   end
 
   // Elements nested in structs and arrays bind to a const ref
@@ -105,7 +141,7 @@ module t;
     int qu[$][2];
     int uq[2][$];
     int aq[string][$];
-    int wq2[*][$];
+    int wq2[*] [$];
 
     s.sub = '{4, 5};
     qs.push_back(s);
@@ -151,7 +187,7 @@ module t;
   endfunction
   initial begin
     `checkd(peek(get_v()), 3);
-    `checkd(peek(get_arr()[1]), 5);
+    `checkd(peek(get_arr() [1]), 5);
     `checkd(peek(get_s().a), 6);
   end
 

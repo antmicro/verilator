@@ -1577,7 +1577,9 @@ Summary:
 .. option:: -O1
 
    Enables default optimization of the model. This is the default
-   optimization level.
+   optimization level. With the generated driver, redundant fixed-period polls can
+   be skipped until the next event when their condition and outputs are unchanged
+   and the skipped time slots cannot be observed.
 
 .. option:: -O2
 

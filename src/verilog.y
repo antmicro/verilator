@@ -960,6 +960,10 @@ BISONPRE_VERSION(3.7,%define api.header.include {"V3ParseBison.h"})
 //UNSUP %left           '{' '}'
 
 // Verilog op precedence
+// IEEE 1800-2023 18.5.3: dist follows the entire expression.  Only ->
+// may also introduce a constraint set with a distribution on its right.
+%nonassoc       prCONSTRAINT_IMPLICATION
+%nonassoc       yDIST
 %right          yP_MINUSGT yP_LTMINUSGT
 %right          '?' ':' yP_COLON__BEGIN yP_COLON__FORK
 %left           yP_OROR
@@ -968,7 +972,7 @@ BISONPRE_VERSION(3.7,%define api.header.include {"V3ParseBison.h"})
 %left           '^' yP_XNOR
 %left           '&' yP_NAND
 %left           yP_EQUAL yP_NOTEQUAL yP_CASEEQUAL yP_CASENOTEQUAL yP_WILDEQUAL yP_WILDNOTEQUAL
-%left           '>' '<' yP_GTE yP_LTE yP_LTE__IGNORE yINSIDE yDIST
+%left           '>' '<' yP_GTE yP_LTE yP_LTE__IGNORE yINSIDE
 %left           yP_SLEFT yP_SRIGHT yP_SSRIGHT
 %left           '+' '-'
 %left           '*' '/' '%'
@@ -5198,7 +5202,8 @@ expr<nodeExprp>:                // IEEE: part of expression/constant_expression/
         //                      // the bare-expression RHS as a boolean
         //                      // (AstLogIf), constraint_expression has one
         //                      // production per non-expression RHS shape.
-        |       ~l~expr yP_MINUSGT ~r~expr              { $$ = new AstLogIf{$2, $1, $3}; }
+        |       ~l~expr yP_MINUSGT ~r~expr %prec prCONSTRAINT_IMPLICATION
+                                                        { $$ = new AstLogIf{$2, $1, $3}; }
         //
         //                      // <= is special, as we need to disambiguate it with <= assignment
         //                      // We copy all of expr to fexpr and rename this token to a fake one.

@@ -1858,6 +1858,9 @@ class ConstVisitor final : public VNVisitor {
         if (!thensp || thensp->nextp()) return false;  // Must be SINGLE statement
         if (!elsesp || elsesp->nextp()) return false;
         if (thensp->type() != elsesp->type()) return false;  // Can't mix an assigndly with assign
+        // A procedural continuous assignment selects its driver once. Moving the predicate
+        // into that driver's RHS would make it change drivers when the predicate changes.
+        if (VN_IS(thensp, AssignForce) || VN_IS(thensp, AssignCont)) return false;
         // Merging branches would discard their distinct original X/Z classifications.
         // An unknown condition also differs between procedural if and a mux.
         if (thensp->writeLiteral() != AstNodeAssign::WriteLiteral::OTHER

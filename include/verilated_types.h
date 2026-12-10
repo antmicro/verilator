@@ -1173,6 +1173,43 @@ public:
 
     // Index of $, signed so $-relative indices do not wrap
     int32_t lastIndex() const { return static_cast<int32_t>(m_deque.size()) - 1; }
+    // A dynamic array's indexed slice has a fixed element count. A large
+    // unsigned base must stay out of bounds even when adding the element index.
+    template <std::size_t N>
+    static uint64_t sliceStart(uint64_t base, bool isSigned, bool minus) {
+        if (!isSigned && base > INT64_MAX) return INT64_MAX;
+        return minus ? base - (N - 1) : base;
+    }
+    template <std::size_t N>
+    VlUnpacked<T_Value, N> slice(uint64_t base, bool isSigned, bool minus) const {
+        const uint64_t start = sliceStart<N>(base, isSigned, minus);
+        VlUnpacked<T_Value, N> result;
+        for (std::size_t i = 0; i < N; ++i) {
+            const uint64_t index = start + i;
+            result[i] = index < m_deque.size() ? m_deque[index] : atDefault();
+        }
+        return result;
+    }
+    template <std::size_t N>
+    class SliceRef final {
+        VlQueue& m_queue;  // Queue receiving the slice assignment
+        const uint64_t m_start;  // Index corresponding to the first source element
+
+    public:
+        SliceRef(VlQueue& queue, uint64_t start)
+            : m_queue{queue}
+            , m_start{start} {}
+        void operator=(const VlUnpacked<T_Value, N>& src) const {
+            for (std::size_t i = 0; i < N; ++i) {
+                const uint64_t index = m_start + i;
+                if (index < m_queue.m_deque.size()) m_queue.m_deque[index] = src[i];
+            }
+        }
+    };
+    template <std::size_t N>
+    SliceRef<N> sliceRef(uint64_t base, bool isSigned, bool minus) {
+        return {*this, sliceStart<N>(base, isSigned, minus)};
+    }
     // Return slice q[lsb:msb]
     VL_ATTR_NOINLINE VlQueue slice(int32_t lsb, int32_t msb, size_t maxSize = 0) const {
         VlQueue out;

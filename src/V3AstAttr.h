@@ -1064,6 +1064,8 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(DYN_RENEW_COPY,                     "renew_copy",             false,  CLEAN,  false,      "rr") \
     macro(DYN_RESIZE,                         "resize",                 false,  CLEAN,  false,      "TODO") \
     macro(DYN_SIZE,                           "size",                   PURE,   CLEAN,  false,      "") \
+    macro(DYN_ARRAY_SLICE,                    "slice",                  PURE,   CLEAN,  false,      "rrr") \
+    macro(DYN_ARRAY_SLICE_REF,                "sliceRef",               false,   CLEAN,  false,      "rrr") \
     macro(DYN_SLICE,                          "slice",                  PURE,   CLEAN,  false,      "rr") \
     macro(DYN_SLICE_ASSIGN,                   "sliceAssign",            false,  CLEAN,  false,      "rrr") \
     macro(DYN_SLICE_ASSIGN_BACK_BACK,         "sliceAssignBackBack",    false,  CLEAN,  false,      "rrr") \

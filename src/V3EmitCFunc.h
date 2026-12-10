@@ -953,7 +953,9 @@ public:
             emitIQW(nodep);
             if (nodep->isWide()) puts("<" + cvtToStr(nodep->dtypep()->widthWords()) + ">");
         } else if (nodep->method() == VCMethod::ARRAY_SLICE
-                   || nodep->method() == VCMethod::ARRAY_SLICE_REF) {
+                   || nodep->method() == VCMethod::ARRAY_SLICE_REF
+                   || nodep->method() == VCMethod::DYN_ARRAY_SLICE
+                   || nodep->method() == VCMethod::DYN_ARRAY_SLICE_REF) {
             // VlUnpacked::slice<N_Out>(loIdx) - N_Out is the (fixed) result array size
             const AstUnpackArrayDType* const adtypep
                 = VN_AS(nodep->dtypep()->skipRefp(), UnpackArrayDType);

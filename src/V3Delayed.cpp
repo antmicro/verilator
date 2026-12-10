@@ -439,9 +439,10 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
             } else if (const AstStructSel* const selp = VN_CAST(lhsp, StructSel)) {
                 lhsp = selp->fromp();
             } else if (const AstCMethodHard* const callp = VN_CAST(lhsp, CMethodHard)) {
-                // Slice of an unpacked array, with constant bounds
-                UASSERT_OBJ(callp->method() == VCMethod::ARRAY_SLICE_REF, callp,
-                            "Unexpected method as target of NBA");
+                // Slice of a fixed-size or dynamic array
+                UASSERT_OBJ(callp->method() == VCMethod::ARRAY_SLICE_REF
+                                || callp->method() == VCMethod::DYN_ARRAY_SLICE_REF,
+                            callp, "Unexpected method as target of NBA");
                 lhsp = callp->fromp();
             } else {
                 lhsp->v3fatalSrc("Unexpected LHS expression of NBA");
@@ -1125,8 +1126,13 @@ class DelayedRewrite final : public VNDeleter, public DelayedBase {
                 nodep = selp->fromp();
             } else if (const AstStructSel* const selp = VN_CAST(nodep, StructSel)) {
                 nodep = selp->fromp();
-            } else if (const AstCMethodHard* const callp = VN_CAST(nodep, CMethodHard)) {
-                // Slice of an unpacked array, bounds are constant so nothing to capture
+            } else if (AstCMethodHard* const callp = VN_CAST(nodep, CMethodHard)) {
+                // A fixed-width slice may start at a run-time index.
+                if (!VN_IS(callp->pinsp(), Const)) {
+                    VNRelinker relinker;
+                    AstNodeExpr* const indexp = callp->pinsp()->unlinkFrBack(&relinker);
+                    relinker.relink(capture(indexp, "Dim"));
+                }
                 nodep = callp->fromp();
             } else {
                 nodep->v3fatalSrc("Unexpected LHS expression of NBA");

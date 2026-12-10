@@ -71,6 +71,11 @@ class NameVisitor final : public VNVisitorConst {
                 const string newname = "__Vm_sig_" + nodep->name();
                 nodep->name(newname);
                 nodep->editCountInc();
+            } else if (VN_IS(nodep, Var) && VN_AS(nodep, Var)->isClassMember()
+                       && nodep->name() == "init") {
+                // Generated class constructors use init(), including in public models.
+                nodep->name("__SYM__init");
+                nodep->editCountInc();
             } else {
                 renameKeywordCheck(nodep);
             }

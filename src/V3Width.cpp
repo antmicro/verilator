@@ -3156,14 +3156,35 @@ class WidthVisitor final : public VNVisitor {
 
             if (VN_IS(dtypep, QueueDType) || VN_IS(dtypep, DynArrayDType)) {
                 switch (nodep->attrType()) {
-                case VAttrType::DIM_SIZE: {
+                case VAttrType::DIM_BITS:
+                case VAttrType::DIM_SIZE:
+                case VAttrType::DIM_RIGHT:
+                case VAttrType::DIM_HIGH: {
+                    FileLine* const fl = nodep->fileline();
+                    const AstNodeDType* const elemp = dtypep->subDTypep()->skipRefp();
+                    if (nodep->attrType() == VAttrType::DIM_BITS
+                        && (!VN_IS(nodep->fromp(), NodeExpr)
+                            || !elemp->isStreamableFixedAggregate())) {
+                        nodep->v3warn(E_UNSUPPORTED,
+                                      "Unsupported: $bits requires a container value with "
+                                      "fixed-size elements");
+                        nodep->dtypeSetInt();
+                        break;
+                    }
                     AstNodeExpr* const fromp = VN_AS(nodep->fromp()->unlinkFrBack(), NodeExpr);
-                    AstNode* const newp
-                        = new AstCMethodHard{nodep->fileline(), fromp, VCMethod::DYN_SIZE};
-                    newp->dtypeSetInt();
-                    newp->didWidth(true);
-                    newp->protect(false);
-                    nodep->replaceWith(newp);
+                    AstNodeExpr* const sizep = new AstCMethodHard{fl, fromp, VCMethod::DYN_SIZE};
+                    sizep->dtypeSetInt();
+                    sizep->didWidth(true);
+                    sizep->protect(false);
+                    AstNodeExpr* resultp = sizep;
+                    if (nodep->attrType() == VAttrType::DIM_BITS) {
+                        resultp = new AstMul{
+                            fl, sizep,
+                            new AstConst{fl, AstConst::Signed32{}, elemp->widthStream()}};
+                    } else if (nodep->attrType() != VAttrType::DIM_SIZE) {
+                        resultp = new AstSub{fl, sizep, new AstConst{fl, AstConst::Signed32{}, 1}};
+                    }
+                    nodep->replaceWith(resultp);
                     VL_DO_DANGLING(nodep->deleteTree(), nodep);
                     break;
                 }
@@ -3174,34 +3195,11 @@ class WidthVisitor final : public VNVisitor {
                     VL_DO_DANGLING(pushDeletep(nodep), nodep);
                     break;
                 }
-                case VAttrType::DIM_RIGHT:
-                case VAttrType::DIM_HIGH: {
-                    AstNodeExpr* const fromp = VN_AS(nodep->fromp()->unlinkFrBack(), NodeExpr);
-                    AstNodeExpr* const sizep
-                        = new AstCMethodHard{nodep->fileline(), fromp, VCMethod::DYN_SIZE};
-                    sizep->dtypeSetInt();
-                    sizep->didWidth(true);
-                    sizep->protect(false);
-                    AstNode* const newp
-                        = new AstSub{nodep->fileline(), sizep,
-                                     new AstConst(nodep->fileline(), AstConst::Signed32{}, 1)};
-                    nodep->replaceWith(newp);
-                    VL_DO_DANGLING(nodep->deleteTree(), nodep);
-                    break;
-                }
                 case VAttrType::DIM_INCREMENT: {
                     AstNodeExpr* const newp
                         = new AstConst(nodep->fileline(), AstConst::Signed32{}, -1);
                     nodep->replaceWith(newp);
                     VL_DO_DANGLING(pushDeletep(nodep), nodep);
-                    break;
-                }
-                case VAttrType::DIM_BITS: {
-                    if (VN_IS(dtypep, DynArrayDType)) {
-                        nodep->v3warn(E_UNSUPPORTED, "Unsupported: $bits for dynamic array");
-                    } else {
-                        nodep->v3warn(E_UNSUPPORTED, "Unsupported: $bits for queue");
-                    }
                     break;
                 }
                 default: nodep->v3fatalSrc("Unhandled attribute type");

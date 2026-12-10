@@ -48,7 +48,6 @@ for s in [
         'Unsupported pullup/down (weak driver) construct.',  # Earlier error or dead code
         'Unsupported tristate construct (not in propagation graph):',  # Earlier error or dead code
         'Unsupported tristate port expression:',  # Earlier error or dead code
-        'Unsupported: $bits for queue',  # Earlier error or dead code
         'Unsupported: 4-state numbers in this context',  # Earlier error or dead code
         'Unsupported: Assignments with signal strength with LHS of type:',  # Earlier error or dead code
         'Unsupported: Concatenation to form',  # Earlier error or dead code

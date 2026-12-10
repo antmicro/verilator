@@ -158,6 +158,17 @@ class SliceVisitor final : public VNVisitor {
         AstNode* stp = nodep->rhsp();
         const AstUnpackArrayDType* const arrayp = VN_CAST(dtp, UnpackArrayDType);
         if (!arrayp) return false;
+        // A runtime slice must evaluate its base once and snapshot overlapping reads.
+        const auto indexedSlice = [](AstNode* exprp) {
+            const AstCMethodHard* const callp = VN_CAST(exprp, CMethodHard);
+            return callp
+                   && (callp->method() == VCMethod::DYN_ARRAY_SLICE
+                       || callp->method() == VCMethod::DYN_ARRAY_SLICE_REF);
+        };
+        if (indexedSlice(nodep->lhsp()) || indexedSlice(stp)) {
+            m_okConsArray = true;
+            return false;
+        }
         if (VN_IS(stp, CvtPackedToArray)) return false;
         if (VN_IS(stp, CvtQueueToUnpack)) return false;
         if (VN_IS(stp, CReset)) return false;
@@ -228,6 +239,12 @@ class SliceVisitor final : public VNVisitor {
         VL_RESTORER(m_okConsArray);  // Set in assignOptimize
         m_assignError = false;
         m_assignp = nodep;
+        // Task output/inout arguments have also been lowered to assignments by this point.
+        if (AstCMethodHard* const slicep = VN_CAST(nodep->lhsp(), CMethodHard)) {
+            if (slicep->method() == VCMethod::DYN_ARRAY_SLICE) {
+                slicep->method(VCMethod::DYN_ARRAY_SLICE_REF);
+            }
+        }
         if (assignOptimize(nodep)) return;
         iterateChildren(nodep);
     }

@@ -519,7 +519,29 @@ class WidthSelVisitor final : public VNVisitor {
         const FromData fromdata = fromDataForArray(nodep, fromp);
         const AstNodeDType* const ddtypep = fromdata.m_dtypep;
         const VNumRange fromRange = fromdata.m_fromRange;
-        if (VN_IS(ddtypep, UnpackArrayDType)) {
+        if (VN_IS(ddtypep, DynArrayDType) && width > 0 && rhsp->width() <= 64) {
+            // Dynamic arrays are indexed in ascending order. The slice itself is fixed-size.
+            FileLine* const fl = nodep->fileline();
+            AstNodeExpr* indexp = rhsp;
+            if (rhsp->width() < 64) {
+                if (rhsp->isSigned())
+                    indexp = new AstExtendS{fl, rhsp, 64};
+                else
+                    indexp = new AstExtend{fl, rhsp, 64};
+            }
+            AstNodeDType* const slicep = new AstUnpackArrayDType{
+                fl, ddtypep->subDTypep(), new AstRange{fl, VNumRange{0, width - 1}}};
+            v3Global.rootp()->typeTablep()->addTypesp(slicep);
+            AstCMethodHard* const newp
+                = new AstCMethodHard{fl, fromp, VCMethod::DYN_ARRAY_SLICE, indexp};
+            newp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, rhsp->isSigned()});
+            newp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, VN_IS(nodep, SelMinus)});
+            newp->dtypep(slicep);
+            newp->didWidth(true);
+            newp->protect(false);
+            nodep->replaceWith(newp);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        } else if (VN_IS(ddtypep, UnpackArrayDType)) {
             // Slice +: and -: extraction
             if (fromRange.elements() == width && VN_IS(rhsp, Const)
                 && VN_AS(rhsp, Const)->toSInt()

@@ -5,32 +5,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
 module t;
-  wire u1;
-  wire u2;
-  wire u3;
-  wire u4;
-  wire u5;
-  wire u6;
+  wire [5:0] up, dn;
+  pullup (supply1) (up[0]);
+  pullup (strong1) (up[1]);
+  pullup (pull1) (up[2]);
+  pullup (weak1) (up[3]);
+  pullup (supply1, supply0) (up[4]);
+  pullup (strong0, strong1) (up[5]);
+  pulldown (supply0) (dn[0]);
+  pulldown (strong0) (dn[1]);
+  pulldown (pull0) (dn[2]);
+  pulldown (weak0) (dn[3]);
+  pulldown (supply0, supply1) (dn[4]);
+  pulldown (strong1, strong0) (dn[5]);
+  // Opposite pull and strong drivers distinguish the selected rail and strength.
+  pulldown (strong0) (up[0]);
+  pulldown (pull0) (up[1]);
+  pulldown (weak0) (up[2]);
+  pulldown (pull0) (up[3]);
+  pullup (strong1) (dn[0]);
+  pullup (pull1) (dn[1]);
+  pullup (weak1) (dn[2]);
+  pullup (pull1) (dn[3]);
 
-  pullup (supply1) pu1 (a);
-  pullup (strong1) pu2 (a);
-  pullup (pull1) pu3 (a);
-  pullup (weak1) pu4 (a);
-  pullup (supply1, supply0) pu5 (a);
-  pullup (strong0, strong1) pu6 (a);
-
-  wire d1;
-  wire d2;
-  wire d3;
-  wire d4;
-  wire d5;
-  wire d6;
-
-  pulldown (supply0) pd1 (a);
-  pulldown (strong0) pd2 (a);
-  pulldown (pull0) pd3 (a);
-  pulldown (weak0) pd4 (a);
-  pulldown (supply0, supply1) pd5 (a);
-  pulldown (strong1, strong0) pd6 (a);
-
+  initial begin
+    #1;
+    if (up !== 6'b110111 || dn !== 6'b001000) $stop;
+    $write("*-* All Finished *-*\n");
+    $finish;
+  end
 endmodule

@@ -2644,6 +2644,28 @@ class TristateVisitor final : public TristateBaseVisitor {
         nodep->dtypeFrom(refp);
     }
 
+    void lowerHighzStrength(AstAssignW* nodep) {
+        AstStrengthSpec* const specp = nodep->strengthSpecp();
+        if (!specp) return;
+        const bool drivesOne = specp->strength0() == VStrength::HIGHZ;
+        if (!drivesOne && specp->strength1() != VStrength::HIGHZ) return;
+        const VStrength strength = drivesOne ? specp->strength1() : specp->strength0();
+        FileLine* const fl = nodep->fileline();
+        AstNodeModule* const modp = findParentModule(nodep);
+        AstNodeExpr* const valuep = nodep->rhsp()->unlinkFrBack();
+        // Evaluate the source once; its own floating bits remain disabled on the data input.
+        AstVar* const tmpp = new AstVar{fl, VVarType::WIRE, "__VhighzData" + cvtToStr(m_unique++),
+                                        valuep->dtypep()};
+        modp->addStmtsp(tmpp);
+        modp->addStmtsp(
+            new AstAlways{new AstAssignW{fl, new AstVarRef{fl, tmpp, VAccess::WRITE}, valuep}});
+        AstNodeExpr* enablep = new AstVarRef{fl, tmpp, VAccess::READ};
+        if (!drivesOne) enablep = new AstNot{fl, enablep};
+        nodep->rhsp(new AstBufIf1{fl, enablep, new AstVarRef{fl, tmpp, VAccess::READ}});
+        specp->replaceWith(new AstStrengthSpec{fl, strength, strength});
+        VL_DO_DANGLING(specp->deleteTree(), specp);
+    }
+
     static void normalizeConditionalPull(AstAssignW* nodep) {
         AstStrengthSpec* const specp = nodep->strengthSpecp();
         if (!specp || specp->strength0() == specp->strength1()) return;
@@ -6020,6 +6042,7 @@ public:
     // CONSTRUCTORS
     TristateVisitor(AstNetlist* netlistp, const std::vector<AstPin*>& liftedPins) {
         m_tgraph.clearAndCheck();
+        netlistp->foreach([&](AstAssignW* assignp) { lowerHighzStrength(assignp); });
         prepareArrayElements(netlistp);
         findOpenInputNets(netlistp);
         for (AstPin* const pinp : liftedPins) {

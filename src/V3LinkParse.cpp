@@ -76,7 +76,7 @@ class LinkParseVisitor final : public VNVisitor {
     int m_randSequenceNum = 0;  // RandSequence uniqify number
     VLifetime m_lifetime = VLifetime::STATIC_IMPLICIT;  // Propagating lifetime
     bool m_lifetimeAllowed = false;  // True to allow lifetime settings
-    bool m_hasTimingControl = false;  // If current task has timing control
+    bool m_needsPersistentArgs = false;  // A static subroutine can observe arguments after return
     bool m_moduleWithGenericIface = false;  // If current module contains generic interface
     std::set<AstVar*> m_portDups;  // Non-ANSI port datatype duplicating input/output decls
 
@@ -295,9 +295,11 @@ class LinkParseVisitor final : public VNVisitor {
         VL_RESTORER(m_lifetime);
         VL_RESTORER(m_lifetimeAllowed);
         m_lifetimeAllowed = true;
-        VL_RESTORER(m_hasTimingControl);
-        m_hasTimingControl
-            = nodep->exists([](const AstNode* const nodep) { return nodep->isTimingControl(); });
+        VL_RESTORER(m_needsPersistentArgs);
+        m_needsPersistentArgs = nodep->exists([](const AstNode* const childp) {
+            return childp->isTimingControl() || VN_IS(childp, AssignForce)
+                   || VN_IS(childp, AssignCont);
+        });
         if (!nodep->lifetime().isNone()) {
             m_lifetime = nodep->lifetime().makeImplicit();
         } else {
@@ -445,9 +447,9 @@ class LinkParseVisitor final : public VNVisitor {
                 }
             }
         } else if (m_ftaskp && !nodep->isFuncReturn()) {  // Return variables are created automatic
-            // Variables in static tasks with timing control can be used after the task has ended
-            // with use of join..fork_none, so they need to be static
-            if (m_ftaskp->lifetime().isStatic() && m_hasTimingControl) {
+            // Forked processes and procedural continuous drivers may read a static
+            // argument after return, including a new value from a subsequent call.
+            if (m_ftaskp->lifetime().isStatic() && m_needsPersistentArgs) {
                 nodep->lifetime(VLifetime::STATIC_IMPLICIT);
             } else {
                 nodep->lifetime(VLifetime::AUTOMATIC_IMPLICIT);

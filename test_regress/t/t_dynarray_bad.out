@@ -6,4 +6,9 @@
    15 |     a = new[s];   
       |             ^
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error-UNSUPPORTED: t/t_dynarray_bad.v:19:27: Unsupported: $bits requires a container value with fixed-size elements
+                                            : ... note: In instance 't'
+   19 |   initial $display("%0d", $bits(words));
+      |                           ^~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error: Exiting due to

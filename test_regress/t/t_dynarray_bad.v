@@ -15,4 +15,7 @@ module t;
     a = new[s];  // Bad
   end
 
+  string words[];
+  initial $display("%0d", $bits(words));
+
 endmodule

@@ -2864,15 +2864,9 @@ class ConstVisitor final : public VNVisitor {
                         VL_DO_DANGLING(pushDeletep(srcp), srcp);
                         srcp = origSrcp;
                     }
-                    // Descending unpacked arrays need element reversal
-                    bool reverse = false;
-                    if (const AstUnpackArrayDType* const unpackDtp
-                        = VN_CAST(origSrcDTypep, UnpackArrayDType)) {
-                        reverse = !unpackDtp->declRange().ascending();
-                    }
                     nodep->lhsp(dstp);
-                    nodep->rhsp(new AstCvtArrayToArray{srcp->fileline(), srcp, dstDTypep, reverse,
-                                                       1, dstElementBits, srcElementBits});
+                    nodep->rhsp(new AstCvtArrayToArray{srcp->fileline(), srcp, dstDTypep, false, 1,
+                                                       dstElementBits, srcElementBits});
                     nodep->dtypep(dstDTypep);
                     VL_DO_DANGLING(pushDeletep(streamp), streamp);
                     return true;

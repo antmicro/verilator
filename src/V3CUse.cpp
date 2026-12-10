@@ -57,7 +57,9 @@ class CUseVisitor final : public VNVisitorConst {
     void visit(AstCFunc* nodep) override {
         if (nodep->user1SetOnce()) return;
         iterateAndNextConstNull(nodep->argsp());
-        iterateAndNextConstNull(nodep->stmtsp());
+        // Only the signature appears in the header. A local may use a type
+        // declared by a derived class, whose header already includes this one.
+        nodep->foreach([&](AstCReturn* retp) { iterateConst(retp); });
     }
     void visit(AstCCall* /*nodep*/) override {}
     void visit(AstCReturn* nodep) override {

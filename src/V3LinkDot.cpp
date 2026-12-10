@@ -439,9 +439,9 @@ public:
                 if (!ftaskRef && cellp && cellp->modp()->origName() == ident) {
                     targetps.insert(cellp);
                     break;
-                } else if (VSymEnt* const foundp = ftaskRef
-                                                   ? findFTaskAt(symp, ident)
-                                                   : findWithAltFallback(symp, ident, altIdent)) {
+                } else if (VSymEnt* const foundp
+                           = ftaskRef ? findFTaskAt(symp, ident)
+                                      : findWithAltFallback(symp, ident, altIdent)) {
                     targetps.insert(foundp->nodep());
                     variantTarget |= ftaskRef && variantScope(symp);
                     break;

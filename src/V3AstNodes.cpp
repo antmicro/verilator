@@ -5246,10 +5246,18 @@ string AstVar::vlEnumDir(bool forMember) const {
     if (isContinuously()) out += "|VLVF_CONTINUOUSLY";
     //
     // Of the elements, also of a dynamic array or queue DPI passes as an open array
-    if (const AstBasicDType* const bdtypep = dtypep()->elemDTypep()->basicp()) {
-        if (bdtypep->keyword().isDpiCLayout() || (isDpiOpenArray() && bdtypep->isDpiCLayout())) {
-            out += "|VLVF_DPI_CLAY";
+    const AstNodeDType* const elemp = dtypep()->elemDTypep();
+    if (const AstBasicDType* const bdtypep = elemp->basicp()) {
+        bool cLayout = bdtypep->keyword().isDpiCLayout();
+        if (isDpiOpenArray()) {
+            cLayout = bdtypep->isDpiCLayout();
+            if (dtypep()->skipRefp() != elemp && elemp->isDpiBitVec()) {
+                // A packed bit vector in an unpacked array uses 32-bit svBitVecVal chunks
+                // (IEEE 1800-2023 H.7.7, H.12.4). CData/SData and QData are not word arrays.
+                cLayout = elemp->widthMin() > 16 && !elemp->isQuad();
+            }
         }
+        if (cLayout) out += "|VLVF_DPI_CLAY";
     }
     //
     if (dtypep()->skipRefp()->isSigned() && !forMember) out += "|VLVF_SIGNED";

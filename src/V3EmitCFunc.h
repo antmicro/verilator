@@ -769,6 +769,10 @@ public:
             puts(cvtToStr(castp->srcElementBits()));
             puts(", ");
             puts(cvtToStr(castp->dstElementBits()));
+            if (const auto* const unpackp
+                = VN_CAST(castp->fromp()->dtypep()->skipRefp(), UnpackArrayDType)) {
+                if (!unpackp->declRange().ascending()) puts(", true");
+            }
         } else if (nodep->isWide() && !unpackDtp && VN_IS(nodep->lhsp(), VarRef)  //
                    && !VN_IS(nodep->rhsp(), CExpr)  //
                    && !VN_IS(nodep->rhsp(), VpiCall)  // Returns a VlWide value

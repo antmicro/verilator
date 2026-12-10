@@ -63,6 +63,66 @@ module t;
       `checkh(destination_words[0], 32'h65432100);
     end
 
+    begin
+      bit [31:0] ascending[2];
+      bit [31:0] descending[2:1];
+      bit [7:0] bytes[$];
+      bit [63:0] stream;
+      ascending = '{32'h12345678, 32'h9abcdef0};
+      descending = ascending;
+
+      bytes = {<<32{ascending}};
+      stream = {>>{bytes}};
+      `checkh(bytes.size(), 8);
+      `checkh(stream, 64'h9abcdef0_12345678);
+
+      bytes = {<<8{ascending}};
+      stream = {>>{bytes}};
+      `checkh(stream, 64'hf0debc9a_78563412);
+
+      bytes = {<<12{descending}};
+      stream = {>>{bytes}};
+      `checkh(stream, 64'hef0bcd89_a5672341);
+
+      {>>{bytes}} = descending;
+      stream = {>>{bytes}};
+      `checkh(stream, 64'h12345678_9abcdef0);
+    end
+
+    begin
+      int unsigned words[$];
+      bit [63:0] hi;
+      bit [127:0] mid, lo;
+      for (int i = 0; i < 10; ++i) words.push_back(i);
+
+      {hi, mid, lo} = {<<32{words}};
+      `checkh(hi, {32'd9, 32'd8});
+      `checkh(mid, {32'd7, 32'd6, 32'd5, 32'd4});
+      `checkh(lo, {32'd3, 32'd2, 32'd1, 32'd0});
+      {hi, mid, lo} = {>>{words}};
+      `checkh(hi, {32'd0, 32'd1});
+      `checkh(mid, {32'd2, 32'd3, 32'd4, 32'd5});
+      `checkh(lo, {32'd6, 32'd7, 32'd8, 32'd9});
+    end
+
+    begin
+      byte unsigned source_bytes[];
+      bit [31:0] words[3];
+      bit [31:0] descending[2:0];
+      source_bytes = '{8'h12, 8'h34, 8'h56, 8'h78, 8'h9a, 8'hbc};
+      words = {>>byte{source_bytes}};
+      `checkh(words[0], 32'h12345678);
+      `checkh(words[1], 32'h9abc0000);
+      `checkh(words[2], 0);
+      descending = {<<byte{source_bytes}};
+      `checkh(descending[2], 32'hbc9a7856);
+      `checkh(descending[1], 32'h34120000);
+      `checkh(descending[0], 0);
+      source_bytes.delete();
+      words = {>>byte{source_bytes}};
+      foreach (words[i]) `checkh(words[i], 0);
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end

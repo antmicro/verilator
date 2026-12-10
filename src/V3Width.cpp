@@ -13020,11 +13020,21 @@ public:
                 const int queueElementSize = streamp->lhsp()->dtypep()->subDTypep()->width();
                 UASSERT_OBJ(queueElementSize <= lwidth, nodep, "LHS < RHS");
             }
-            if (VN_IS(lhsDTypeSkippedRefp, UnpackArrayDType)
-                || lowerAsFixedAggregate(lhsDTypeSkippedRefp)) {
-                streamp->unlinkFrBack();
+            const bool unpack = VN_IS(lhsDTypeSkippedRefp, UnpackArrayDType)
+                                || lowerAsFixedAggregate(lhsDTypeSkippedRefp);
+            // Pack the dynamic source to the complete fixed destination width before
+            // splitting the lvalue or unpacking its elements.
+            if (!VN_IS(nodep->lhsp(), NodeStream) && lwidth && isDynamicArrayStream(streamp)
+                && (lhsDTypeSkippedRefp->isIntegralOrPacked() || unpack)) {
+                AstNodeDType* const packedDtp
+                    = unpack ? nodep->findBitDType(lwidth, lwidth, VSigning::UNSIGNED)
+                             : lhsDTypeSkippedRefp;
+                castDynamicStream(streamp, packedDtp);
+            }
+            if (unpack) {
+                AstNodeExpr* const valuep = nodep->rhsp()->unlinkFrBack();
                 nodep->rhsp(
-                    new AstCvtPackedToArray{streamp->fileline(), streamp, lhsDTypeSkippedRefp});
+                    new AstCvtPackedToArray{valuep->fileline(), valuep, lhsDTypeSkippedRefp});
             }
         }
         if (AstNodeStream* const streamp = VN_CAST(nodep->lhsp(), NodeStream)) {

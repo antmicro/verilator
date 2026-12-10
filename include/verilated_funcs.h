@@ -3117,13 +3117,11 @@ VL_COPY_Q(VlQueue<T_Dst>& q, const VlQueue<T_Src>& from, int /*lbits*/, int srcE
 // This works for both VlQueue<CData> (and similar) as well as VlQueue<VlWide<N>>,
 // including queues with different element types.
 template <typename T_Dst, typename T_Src>
-inline void VL_REVCOPY_Q(VlQueue<T_Dst>& q, const VlQueue<T_Src>& from, int lbits,
-                         int srcElementBits, int dstElementBits) {
-    const size_t srcTotalBits = from.size() * srcElementBits;
+inline void VL_REVCOPY_Q(VlQueue<T_Dst>& q, VlQueue<T_Src> srcCopy, int lbits, int srcElementBits,
+                         int dstElementBits) {
+    // The source is passed by value so in-place streams can resize the destination safely.
+    const size_t srcTotalBits = srcCopy.size() * srcElementBits;
     const size_t dstSize = (srcTotalBits + dstElementBits - 1) / dstElementBits;
-
-    // Always make a copy to handle the case where q and from are the same queue
-    VlQueue<T_Src> srcCopy = from;
 
     // Initialize all elements to zero using appropriate method
     q.renew(dstSize);
@@ -3180,23 +3178,25 @@ inline VlUnpacked<T_Value, N_Depth> VL_PACK_REVERSED(const VlUnpacked<T_Value, N
     return ret;
 }
 
-// Overloads for VlUnpacked source -> VlQueue destination
+// Copy in SystemVerilog declaration order before applying the stream's slice size.
 template <typename T, std::size_t N_Depth>
-inline void VL_COPY_Q(VlQueue<T>& q, const VlUnpacked<T, N_Depth>& from, int lbits,
-                      int srcElementBits, int dstElementBits) {
-    VlQueue<T> srcQ;
-    srcQ.renew(N_Depth);
-    for (size_t i = 0; i < N_Depth; ++i) srcQ.atWrite(i) = from[i];
-    VL_COPY_Q(q, srcQ, lbits, srcElementBits, dstElementBits);
+inline VlQueue<T> VL_STREAM_SOURCE_Q(const VlUnpacked<T, N_Depth>& from, bool descending) {
+    VlQueue<T> src;
+    src.renew(N_Depth);
+    for (size_t i = 0; i < N_Depth; ++i) src.atWrite(i) = from[descending ? N_Depth - 1 - i : i];
+    return src;
 }
 
-template <typename T, std::size_t N_Depth>
-inline void VL_REVCOPY_Q(VlQueue<T>& q, const VlUnpacked<T, N_Depth>& from, int lbits,
-                         int srcElementBits, int dstElementBits) {
-    VlQueue<T> srcQ;
-    srcQ.renew(N_Depth);
-    for (size_t i = 0; i < N_Depth; ++i) srcQ.atWrite(i) = from[N_Depth - 1 - i];
-    VL_COPY_Q(q, srcQ, lbits, srcElementBits, dstElementBits);
+template <typename T_Dst, typename T_Src, std::size_t N_Depth>
+inline void VL_COPY_Q(VlQueue<T_Dst>& q, const VlUnpacked<T_Src, N_Depth>& from, int lbits,
+                      int srcElementBits, int dstElementBits, bool descending = false) {
+    VL_COPY_Q(q, VL_STREAM_SOURCE_Q(from, descending), lbits, srcElementBits, dstElementBits);
+}
+
+template <typename T_Dst, typename T_Src, std::size_t N_Depth>
+inline void VL_REVCOPY_Q(VlQueue<T_Dst>& q, const VlUnpacked<T_Src, N_Depth>& from, int lbits,
+                         int srcElementBits, int dstElementBits, bool descending = false) {
+    VL_REVCOPY_Q(q, VL_STREAM_SOURCE_Q(from, descending), lbits, srcElementBits, dstElementBits);
 }
 
 //======================================================================

@@ -1,115 +1,147 @@
-%Error: t/t_assoc_method_bad.v:14:11: The 1 arguments passed to .num method does not match its requiring 0 arguments
+%Error: t/t_assoc_method_bad.v:16:11: The 1 arguments passed to .num method does not match its requiring 0 arguments
                                     : ... note: In instance 't'
-   14 |     v = a.num("badarg");
+   16 |     v = a.num("badarg");
       |           ^~~
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_assoc_method_bad.v:15:11: The 1 arguments passed to .size method does not match its requiring 0 arguments
+%Error: t/t_assoc_method_bad.v:17:11: The 1 arguments passed to .size method does not match its requiring 0 arguments
                                     : ... note: In instance 't'
-   15 |     v = a.size("badarg");
+   17 |     v = a.size("badarg");
       |           ^~~~
-%Error: t/t_assoc_method_bad.v:16:11: The 0 arguments passed to .exists method does not match its requiring 1 arguments
+%Error: t/t_assoc_method_bad.v:18:11: The 0 arguments passed to .exists method does not match its requiring 1 arguments
                                     : ... note: In instance 't'
-   16 |     v = a.exists();   
+   18 |     v = a.exists();   
       |           ^~~~~~
-%Error: t/t_assoc_method_bad.v:17:11: The 2 arguments passed to .exists method does not match its requiring 1 arguments
+%Error: t/t_assoc_method_bad.v:19:11: The 2 arguments passed to .exists method does not match its requiring 1 arguments
                                     : ... note: In instance 't'
-   17 |     v = a.exists(k, "bad2");
+   19 |     v = a.exists(k, "bad2");
       |           ^~~~~~
-%Error: t/t_assoc_method_bad.v:18:11: The 0 arguments passed to .first method does not match its requiring 1 arguments
+%Error: t/t_assoc_method_bad.v:20:11: The 0 arguments passed to .first method does not match its requiring 1 arguments
                                     : ... note: In instance 't'
-   18 |     v = a.first();   
+   20 |     v = a.first();   
       |           ^~~~~
-%Error-UNSUPPORTED: t/t_assoc_method_bad.v:18:11: Unsupported: Non-variable on LHS of built-in method 'first'
+%Error-UNSUPPORTED: t/t_assoc_method_bad.v:20:11: Unsupported: Non-variable on LHS of built-in method 'first'
                                                 : ... note: In instance 't'
-   18 |     v = a.first();   
+   20 |     v = a.first();   
       |           ^~~~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: t/t_assoc_method_bad.v:19:11: The 2 arguments passed to .next method does not match its requiring 1 arguments
+%Error: t/t_assoc_method_bad.v:21:11: The 2 arguments passed to .next method does not match its requiring 1 arguments
                                     : ... note: In instance 't'
-   19 |     v = a.next(k, "bad2");   
+   21 |     v = a.next(k, "bad2");   
       |           ^~~~
-%Error: t/t_assoc_method_bad.v:20:11: The 0 arguments passed to .last method does not match its requiring 1 arguments
+%Error: t/t_assoc_method_bad.v:22:11: The 0 arguments passed to .last method does not match its requiring 1 arguments
                                     : ... note: In instance 't'
-   20 |     v = a.last();   
+   22 |     v = a.last();   
       |           ^~~~
-%Error-UNSUPPORTED: t/t_assoc_method_bad.v:20:11: Unsupported: Non-variable on LHS of built-in method 'last'
+%Error-UNSUPPORTED: t/t_assoc_method_bad.v:22:11: Unsupported: Non-variable on LHS of built-in method 'last'
                                                 : ... note: In instance 't'
-   20 |     v = a.last();   
+   22 |     v = a.last();   
       |           ^~~~
-%Error: t/t_assoc_method_bad.v:21:11: The 2 arguments passed to .prev method does not match its requiring 1 arguments
+%Error: t/t_assoc_method_bad.v:23:11: The 2 arguments passed to .prev method does not match its requiring 1 arguments
                                     : ... note: In instance 't'
-   21 |     v = a.prev(k, "bad2");   
+   23 |     v = a.prev(k, "bad2");   
       |           ^~~~
-%Error: t/t_assoc_method_bad.v:22:7: The 2 arguments passed to .delete method does not match its requiring 0 to 1 arguments
+%Error: t/t_assoc_method_bad.v:24:7: The 2 arguments passed to .delete method does not match its requiring 0 to 1 arguments
                                    : ... note: In instance 't'
-   22 |     a.delete(k, "bad2");
+   24 |     a.delete(k, "bad2");
       |       ^~~~~~
-%Error: t/t_assoc_method_bad.v:24:7: Array method 'sort' not legal on associative arrays
+%Error: t/t_assoc_method_bad.v:26:7: Array method 'sort' not legal on associative arrays
                                    : ... note: In instance 't'
-   24 |     a.sort;   
+   26 |     a.sort;   
       |       ^~~~
-%Error: t/t_assoc_method_bad.v:25:7: Array method 'rsort' not legal on associative arrays
+%Error: t/t_assoc_method_bad.v:27:7: Array method 'rsort' not legal on associative arrays
                                    : ... note: In instance 't'
-   25 |     a.rsort;   
+   27 |     a.rsort;   
       |       ^~~~~
-%Error: t/t_assoc_method_bad.v:26:7: Array method 'reverse' not legal on associative arrays
+%Error: t/t_assoc_method_bad.v:28:7: Array method 'reverse' not legal on associative arrays
                                    : ... note: In instance 't'
-   26 |     a.reverse;   
+   28 |     a.reverse;   
       |       ^~~~~~~
-%Error: t/t_assoc_method_bad.v:27:7: Array method 'shuffle' not legal on associative arrays
+%Error: t/t_assoc_method_bad.v:29:7: Array method 'shuffle' not legal on associative arrays
                                    : ... note: In instance 't'
-   27 |     a.shuffle;   
+   29 |     a.shuffle;   
       |       ^~~~~~~
-%Error: t/t_assoc_method_bad.v:29:7: Unknown built-in associative array method 'bad_not_defined'
+%Error: t/t_assoc_method_bad.v:31:7: Unknown built-in associative array method 'bad_not_defined'
                                    : ... note: In instance 't'
-   29 |     a.bad_not_defined();
+   31 |     a.bad_not_defined();
       |       ^~~~~~~~~~~~~~~
-%Error: t/t_assoc_method_bad.v:57:19: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
+%Error: t/t_assoc_method_bad.v:61:19: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
                                     : ... note: In instance 't'
                                     : ... Index data type: 'bit[31:0]' (2-state)
                                     : ... Argument data type: 'logic[63:0]' (4-state)
-   57 |     void'(by_data.first(wider_four_state));   
+   61 |     void'(by_data.first(wider_four_state));   
       |                   ^~~~~
-%Error: t/t_assoc_method_bad.v:58:19: Associative array method 'next' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
+%Error: t/t_assoc_method_bad.v:62:19: Associative array method 'next' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
                                     : ... note: In instance 't'
                                     : ... Index data type: 'bit[31:0]'
                                     : ... Argument data type: 'bit[7:0]'
-   58 |     void'(by_data.next(narrower));   
+   62 |     void'(by_data.next(narrower));   
       |                   ^~~~
-%Error: t/t_assoc_method_bad.v:59:19: Associative array method 'last' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
+%Error: t/t_assoc_method_bad.v:63:19: Associative array method 'last' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
                                     : ... note: In instance 't'
                                     : ... Index data type: 'bit[31:0]'
                                     : ... Argument data type: 'class Base'
-   59 |     void'(by_data.last(base_handle));   
+   63 |     void'(by_data.last(base_handle));   
       |                   ^~~~
-%Error: t/t_assoc_method_bad.v:60:20: Associative array method 'prev' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
+%Error: t/t_assoc_method_bad.v:64:20: Associative array method 'prev' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
                                     : ... note: In instance 't'
                                     : ... Index data type: 'class Base'
                                     : ... Argument data type: 'class Derived'
-   60 |     void'(by_class.prev(derived_handle));   
+   64 |     void'(by_class.prev(derived_handle));   
       |                    ^~~~
-%Error: t/t_assoc_method_bad.v:61:18: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
+%Error: t/t_assoc_method_bad.v:65:18: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
                                     : ... note: In instance 't'
                                     : ... Index data type: 'int'
                                     : ... Argument data type: 'enum t.color_t'
-   61 |     void'(by_int.first(enum_value));   
+   65 |     void'(by_int.first(enum_value));   
       |                  ^~~~~
-%Error: t/t_assoc_method_bad.v:62:19: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
+%Error: t/t_assoc_method_bad.v:66:19: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
                                     : ... note: In instance 't'
                                     : ... Index data type: 'enum t.color_t'
                                     : ... Argument data type: 'int'
-   62 |     void'(by_enum.first(int_value));   
+   66 |     void'(by_enum.first(int_value));   
       |                   ^~~~~
-%Error: t/t_assoc_method_bad.v:63:18: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
+%Error: t/t_assoc_method_bad.v:67:18: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
                                     : ... note: In instance 't'
                                     : ... Index data type: 'int'
                                     : ... Argument data type: 'int'
-   63 |     void'(by_int.first(unsigned_value));   
+   67 |     void'(by_int.first(unsigned_value));   
       |                  ^~~~~
-%Error: t/t_assoc_method_bad.v:64:18: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
+%Error: t/t_assoc_method_bad.v:68:18: Associative array method 'first' requires an argument equivalent to the index type (IEEE 1800-2023 7.9.4, 13.5.2)
                                     : ... note: In instance 't'
                                     : ... Index data type: 'int' (2-state)
                                     : ... Argument data type: 'integer' (4-state)
-   64 |     void'(by_int.first(four_state_value));   
+   68 |     void'(by_int.first(four_state_value));   
       |                  ^~~~~
+%Error: t/t_assoc_method_bad.v:69:12: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                    : ... note: In instance 't'
+   69 |     by_int[real_value] = 1;   
+      |            ^~~~~~~~~~
+%Error: t/t_assoc_method_bad.v:70:25: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                    : ... note: In instance 't'
+   70 |     void'(by_int.exists(real_value));   
+      |                         ^~~~~~~~~~
+%Error: t/t_assoc_method_bad.v:71:19: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                    : ... note: In instance 't'
+   71 |     by_int.delete(real_value);   
+      |                   ^~~~~~~~~~
+%Error: t/t_assoc_method_bad.v:72:16: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                    : ... note: In instance 't'
+   72 |     by_int = '{1.5: 1};   
+      |                ^~~
+%Error: t/t_assoc_method_bad.v:73:13: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                    : ... note: In instance 't'
+   73 |     by_enum[real_value] = 1;   
+      |             ^~~~~~~~~~
+%Error: t/t_assoc_method_bad.v:74:26: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                    : ... note: In instance 't'
+   74 |     void'(by_enum.exists(real_value));   
+      |                          ^~~~~~~~~~
+%Error: t/t_assoc_method_bad.v:75:20: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                    : ... note: In instance 't'
+   75 |     by_enum.delete(real_value);   
+      |                    ^~~~~~~~~~
+%Error: t/t_assoc_method_bad.v:76:17: Real expression cannot index an integral associative array (IEEE 1800-2023 7.8.4)
+                                    : ... note: In instance 't'
+   76 |     by_enum = '{REAL_KEY: 1};   
+      |                 ^~~~~~~~
 %Error: Exiting due to

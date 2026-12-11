@@ -6,6 +6,8 @@
 
 module t;
 
+  real real_value = 1.5;
+
   initial begin
     string a[string];
     string k;
@@ -35,11 +37,13 @@ module t;
   class Derived extends Base;
   endclass
 
+  localparam real REAL_KEY = 2.5;
+
   initial begin
     typedef bit [31:0] data_t;
     typedef enum int {
       RED,
-      GREEN
+      GREENt_as
     } color_t;
     data_t by_data[data_t];
     int by_class[Base];
@@ -62,5 +66,13 @@ module t;
     void'(by_enum.first(int_value));  // Bad: not an enum
     void'(by_int.first(unsigned_value));  // Bad: unsigned
     void'(by_int.first(four_state_value));  // Bad: 4-state
+    by_int[real_value] = 1;  // Bad: real key
+    void'(by_int.exists(real_value));  // Bad: real key
+    by_int.delete(real_value);  // Bad: real key
+    by_int = '{1.5: 1};  // Bad: real key
+    by_enum[real_value] = 1;  // Bad: real key
+    void'(by_enum.exists(real_value));  // Bad: real key
+    by_enum.delete(real_value);  // Bad: real key
+    by_enum = '{REAL_KEY: 1};  // Bad: real key
   end
 endmodule

@@ -6392,10 +6392,15 @@ class LinkDotResolveVisitor final : public VNVisitor {
             }
             AstNodeFTask* const taskp = foundp ? VN_CAST(foundp->nodep(), NodeFTask) : nullptr;
             AstNodeModule* const taskModulep = foundp ? foundp->classOrPackagep() : nullptr;
-            // Ignore deferring linking of functions inside params of classes extending
-            // parametric classes if referenced function can be linked in the first pass.
-            if (!m_isParam || !taskp
-                || (taskp->classMethod() && taskModulep && taskModulep->hasParameterList())) {
+            // LinkJump lowers disable before parameter specialization. A task declared
+            // in the current class cannot be hidden by members of a parameterized base.
+            const bool localDisable = m_ds.m_disablep && VN_IS(taskp, Task) && VN_IS(m_modp, Class)
+                                      && taskModulep == m_modp && nodep->dotted().empty();
+            // References in parameters also link early when the method is already known.
+            const bool defer
+                = !m_isParam || !taskp
+                  || (taskp->classMethod() && taskModulep && taskModulep->hasParameterList());
+            if (!localDisable && defer) {
                 if (m_insideClassExtParam) {
                     // The reference may point to a method declared in a super class, which is
                     // proved by a parameter. In such a case, it can't be linked at the first

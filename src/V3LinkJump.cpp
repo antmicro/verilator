@@ -62,7 +62,7 @@ class LinkJumpVisitor final : public VNVisitor {
     AstNode* m_loopp = nullptr;  // Current loop
     AstRandSequence* m_randsequencep = nullptr;  // Current randsequence
     bool m_loopInc = false;  // In loop increment
-    bool m_inFork = false;  // Under fork
+    AstFork* m_forkp = nullptr;  // Innermost fork
     int m_modRepeatNum = 0;  // Repeat counter
     VOptionBool m_unrollFull;  // Pragma full, disable, or default unrolling
     std::vector<AstNode*> m_blockStack;  // All blocks and fork items above current node
@@ -423,8 +423,8 @@ class LinkJumpVisitor final : public VNVisitor {
     void visit(AstFork* nodep) override {
         UINFO(8, "  " << nodep);
         VL_RESTORER(m_unrollFull);
-        VL_RESTORER(m_inFork);
-        m_inFork = true;
+        VL_RESTORER(m_forkp);
+        m_forkp = nodep;
         // Mark all upper blocks, can stop once see one set to avoid O(n^2)
         for (AstNode* const blockp : vlstd::reverse_view(m_blockStack)) {
             if (blockp->user3SetOnce()) break;
@@ -512,14 +512,23 @@ class LinkJumpVisitor final : public VNVisitor {
         m_loopp = nodep;
         iterateAndNextNull(nodep->bodyp());
     }
+    AstNode* returnTargetp() const {
+        if (!m_forkp) return m_ftaskp;
+        // A task subject to disable can be wrapped before its body is visited.
+        // Return within that process, preserving the restriction on nested user forks.
+        const auto it = m_taskDisableItems.find(VN_CAST(m_ftaskp, Task));
+        if (it != m_taskDisableItems.end() && it->second == m_forkp->forksp()) return it->second;
+        return nullptr;
+    }
     void visit(AstReturn* nodep) override {
         iterateChildren(nodep);
         const AstFunc* const funcp = VN_CAST(m_ftaskp, Func);
+        AstNode* const targetp = returnTargetp();
         if (m_randsequencep) {
             nodep->replaceWith(new AstRSReturn{nodep->fileline()});
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return;
-        } else if (m_inFork) {
+        } else if (m_forkp && !targetp) {
             nodep->v3error("Return isn't legal under fork (IEEE 1800-2023 9.2.3)");
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
             return;
@@ -539,7 +548,7 @@ class LinkJumpVisitor final : public VNVisitor {
                                   nodep->lhsp()->unlinkFrBackWithNext()});
             }
             // Jump to the end of the function call
-            AstJumpBlock* const blockp = getJumpBlock(m_ftaskp, false);
+            AstJumpBlock* const blockp = getJumpBlock(targetp, false);
             nodep->addHereThisAsNext(new AstJumpGo{nodep->fileline(), blockp});
         }
         nodep->unlinkFrBack();
@@ -645,7 +654,7 @@ class LinkJumpVisitor final : public VNVisitor {
     void visit(AstFinish* nodep) override {
         if (nodep->user1SetOnce()) return;  // Process once
         iterateChildren(nodep);
-        if (m_inFork) {
+        if (m_forkp) {
             nodep->replaceWith(new AstFinishFork{nodep->fileline()});
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
         } else if (m_loopp) {

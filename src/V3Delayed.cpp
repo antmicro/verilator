@@ -906,6 +906,13 @@ class DelayedAnalysis final : public DelayedBase {
             return Scheme::GenericLocal;
         }
 
+        // A VPI deposit may change the target after active evaluation and before
+        // NBA commit. Only overwrite the bits actually scheduled by the HDL.
+        if (v3Global.opt.vpi() && vscp->varp()->isSigUserRWPublic()
+            && dtypep->isIntegralOrPacked()) {
+            return Scheme::ShadowVarMasked;
+        }
+
         // Variables only updated by non-blocking assignments use the simple
         // shadow variable scheme. This is by far the most common case.
         return Scheme::ShadowVar;

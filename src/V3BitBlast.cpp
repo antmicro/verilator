@@ -231,6 +231,8 @@ class BitBlastVisitor final : public VNVisitorConst, public VNDeleter {
         fragVarpr = new AstVar{varp->fileline(), varp->varType(), name,
                                varp->findBitDType(width, width, VSigning::UNSIGNED)};
         fragVarpr->propagateSplitAttrFrom(varp);
+        // A stored drive mask starts enabled on every bit, including fragments.
+        fragVarpr->defaultDrivenMask(varp->defaultDrivenMask());
         varp->addHereThisAsNext(fragVarpr);
         return fragVarpr;
     }

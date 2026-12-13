@@ -491,6 +491,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstVar* inputDriveEnp = nullptr;  // Enable of the input net's contribution to its parent
         bool fullyWritten = false;  // Every bit has a driver
         bool nonProceduralWrite = false;  // This member also has a nonprocedural writer
+        bool hasVirtualWriter = false;  // A virtual interface can update the stored value
+        bool virtualWrite = false;  // Stored drive enable updated through a virtual interface
         bool ifaceTristate = false;  // Interface var known to be tristate (set when the
                                      // interface module is processed). Lets a module that
                                      // drives this var across hierarchy with a plain (non-Z)
@@ -1925,6 +1927,8 @@ class TristateVisitor final : public TristateBaseVisitor {
                 }
                 continue;
             }
+            // A virtual interface writer updates the stored mask directly.
+            if (m_varAux(varp).virtualWrite) continue;
             // This variable is floating, set output enable to always be off on this assign.
             // For pullup/pulldown vars, use pull value with en=0 - the final resolution will
             // apply the pull formula: final = (driven_value & en) | (~en & pull_value)
@@ -2291,7 +2295,12 @@ class TristateVisitor final : public TristateBaseVisitor {
         m_tgraph.didProcess(invarp);
         // An interface variable has one stored value and mask per instance. Blocking and
         // nonblocking writes update both in the same assignment, including task writes.
-        if (isIfaceTri && isIfaceVariable(invarp) && !m_varAux(invarp).nonProceduralWrite
+        // A continuous driver on a sibling instance must not turn a procedural
+        // initializer into a resolver that overwrites later virtual writes.
+        const bool virtualInstance
+            = isIfaceTri && !ifaceDottedPath.empty() && m_varAux(invarp).hasVirtualWriter;
+        if (isIfaceTri && isIfaceVariable(invarp)
+            && (virtualInstance || !m_varAux(invarp).nonProceduralWrite)
             && std::all_of(refsp->begin(), refsp->end(),
                            [](const RefStrength& rs) { return rs.m_procedurep; })) {
             AstVar* const maskp = getCreateEnVarp(invarp, false);
@@ -2452,6 +2461,25 @@ class TristateVisitor final : public TristateBaseVisitor {
             enp = enp ? new AstOr{fl, enp, currentEnablep} : currentEnablep;
 
             beginStrength = endStrength;
+        }
+
+        // A variable may be wired in one instance and written through a virtual
+        // interface in another. A resolver in the shared interface would also
+        // drive zero into instances that have no continuous assignment.
+        if (virtualInstance) {
+            FileLine* const fl = invarp->fileline();
+            AstVar* const maskp = getCreateEnVarp(invarp, false);
+            if (ifaceModportp) addModportVarRefIfMissing(ifaceModportp, maskp, VDirection::OUTPUT);
+            const auto drive = [&](AstVar* destp, AstNodeExpr* valuep) {
+                AstVarXRef* const refp
+                    = newVarXRef(fl, destp, ifaceDottedPath, VAccess::WRITE, "");
+                AstAssignW* const assp = new AstAssignW{fl, refp, valuep};
+                assp->user2Or(U2_BOTH);
+                nodep->addStmtsp(new AstAlways{assp});
+            };
+            drive(invarp, orp);
+            drive(maskp, enp);
+            return;
         }
 
         // For interface tristate vars, store per-module contributions for later combining.
@@ -3624,13 +3652,21 @@ class TristateVisitor final : public TristateBaseVisitor {
         return readEnableWithPulls(
             varp, new AstVarRef{varp->fileline(), localReadEnablep(varp), VAccess::READ});
     }
-    enum class DriveUse : uint8_t { COMPARISON, SNAPSHOT, EVENT };
+    enum class DriveUse : uint8_t { COMPARISON, SNAPSHOT, EVENT, VIRTUAL_WRITE };
 
     // Return the per-bit drive mask of a reference or a wiring expression.
     // A null result leaves the expression's existing two-state lowering in place.
     AstNodeExpr* comparisonDriverEnablep(AstNodeExpr* exprp, DriveUse use = DriveUse::COMPARISON) {
         if (!exprp) return nullptr;
         FileLine* const fl = exprp->fileline();
+        // Virtual writes are collected before the module graphs exist. Only explicit
+        // floating bits in the expression are available here.
+        if (use == DriveUse::VIRTUAL_WRITE) {
+            if (auto* const cp = VN_CAST(exprp, Const)) {
+                return cp->num().hasZ() ? getNonZConstp(cp) : nullptr;
+            }
+            if (VN_IS(exprp, NodeVarRef)) return nullptr;
+        }
         if (use == DriveUse::SNAPSHOT) {
             if (VN_IS(exprp, CReset) || V3Tristate::isDrivenResult(exprp))
                 return newAllZerosOrOnes(exprp, true);
@@ -4621,6 +4657,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             const bool partialDrive = needsDriveCoverage(nodep) && !m_varAux(nodep).fullyWritten;
             if (nodep->isInout() || nodep->hasCollapsedOutputForce() || m_varAux(nodep).hierDriver
                 || partialDrive
+                || m_varAux(nodep).virtualWrite
                 // A forced input imports its mask and has no driver to export.
                 || (m_forceEnVars.count(nodep) && !nodep->isInput())) {
                 UINFO(9, "  setTristate-inout " << nodep);
@@ -5948,6 +5985,73 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     };
 
+    // Class tasks do not participate in the per-module driver graph. A write through a
+    // virtual interface must nevertheless update the selected instance's stored drive mask.
+    void prepareVirtualWrites(const std::vector<AstMemberRef*>& virtualWrites) {
+        std::vector<std::pair<AstNodeAssign*, AstNodeExpr*>> writes;
+        std::unordered_set<AstVar*> floating;
+        std::unordered_set<AstVar*> unsupported;
+        for (AstMemberRef* const refp : virtualWrites) {
+            AstVar* const varp = refp->varp();
+            // Match a packed selection on the mask so writes to one lane preserve
+            // the drive state of the others. Never evaluate an index twice.
+            AstSel* const selp = VN_CAST(refp->backp(), Sel);
+            AstNodeExpr* const lhsp = selp ? static_cast<AstNodeExpr*>(selp) : refp;
+            AstNodeAssign* const assignp = VN_CAST(lhsp->backp(), NodeAssign);
+            if (!(VN_IS(assignp, Assign) || VN_IS(assignp, AssignDly)) || assignp->lhsp() != lhsp
+                || !refp->fromp()->isPure()
+                || (selp
+                    && (selp->fromp() != refp || !VN_IS(selp->lsbp(), Const)
+                        || selp->lsbConst() < 0
+                        || selp->lsbConst() > refp->width() - selp->widthConst()))) {
+                // A plain indexed write still drives the stored value. Avoid
+                // installing a floating driver when we cannot copy the LHS.
+                if (selp && assignp && assignp->lhsp() == lhsp && m_varAux(varp).ifaceTristate) {
+                    m_varAux(varp).virtualWrite = true;
+                    getCreateEnVarp(varp, false)->defaultDrivenMask(true);
+                }
+                unsupported.insert(varp);
+                continue;
+            }
+            AstNodeExpr* const enp
+                = comparisonDriverEnablep(assignp->rhsp(), DriveUse::VIRTUAL_WRITE);
+            writes.emplace_back(assignp, enp);
+            if (enp) floating.insert(varp);
+        }
+        for (const auto& write : writes) {
+            AstNodeAssign* const assignp = write.first;
+            AstNodeExpr* const lhsp = assignp->lhsp();
+            const AstSel* const selp = VN_CAST(lhsp, Sel);
+            AstMemberRef* const refp = VN_AS(selp ? selp->fromp() : lhsp, MemberRef);
+            AstVar* const varp = refp->varp();
+            // A public member or a separate procedural writer can require a stored
+            // mask even when every virtual write supplies a driven value.
+            if ((!floating.count(varp) && !m_varAux(varp).ifaceTristate)
+                || unsupported.count(varp)) {
+                if (write.second) pushDeletep(write.second);
+                continue;
+            }
+            FileLine* const fl = assignp->fileline();
+            AstVar* const maskp = getCreateEnVarp(varp, false);
+            maskp->varType(VVarType::VAR);
+            maskp->sensIfacep(varp->sensIfacep());
+            maskp->defaultDrivenMask(true);
+            m_varAux(varp).ifaceTristate = true;
+            m_varAux(varp).virtualWrite = true;
+            m_provenDriven.erase(varp);
+            AstMemberRef* const destp
+                = new AstMemberRef{fl, refp->fromp()->cloneTreePure(false), maskp};
+            destp->access(VAccess::WRITE);
+            AstNodeExpr* const valuep = assignp->rhsp()->unlinkFrBack();
+            AstNodeExpr* const enp = write.second ? write.second : newAllZerosOrOnes(valuep, true);
+            AstNodeExpr* maskLhsp = destp;
+            if (selp) maskLhsp = new AstSel{fl, destp, selp->lsbConst(), selp->widthConst()};
+            assignp->lhsp(new AstConcat{fl, maskLhsp, lhsp->unlinkFrBack()});
+            assignp->rhsp(new AstConcat{fl, enp, valuep});
+            assignp->dtypeFrom(assignp->rhsp());
+        }
+    }
+
     void findDrivers(AstNetlist* netlistp) {
         DriverValues drivers;
         std::vector<AstVar*> sources;
@@ -6036,10 +6140,24 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
             m_varAux(it.first).fullyWritten = covered == it.first->width();
         }
+        // A sibling's continuous assignment may make a virtually written
+        // variable float. Trace its drive state before visiting either instance.
+        std::vector<AstMemberRef*> virtualWrites;
+        netlistp->foreach([&](AstMemberRef* refp) {
+            AstVar* const varp = refp->varp();
+            if (!refp->access().isWriteOrRW() || !ifaceVars.count(varp) || !canHoldZ(varp)) return;
+            const auto* const dtypep = VN_CAST(refp->fromp()->dtypep()->skipRefp(), IfaceRefDType);
+            if (!dtypep || !dtypep->isVirtual()) return;
+            virtualWrites.push_back(refp);
+            m_varAux(varp).hasVirtualWriter = true;
+        });
         for (AstVar* const varp : ifaceReads) {
-            if (!m_varAux(varp).nonProceduralWrite) sources.push_back(varp);
+            if (!m_varAux(varp).nonProceduralWrite || m_varAux(varp).hasVirtualWriter) {
+                sources.push_back(varp);
+            }
         }
         findDrivenSources(drivers, sources);
+        prepareVirtualWrites(virtualWrites);
     }
 
 public:

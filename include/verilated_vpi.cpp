@@ -667,6 +667,14 @@ public:
         return VerilatedVpioVarBase::rangep();
     }
     uint32_t entSize() const { return m_entSize; }
+    // Packed members share the enclosing variable's force controls and HDL force vector.
+    const VerilatedVar* forceRootp() const {
+        if (!varp()->isMember() || !varp()->isForceable()) return varp();
+        const char* const namep = varp()->name();
+        const char* const dotp = _vl_vpi_find_unescaped_dot(namep);
+        assert(dotp);
+        return scopep()->varFind(std::string{namep, dotp}.c_str());
+    }
     int flatElementIndex() const {
         return (static_cast<const char*>(readDatap()) - static_cast<const char*>(varp()->datap()))
                / entSize();
@@ -1817,8 +1825,9 @@ VerilatedVpiError* VerilatedVpiImp::error_info() VL_MT_UNSAFE_ONE {
 
 VerilatedVpiImp::ForceControlSignalVops
 VerilatedVpiImp::getForceControlSignals(const VerilatedVpioVar* const baseSignalVop) {
+    const VerilatedVar* const rootp = baseSignalVop->forceRootp();
     const VerilatedForceControlSignals* const forceControlSignalsp
-        = baseSignalVop->varp()->forceControlSignals();
+        = rootp ? rootp->forceControlSignals() : nullptr;
     // LCOV_EXCL_START - Would require a Verilation time error, so cannot test
     if (VL_UNLIKELY(!forceControlSignalsp)) {
         VL_VPI_ERROR_(
@@ -1841,6 +1850,18 @@ VerilatedVpiImp::getForceControlSignals(const VerilatedVpioVar* const baseSignal
         return {};
     }
     // LCOV_EXCL_STOP
+
+    if (baseSignalVop->varp() != rootp) {
+        // A member's ranges and indices describe the field, not the enclosing variable.
+        // Reuse its resolved offset and width on each equally laid out control signal.
+        const auto view = [baseSignalVop](const VerilatedVar* controlp) {
+            uint8_t* const datap = static_cast<uint8_t*>(controlp->datap())
+                                   + baseSignalVop->flatElementIndex() * controlp->entSize();
+            return std::unique_ptr<VerilatedVpioVar>{new VerilatedVpioVar{baseSignalVop, datap}};
+        };
+        return {view(forceEnableSignalVarp), view(forceValueSignalVarp),
+                view(forceReadSignalVarp)};
+    }
 
     // Adjust dimension and partselect to match the base signal, so that forcing a partial signal
     // doesn't exceed the bounds given by the base signal
@@ -2006,11 +2027,12 @@ T VerilatedVpiImp::getReadDataWord(const VerilatedVpioVar* baseSignalVop,
     const QData forceValueData = vl_vpi_get_word(forceValueSignalVop, bitCount, bitOffset);
     const QData readData
         = (forceEnableData & forceValueData) | (~forceEnableData & baseSignalData);
-    const VlForceVec* const vecp = baseSignalVop->varp()->forceControlSignals()->hdlForceVecp;
+    const VerilatedVar* const rootp = baseSignalVop->forceRootp();
+    const VlForceVec* const vecp = rootp->forceControlSignals()->hdlForceVecp;
     if (vecp) {
-        const int lsb = baseSignalVop->bitOffset() - baseSignalVop->varp()->bitOffset();
+        const int lsb = baseSignalVop->bitOffset() - rootp->bitOffset();
         const int width = std::min<size_t>(bitCount, baseSignalVop->bitSize() - bitOffset);
-        if (baseSignalVop->varp()->udims()) {
+        if (rootp->udims()) {
             return static_cast<T>(vecp->readElementBits(
                 readData, baseSignalVop->flatElementIndex(), lsb + bitOffset, width));
         }
@@ -3069,22 +3091,10 @@ static bool _vl_vpi_find_dotted_var(const std::string& scopename, const std::str
     }
 }
 
-static bool _vl_vpi_check_member_access(const char* funcp, const VerilatedVpioVar* vop) {
-    // Forceable packed struct/union members would bypass the force control signals
-    if (VL_UNLIKELY(vop->isPackedAgg() && vop->varp()->isForceable())) {
-        VL_VPI_ERROR_(__FILE__, __LINE__,
-                      "%s: Unsupported: member access of forceable packed struct/union '%s'",
-                      funcp, vop->fullname());
-        return false;
-    }
-    return true;
-}
-
 static VerilatedVpioVar* _vl_vpi_handle_member_by_name(const std::string& name,
                                                        const VerilatedVpioVar* vop) {
     const VerilatedScope* const scopep = vop->scopep();
     if (VL_UNLIKELY(!scopep)) return nullptr;
-    if (!_vl_vpi_check_member_access("vpi_handle_by_name", vop)) return nullptr;
     const std::string memberName = std::string{vop->varp()->name()} + "." + name;
     const VerilatedVar* const memberVarp = scopep->varFind(memberName.c_str());
     if (!memberVarp) return nullptr;
@@ -3505,7 +3515,6 @@ vpiHandle vpi_iterate(PLI_INT32 type, vpiHandle object) {
     case vpiMember: {
         const VerilatedVpioVar* const vop = VerilatedVpioVar::castp(object);
         if (!vop || !(vop->isStructOrUnion() || vop->isPackedAgg())) return nullptr;
-        if (!_vl_vpi_check_member_access(__func__, vop)) return nullptr;
         return ((new VerilatedVpioMemberIter{vop})->castVpiHandle());
     }
     case vpiParameter: {
@@ -4340,11 +4349,11 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
         const std::function<void(const VerilatedVpioVar*, QData, size_t, size_t)> put_word
             = baseSignalVop->varp()->isForceable() ? putForceableSignalWord : vl_vpi_put_word;
 
-        VlForceVec* const vecp = baseSignalVop->varp()->isForceable()
-                                     ? baseSignalVop->varp()->forceControlSignals()->hdlForceVecp
-                                     : nullptr;
-        const bool arrayVector = vecp && baseSignalVop->varp()->udims();
-        const int lsb = baseSignalVop->bitOffset() - baseSignalVop->varp()->bitOffset();
+        const VerilatedVar* const rootp = baseSignalVop->forceRootp();
+        VlForceVec* const vecp
+            = rootp->isForceable() ? rootp->forceControlSignals()->hdlForceVecp : nullptr;
+        const bool arrayVector = vecp && rootp->udims();
+        const int lsb = baseSignalVop->bitOffset() - rootp->bitOffset();
         const int msb = lsb + varBits - 1;
         if (arrayVector) {
             if (forceFlag == vpiReleaseFlag) {
@@ -4431,7 +4440,7 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
             // A VPI force captures its value independently of later legacy mask writes.
             if (vecp && forceFlag == vpiForceFlag && valuep->format != vpiRealVal) {
                 const int elem = arrayVector ? baseSignalVop->flatElementIndex() : 0;
-                const int elemWidth = baseSignalVop->varp()->entBits();
+                const int elemWidth = rootp->entBits();
                 for (int offset = 0; offset < varBits; offset += VL_EDATASIZE) {
                     const int width = std::min(VL_EDATASIZE, varBits - offset);
                     const QData bits = vl_vpi_get_word(forceValueSignalVop, width, offset);

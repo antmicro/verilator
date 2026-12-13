@@ -563,6 +563,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
             const VarDims dims = getVarDims(itemDTypep);
             UASSERT_OBJ(dims.udim == 0, itemp, "Unpacked dimension in packed struct/union");
             std::string flags = memberVlEnumDir(svd.m_varp, itemDTypep);
+            if (svd.m_varp->isForceable()) flags += "|VLVF_FORCEABLE";
             if (svd.m_varp->hasVpiDriver()) flags += "|VLVF_VPI_DRIVER";
             if (needsIndex) flags += "|VLVF_PACKED_NEEDS_INDEX";
             rows.emplace_back("{\"" + V3OutFormatter::quoteNameControls(prettyName) + "\", "
@@ -1632,6 +1633,8 @@ EmitCSyms::TextStmts EmitCSyms::getSymCtorStmts() {
                     residual.emplace_back(insertForceableVarStatement(svd, scopep, varp, dims.udim,
                                                                       dims.pdim, bounds)
                                           + ";");
+                    addPackedAggMemberVars(residual, svd, scopep, svd.m_varBasePretty,
+                                           varName(varp), varp->dtypep());
                     break;
                 }
                 case TableEntryKind::PLAIN_RESIDUAL: {

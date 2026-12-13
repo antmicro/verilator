@@ -492,14 +492,25 @@ static void checkArrays() {
 static void checkForceable() {
     // Only Verilator needs the forceable metacomment
     if (!TestSimulator::is_verilator()) return;
-    // Unsupported, must error rather than bypass the force control signals
-    TestVpiHandle hih = VPI_HANDLE("fs.hi");
-    TEST_CHECK_Z(hih);
-    TEST_CHECK_ERROR(1);
     TestVpiHandle fsh = handle("fs");
-    TestVpiHandle iter = vpi_iterate(vpiMember, fsh);
-    TEST_CHECK_Z(iter);
-    TEST_CHECK_ERROR(1);
+    TestVpiHandle hih = handle("fs.hi");
+    TestVpiHandle relh = relHandle("hi", fsh);
+    TEST_CHECK_NZ(relh);
+    TEST_CHECK_EQ(memberNames(fsh) == (std::vector<std::string>{"hi", "e", "lo"}), true);
+    putInt(fsh, 0x135);
+    s_vpi_value value{};
+    value.format = vpiIntVal;
+    value.value.integer = 0xa;
+    TEST_CHECK_NZ(vpi_put_value(hih, &value, nullptr, vpiForceFlag));
+    TEST_CHECK_HEX_EQ(getInt(relh), 0xa);
+    TEST_CHECK_HEX_EQ(getInt(fsh), 0xa35);
+    putInt(fsh, 0x243);
+    TEST_CHECK_HEX_EQ(getInt(fsh), 0xa43);
+    TEST_CHECK_NZ(vpi_put_value(relh, &value, nullptr, vpiReleaseFlag));
+    // A procedurally assigned variable retains the forced bits until written.
+    TEST_CHECK_HEX_EQ(getInt(fsh), 0xa43);
+    putInt(hih, 3);
+    TEST_CHECK_HEX_EQ(getInt(fsh), 0x343);
 }
 
 //======================================================================
@@ -570,7 +581,7 @@ static void checkCbs() {
 
 extern "C" int mon_check() {
 #ifdef VERILATOR
-    Verilated::fatalOnVpiError(false);  // checkForceable expects errors
+    Verilated::fatalOnVpiError(false);  // checkProperties expects errors
 #endif
     checkHandles();
     checkProperties();

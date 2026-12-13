@@ -2159,12 +2159,18 @@ class ConstraintExprVisitor final : public VNVisitor {
             = !structSelOrCMeth && varp->dtypep()->skipRefp()->isNonPackedArray()
               && VN_IS(elemDtp, NodeUOrStructDType) && elemDtp->isCompound();
 
+        // A derived solve does not call the declaring class's randomize(). Bind
+        // selected struct fields with their constraint, including through a base
+        // handle. Arrays retain their own registration after the size solve.
+        const bool selectedStruct
+            = structSelOrCMeth && VN_IS(varp->dtypeSkipRefp(), StructDType) && !foreignStatic;
+        const bool bindMember = memberRefp || bindStructFields || selectedStruct;
+
         // Register each name for the generator that owns it. user3 marks a solver-owned
         // field before lowering and cannot tell whether that generator has registered it.
         // Inline generators and setup tasks for a selected object have their own bindings.
         const bool perConstraint
-            = m_inlineInitBlockp
-              || (m_constrSetupTaskp && (memberRefp || isClassRefArray || bindStructFields));
+            = m_inlineInitBlockp || (m_constrSetupTaskp && (bindMember || isClassRefArray));
         // A foreach-indexed registration runs only when its loop executes. Another loop
         // with the same index spelling can be in a different branch or have different bounds.
         const bool loopBinding
@@ -2187,10 +2193,9 @@ class ConstraintExprVisitor final : public VNVisitor {
             // Handle arrays must be walked at solve time, since their elements may be
             // allocated after construction. A direct array belongs to its declaring class.
             const bool walkArray = isClassRefArray && !m_nestedAccessp;
-            AstBegin* const initp
-                = getInitp(varp, memberRefp || bindStructFields || walkArray,
-                           structSelOrCMeth || foreignStatic || dynamicStorage,
-                           walkArray ? VN_AS(varp->user2p(), NodeModule) : classp);
+            AstBegin* const initp = getInitp(
+                varp, bindMember || walkArray, structSelOrCMeth || foreignStatic || dynamicStorage,
+                walkArray ? VN_AS(varp->user2p(), NodeModule) : classp);
             if (m_nestedAccessp) {
                 // Bind a nested field only while its full receiver path exists. Keep the
                 // guard and all of the field's metadata in the same foreach scope.

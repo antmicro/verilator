@@ -1008,7 +1008,10 @@ class TaskVisitor final : public VNVisitor {
     }
 
     static AstNodeStmt* createDpiTemp(AstVar* portp, const string& suffix) {
-        const string stmt = portp->dpiTmpVarType(portp->name() + suffix) + ";";
+        // A DPI callee may write only part of an output. Initialize the temporary
+        // before copying all of its words back, including any unwritten ones.
+        const string stmt = portp->dpiTmpVarType(portp->name() + suffix)
+                            + (portp->direction().isOutput() ? "{};" : ";");
         return new AstCStmt{portp->fileline(), stmt};
     }
 

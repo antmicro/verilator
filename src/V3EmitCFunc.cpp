@@ -579,7 +579,10 @@ VarResetCode EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructin
     } else if (VN_IS(dtypep, CoverCrossDType) || VN_IS(dtypep, CoverpointDType)) {
         return "";  // Covergroup constructor creates the runtime and assigns the pointer
     } else if (const AstClassRefDType* const adtypep = VN_CAST(dtypep, ClassRefDType)) {
-        return adtypep->rawPointer() ? varNameProtected + suffix + " = nullptr;\n" : "";
+        if (adtypep->rawPointer()) return varNameProtected + suffix + " = nullptr;\n";
+        // VlClassRef starts null at construction, but an automatic variable may
+        // reuse its storage across calls and must release the previous handle.
+        return constructing ? "" : varNameProtected + suffix + " = VlNull{};\n";
     } else if (VN_IS(dtypep, IfaceRefDType)) {
         return varNameProtected + suffix + " = nullptr;\n";
     } else if (const AstDynArrayDType* const adtypep = VN_CAST(dtypep, DynArrayDType)) {

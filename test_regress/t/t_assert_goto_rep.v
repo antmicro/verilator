@@ -69,6 +69,15 @@ module t (
   assert property (@(posedge clk) a [-> 2: 2] |-> b)
   else count_fail9 <= count_fail9 + 1;
 
+  // The response can arrive on the first tick of the consequent. A new
+  // request is then legal on the next tick, but not before or on a response.
+  wire launch = cyc inside {10, 20, 30, 40};
+  wire request = launch || cyc inside {12, 24, 32, 43};
+  wire response = cyc inside {11, 23, 33, 43};
+  int early_requests;
+  assert property (@(posedge clk) launch |=> !request throughout response [-> 1])
+  else early_requests++;
+
   always @(posedge clk) begin
 `ifdef TEST_VERBOSE
     $write("[%0t] cyc==%0d crc=%x a=%b b=%b c=%b d=%b\n", $time, cyc, crc, a, b, c, d);
@@ -80,6 +89,7 @@ module t (
     end
     else if (cyc == 99) begin
       `checkh(crc, 64'hc77bb9b3784ea091);
+      `checkd(early_requests, 2);
       `checkd(count_fail1, 20);
       `checkd(count_fail2, 25);
       `checkd(count_fail3, 19);

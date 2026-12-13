@@ -916,14 +916,22 @@ class SvaNfaBuilder final {
 
         AstVar* const hoistVarp = tryHoistSampled(exprp, flp, 2);
 
-        // The first guardedEdge is the ##1 before waiting for a match. In the wait state, false
-        // takes the clocked self-loop, while true takes the zero-delay guardedLink on that tick.
+        // A single occurrence can match on entry. Test that sample just like a
+        // retry, and only advance to the next tick when the sample is false.
         SvaStateVertex* const waitVtxp = scopedCreateVertex();
-        guardedEdge(entryVtxp, waitVtxp);
-        guardedEdge(waitVtxp, waitVtxp,
-                    new AstLogNot{flp, sampledRefOrClone(hoistVarp, exprp, flp)});
         SvaStateVertex* currentp = scopedCreateVertex();
-        guardedLink(waitVtxp, currentp, sampledRefOrClone(hoistVarp, exprp, flp));
+        const auto addTest = [&](SvaStateVertex* fromp) {
+            guardedEdge(fromp, waitVtxp,
+                        new AstLogNot{flp, sampledRefOrClone(hoistVarp, exprp, flp)});
+            guardedLink(fromp, currentp, sampledRefOrClone(hoistVarp, exprp, flp));
+        };
+        if (maxN == 1) {
+            addTest(entryVtxp);
+        } else {
+            // Preserve the clocked entry used by counted repetition rings.
+            guardedEdge(entryVtxp, waitVtxp);
+        }
+        addTest(waitVtxp);
 
         if (minN > 1) {
             SvaStateVertex* const ringVtxp = addDelayChain(

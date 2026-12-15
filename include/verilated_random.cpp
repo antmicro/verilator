@@ -757,9 +757,9 @@ void VlRandomVar::emitElement(std::ostream& s, int /*j*/) const { s << ' ' << m_
 // Serialize the current runtime value as an SMT-LIB binary literal. Used by
 // randomize(null) to pin a var via `(assert (= var #b...))`. Binary (#b)
 // rather than hex (#x) sidesteps SMT-LIB's hex-width-multiple-of-4 rule.
-void VlRandomVar::emitConcreteValue(std::ostream& s) const {
+void VlRandomVar::emitConcreteValue(std::ostream& s, int index) const {
     const int w = width();
-    const void* const dp = datap(0);
+    const void* const dp = datap(index);
     s << "#b";
     for (int i = w - 1; i >= 0; --i) {
         int bit = 0;
@@ -1124,12 +1124,27 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
         os << "(declare-fun " << var.first << " () ";
         var.second->emitType(os);
         os << ")\n";
-        // Pin each var to its current value
-        if (pinCurrent) {
+        // A frozen object field can also be named by a constraint on its parent.
+        const bool frozenField = !var.second->dimension() && m_objectFields.count(var.first)
+                                 && isFrozenVar(var.first, *var.second);
+        if (pinCurrent || frozenField) {
             assert(var.second->dimension() == 0);
             os << "(assert (= " << var.first << ' ';
             var.second->emitConcreteValue(os);
             os << "))\n";
+        } else if (var.second->dimension() && m_objectFields.count(var.first)
+                   && isFrozenVar(var.first, *var.second)) {
+            // A disabled container can still be selected through another handle.
+            // Constrain the values at its registered indices or associative keys.
+            const VlRandomVar& field = *var.second;
+            const int count = field.totalWidth() / field.width();
+            for (int i = 0; i < count; ++i) {
+                os << "(assert (=";
+                field.emitElement(os, i);
+                os << ' ';
+                field.emitConcreteValue(os, i);
+                os << "))\n";
+            }
         }
     }
 }

@@ -136,9 +136,32 @@ AstNodeStmt* RandModeVars::wrapConstraintMode(AstClass* classp, AstConstraint* c
     const bool nested = it != m_constraintOrigins.end();
     if (nested) {
         constrp = it->second.declp;
+        if (it->second.guardp && VN_IS(stmtp, Begin)) it->second.guardp->user4(true);
     }
     const RandomizeMode mode = {.asUQuad = constrp->user1()};
     if (!mode.usesMode) return stmtp;
+    if (nested && it->second.guardp) {
+        // Resizing can also query the enclosing mode. The element-specific guard
+        // belongs inside the foreach around the constraint setup.
+        if (!VN_IS(stmtp, Begin)) return stmtp;
+        AstConstraintIf* const guardp = it->second.guardp;
+        FileLine* const fl = guardp->fileline();
+        AstNodeExpr* const objp = VN_AS(guardp->condp(), Neq)->lhsp()->cloneTree(false);
+        AstClass* const ownerp = VN_AS(objp->dtypep()->skipRefp(), ClassRefDType)->classp();
+        AstNodeExpr* modesp;
+        if (constrp->isStatic()) {
+            AstVar* const varp = staticConstraintModeVarp(ownerp);
+            modesp = new AstVarRef{fl, VN_AS(varp->user2p(), NodeModule), varp, VAccess::READ};
+            objp->deleteTree();
+        } else {
+            modesp = new AstMemberRef{fl, objp, constraintModeVarp(ownerp)};
+        }
+        AstDynArraySel* const enabledp
+            = new AstDynArraySel{fl, modesp, new AstConst{fl, mode.index}};
+        enabledp->dtypeSetBit();
+        guardp->condp(new AstLogAnd{fl, guardp->condp()->unlinkFrBack(), enabledp});
+        return stmtp;
+    }
     if (nested) {
         classp = VN_AS(it->second.path.back()->dtypep()->skipRefp(), ClassRefDType)->classp();
     }

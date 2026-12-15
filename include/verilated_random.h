@@ -28,6 +28,8 @@
 
 #include "verilated.h"
 
+#include <algorithm>
+#include <functional>
 #include <initializer_list>
 #include <iomanip>
 #include <iostream>
@@ -289,6 +291,16 @@ class VlRandomizer VL_NOT_FINAL {
     std::vector<std::pair<std::string, std::string>>
         m_solveBefore;  // Solve-before ordering pairs (beforeVar, afterVar)
     bool m_checkOnly = false;  // Set for randomize(null)
+    // A copied inline generator shares the registered size storage until its solver returns.
+    struct RowSize final {
+        IData size;
+        std::function<void(IData)> resize;
+    };
+    std::map<std::string, std::shared_ptr<RowSize>> m_rowSizes;
+    std::map<const void*, std::string> m_rowNames;  // Multiple paths can refer to the same row
+    bool m_rowPhase = false;
+    bool m_sizePhase = false;  // Solving for the array sizes, the arrays have their old sizes
+    std::set<std::string> m_sizePhaseVars;  // Arrays being resized in this solve
     bool isFrozenVar(const std::string& name,
                      const VlRandomVar& var) const;  // true if this var is currently frozen
     bool hasFrozenVar() const;  // true if any var is currently rand_mode(0)-frozen
@@ -982,6 +994,41 @@ public:
     void disable_soft(const std::string& varName);
     void clearConstraints();
     void clearAll();  // Clear both constraints and variables
+    void sizePhase(bool flag, std::initializer_list<const char*> sizes = {}) {
+        m_sizePhase = flag;
+        m_sizePhaseVars.clear();
+        m_sizePhaseVars.insert(sizes.begin(), sizes.end());
+        m_rowPhase = false;
+    }
+    bool outerSizePhase() const { return m_sizePhase && !m_rowPhase; }
+    void beginRowSizes() { m_rowPhase = true; }
+    bool solveRowSizes(VlRNGReseeds& rngr) {
+        if (!next(rngr)) return false;
+        for (const auto& entry : m_rowSizes) entry.second->resize(entry.second->size);
+        return true;
+    }
+    template <typename T, size_t N>
+    std::string objectFieldSize(VlQueue<T, N>& row, bool enabled = true) {
+        if (!m_rowPhase || !enabled) return "(_ bv" + std::to_string(row.size()) + " 32)";
+        // The first visit names the physical field, so aliased handles share its size.
+        const std::string& key
+            = m_rowNames.emplace(&row, "__Vobject_size_" + std::to_string(m_rowNames.size()))
+                  .first->second;
+        auto& state = m_rowSizes[key];
+        if (!state) {
+            state = std::make_shared<RowSize>(
+                RowSize{static_cast<IData>(row.size()), [&row](IData size) { row.resize(size); }});
+            write_var(state->size, 32, key, 0);
+            hard("(__Vbv (bvsge " + key + " #x00000000))");
+            if (N) hard("(__Vbv (bvule " + key + " (_ bv" + std::to_string(N) + " 32)))");
+        }
+        return key;
+    }
+    bool sizingAny(std::initializer_list<const char*> sizes) const {
+        return m_sizePhase && std::any_of(sizes.begin(), sizes.end(), [this](const char* sizep) {
+                   return m_sizePhaseVars.count(sizep);
+               });
+    }
     void markRandc(const std::string& name, std::set<std::string>& history);
     void markRandc(const std::string& name);  // Mark variable as randc for cyclic tracking
     void solveBefore(const std::string& beforeName,

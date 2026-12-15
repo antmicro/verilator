@@ -9,8 +9,18 @@
 
 import vltest_bootstrap
 
-test.scenarios('linter')
+if not test.have_solver:
+    test.skip("No constraint solver installed")
 
-test.lint(fails=test.vlt_all, expect_filename=test.golden_filename)
+test.scenarios('simulator')
+
+test.compile(verilator_flags2=['--binary'])
+
+if test.vlt or test.vltmt:
+    solver_log = test.obj_dir + '/solver.log'
+    test.execute(all_run_flags=['+verilator+solver+file+' + solver_log])
+    test.file_grep_count(solver_log, r'^  \(declare-fun __Vvalues_size \(\)', 6)
+else:
+    test.execute()
 
 test.passes()

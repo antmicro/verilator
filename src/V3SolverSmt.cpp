@@ -778,17 +778,18 @@ class ConstraintExprVisitor final : public VNVisitor {
         return newTextAppendp(
             flp, varp, new AstConcatN{flp, new AstConst{flp, AstConst::String{}, " "}, termp});
     }
-    // The SMT operator 'op' applied to the terms in 'varp', or 'identity' if there are none
+    // The SMT operator 'op' applied to the terms in 'varp', or 'emptyValue' if there are none
     static AstCond* newTextApplyp(FileLine* flp, AstVar* varp, const std::string& op,
-                                  const std::string& identity) {
+                                  const std::string& emptyValue, const std::string& seed = "") {
         AstNodeExpr* const isEmptyp = new AstEqN{flp, new AstVarRef{flp, varp, VAccess::READ},
                                                  new AstConst{flp, AstConst::String{}, ""}};
+        const std::string prefix = seed.empty() ? "(" + op : "(" + op + " " + seed;
         AstNodeExpr* const openp
-            = new AstConcatN{flp, new AstConst{flp, AstConst::String{}, "(" + op},
+            = new AstConcatN{flp, new AstConst{flp, AstConst::String{}, prefix},
                              new AstVarRef{flp, varp, VAccess::READ}};
         AstNodeExpr* const appliedp
             = new AstConcatN{flp, openp, new AstConst{flp, AstConst::String{}, ")"}};
-        return new AstCond{flp, isEmptyp, new AstConst{flp, AstConst::String{}, identity},
+        return new AstCond{flp, isEmptyp, new AstConst{flp, AstConst::String{}, emptyValue},
                            appliedp};
     }
     // The text 'resultp', after 'foreachp' built it in 'varp', starting from 'init'
@@ -2695,57 +2696,22 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstForeachHeader* const headerp
                 = new AstForeachHeader{fl, nodep->fromp()->cloneTreePure(false), loopVarp};
 
-            // Determine SMT operation and compute identity elements
-            const char* smtOp = nullptr;
-            std::string identity;
-            if (withp) {
-                // For 'with' clause: use binary format, compute from result width
-                const int width = nodep->dtypep()->width();
-                if (nodep->method() == VCMethod::ARRAY_R_SUM) {
-                    smtOp = "bvadd";
-                    identity = "#b" + std::string(width, '0');
-                } else if (nodep->method() == VCMethod::ARRAY_R_PRODUCT) {
-                    smtOp = "bvmul";
-                    identity = (width > 0) ? "#b" + std::string(width - 1, '0') + "1" : "#b0";
-                } else if (nodep->method() == VCMethod::ARRAY_R_AND) {
-                    smtOp = "bvand";
-                    identity = "#b" + std::string(width, '1');
-                } else if (nodep->method() == VCMethod::ARRAY_R_OR) {
-                    smtOp = "bvor";
-                    identity = "#b" + std::string(width, '0');
-                } else {  // ARRAY_R_XOR
-                    smtOp = "bvxor";
-                    identity = "#b" + std::string(width, '0');
-                }
-            } else {
-                // For without 'with' clause: use hex format, compute from element width
-                AstVarRef* const arrRefp = VN_CAST(nodep->fromp(), VarRef);
-                UASSERT_OBJ(arrRefp, nodep, "Array reduction in constraint has non-VarRef source");
-                AstVar* const arrVarp = arrRefp->varp();
-                AstNodeDType* elemDtp = arrVarp->dtypep()->skipRefp()->subDTypep();
-                const int elemWidth = elemDtp->width();
-                const int hexDigits = (elemWidth + 3) / 4;
-
-                const std::string zeroIdentity = "#x" + std::string(hexDigits, '0');
-                const std::string oneIdentity = "#x" + std::string(hexDigits - 1, '0') + "1";
-                const std::string allOnesIdentity = "#x" + std::string(hexDigits, 'f');
-
-                if (nodep->method() == VCMethod::ARRAY_R_SUM) {
-                    smtOp = "bvadd";
-                    identity = zeroIdentity;
-                } else if (nodep->method() == VCMethod::ARRAY_R_PRODUCT) {
-                    smtOp = "bvmul";
-                    identity = oneIdentity;
-                } else if (nodep->method() == VCMethod::ARRAY_R_AND) {
-                    smtOp = "bvand";
-                    identity = allOnesIdentity;
-                } else if (nodep->method() == VCMethod::ARRAY_R_OR) {
-                    smtOp = "bvor";
-                    identity = zeroIdentity;
-                } else {  // ARRAY_R_XOR
-                    smtOp = "bvxor";
-                    identity = zeroIdentity;
-                }
+            const int width = nodep->width();
+            const std::string zero = "#b" + std::string(width, '0');
+            const char* smtOp;
+            std::string seed = zero;
+            switch (nodep->method()) {
+            case VCMethod::ARRAY_R_PRODUCT:
+                smtOp = "bvmul";
+                seed.back() = '1';
+                break;
+            case VCMethod::ARRAY_R_AND:
+                smtOp = "bvand";
+                seed = "#b" + std::string(width, '1');
+                break;
+            case VCMethod::ARRAY_R_SUM: smtOp = "bvadd"; break;
+            case VCMethod::ARRAY_R_OR: smtOp = "bvor"; break;
+            default: smtOp = "bvxor"; break;
             }
 
             // Build loop body based on whether we have a 'with' clause
@@ -2804,17 +2770,8 @@ class ConstraintExprVisitor final : public VNVisitor {
                     }
                 });
 
-                // Apply the operator to the text so far and the element's term
-                AstNodeExpr* const openp = new AstConcatN{
-                    fl, new AstConst{fl, AstConst::String{}, "(" + std::string{smtOp} + " "},
-                    new AstVarRef{fl, textVarp, VAccess::READ}};
-                bodyp = new AstAssign{
-                    fl, new AstVarRef{fl, textVarp, VAccess::WRITE},
-                    new AstConcatN{fl, openp, new AstConst{fl, AstConst::String{}, " "}}};
-                bodyp->addNext(newTextAppendp(
-                    fl, textVarp, VN_AS(iterateSubtreeReturnEdits(perElemExprp), NodeExpr)));
-                bodyp->addNext(
-                    newTextAppendp(fl, textVarp, new AstConst{fl, AstConst::String{}, ")"}));
+                bodyp = newTermAppendp(fl, textVarp,
+                                       VN_AS(iterateSubtreeReturnEdits(perElemExprp), NodeExpr));
             } else {
                 // Without 'with' clause: register each element as solver variable
                 AstVarRef* const arrRefp = VN_CAST(nodep->fromp(), VarRef);
@@ -2865,17 +2822,11 @@ class ConstraintExprVisitor final : public VNVisitor {
                 bodyp = newTermAppendp(fl, textVarp, varNamep);
             }
 
-            // Build final expression
+            // The HDL array methods return zero for an empty container. Seed the operator
+            // only when there are terms, so a singleton also has a valid binary expression.
             AstForeach* const foreachp = new AstForeach{fl, headerp, bodyp};
-            if (withp) {
-                // For 'with' clause: the nested operator terms, built from the identity
-                nodep->replaceWith(newTextBuildp(fl, textVarp, identity, foreachp,
-                                                 new AstVarRef{fl, textVarp, VAccess::READ}));
-            } else {
-                // For without 'with' clause: the operator applied to the element terms
-                nodep->replaceWith(newTextBuildp(fl, textVarp, "", foreachp,
-                                                 newTextApplyp(fl, textVarp, smtOp, identity)));
-            }
+            nodep->replaceWith(newTextBuildp(fl, textVarp, "", foreachp,
+                                             newTextApplyp(fl, textVarp, smtOp, zero, seed)));
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
         }

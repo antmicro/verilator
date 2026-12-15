@@ -66,13 +66,40 @@ module t;
     constraint c_prod {result == data.product();}
   endclass
 
+  class EmptyTest;
+    rand bit [4:0] data[];
+    rand bit [4:0] product_value, and_value;
+    rand bit [6:0] mapped_product, mapped_and;
+    int count;
+    constraint values {
+      data.size() == count;
+      foreach (data[i]) data[i] == 5'(3 + 2 * i);
+      product_value == data.product();
+      and_value == data.and();
+      mapped_product == (data.product() with (7'(item) + 7'd1));
+      mapped_and == (data.and() with (7'(item) | 7'h40));
+    }
+  endclass
+
   initial begin
+    static EmptyTest empty = new();
     static XorTest t_xor = new();
     static SumTest t_sum = new();
     static AndTest t_and = new();
     static OrTest t_or = new();
     static ProductTest t_prod = new();
     int randomize_result;
+
+    for (int step = 0; step < 4; step++) begin
+      empty.count = step % 3;
+      randomize_result = empty.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(empty.data.size(), empty.count);
+      `checkh(empty.product_value, empty.data.product());
+      `checkh(empty.and_value, empty.data.and());
+      `checkh(empty.mapped_product, (empty.data.product() with (7'(item) + 7'd1)));
+      `checkh(empty.mapped_and, (empty.data.and() with (7'(item) | 7'h40)));
+    end
 
     repeat (10) begin
       bit [7:0] exp;

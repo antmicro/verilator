@@ -51,6 +51,28 @@
 
 #include "V3SolverBackend.h"
 
+#include "V3MemberMap.h"
+
+RandomizeVarNames::RandomizeVarNames(AstNetlist* nodep) {
+    VMemberMap memberMap;
+    nodep->foreach([&](const AstClass* classp) {
+        if (!classp->extendsp()) return;
+        for (const AstNode* const declp : classp->memberspList()) {
+            const AstVar* const varp = VN_CAST(declp, Var);
+            if (!varp || !varp->rand().isRandomizable()) continue;
+            for (const AstClassExtends* basep = classp->extendsp(); basep;
+                 basep = basep->classp()->extendsp()) {
+                if (VN_IS(memberMap.findMember(basep->classp(), varp->name()), Var)) {
+                    // Distinct declaring classes may have the same name in different packages.
+                    m_shadowNames.emplace(varp, "__Vshadow_" + cvtToStr(m_shadowNames.size())
+                                                    + "__" + varp->name());
+                    break;
+                }
+            }
+        }
+    });
+}
+
 AstVar* RandModeVars::randModeVarp(AstNodeModule* classp) {
     while (classp) {
         if (classp->user2p()) return VN_AS(classp->user2p(), Var);

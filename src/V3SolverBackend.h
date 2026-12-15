@@ -53,6 +53,25 @@ union RandomizeMode final {
     uint64_t asUQuad;  // Representation as int to be stored in nodep->user*
 };
 
+// Declaration names in the solver namespace and its generated state fields.
+class RandomizeVarNames final {
+    std::unordered_map<const AstVar*, std::string> m_shadowNames;
+
+public:
+    explicit RandomizeVarNames(AstNetlist* nodep);
+    std::string name(const AstVar* varp) const {
+        const auto it = m_shadowNames.find(varp);
+        return it == m_shadowNames.end() ? varp->name() : it->second;
+    }
+    std::string name(const AstNodeExpr* exprp) const {
+        if (const AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef))
+            return name(refp->varp());
+        if (const AstMemberRef* const memberp = VN_CAST(exprp, MemberRef))
+            return name(memberp->varp());
+        return exprp->name();
+    }
+};
+
 // The rand_mode/constraint_mode state arrays created by the front end
 class RandModeVars final {
     // MEMBERS
@@ -69,6 +88,9 @@ class RandModeVars final {
 
 public:
     // METHODS
+    const RandomizeVarNames varNames;
+    explicit RandModeVars(AstNetlist* nodep)
+        : varNames{nodep} {}
     void addStaticConstraintModeVar(AstClass* classp, AstVar* varp) {
         m_staticConstraintModeVars.emplace(classp, varp);
     }

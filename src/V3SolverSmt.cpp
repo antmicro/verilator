@@ -88,8 +88,8 @@ public:
     }
 
     // Solver variable name for a constrained dynamic or queue size.
-    static std::string sizeVarName(const AstVar* const varp) {
-        return "__V" + varp->name() + "_size";
+    static std::string sizeVarName(const RandomizeVarNames& varNames, const AstVar* const varp) {
+        return "__V" + varNames.name(varp) + "_size";
     }
 
     // A solve-before item orders variables; it does not constrain container size.
@@ -150,6 +150,8 @@ class ConstraintExprVisitor final : public VNVisitor {
     // AstMemberRef::user2p()  -> AstNodeModule*. Pointer to containing module
     // VNuser3InUse m_inuser3; (Allocated for use in RandomizeVisitor)
 
+    const RandomizeVarNames& m_varNames;  // Maps declarations to names used in solver expressions
+
     AstClass* const m_classp;  // Class being processed
     AstBegin* const m_inlineInitBlockp;  // Block to add write_var calls to
                                          // (may be null, then new() is used)
@@ -200,7 +202,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         std::string m_smtName;  // string name for shouldWriteVar checking
 
     public:
-        void addVarNamePart(AstSFormatF* const nodep, std::string&& name) {
+        void addVarNamePart(AstSFormatF* const nodep, const std::string& name) {
             if (!m_nestedNameFormatp) {
                 m_nestedNameFormatTopp = nodep;
                 m_nestedNameFormatp = m_nestedNameFormatTopp;
@@ -361,10 +363,10 @@ class ConstraintExprVisitor final : public VNVisitor {
         const AstNode* fromp = memberRefp->fromp();
         if (const AstVarRef* const refp = VN_CAST(fromp, VarRef)) {
             // Base case: reached root VarRef
-            return refp->name() + "." + memberRefp->name();
+            return m_varNames.name(refp) + "." + m_varNames.name(memberRefp);
         } else if (const AstMemberRef* const fromRefp = VN_CAST(fromp, MemberRef)) {
             // Recursive case: build path from outer levels
-            return buildMemberPath(fromRefp) + "." + memberRefp->name();
+            return buildMemberPath(fromRefp) + "." + m_varNames.name(memberRefp);
         }
         memberRefp->v3fatalSrc("Unexpected node type in MemberRef chain");
         return "";
@@ -394,9 +396,9 @@ class ConstraintExprVisitor final : public VNVisitor {
                || VN_IS(nodep, CMethodHard);
     }
 
-    static std::string extractSolveBeforeBaseName(const AstNodeExpr* exprp) {
+    std::string extractSolveBeforeBaseName(const AstNodeExpr* exprp) {
         while (const AstNodeExpr* const fromp = getFromp(exprp)) exprp = fromp;
-        if (const AstVarRef* const vrefp = VN_CAST(exprp, VarRef)) return vrefp->name();
+        if (const AstVarRef* const vrefp = VN_CAST(exprp, VarRef)) return m_varNames.name(vrefp);
         return "";
     }
 
@@ -412,9 +414,9 @@ class ConstraintExprVisitor final : public VNVisitor {
     }
 
     // Solver name of the variable referenced by the selects and array elements in 'nodep'
-    static AstNodeExpr* buildNamePrefix(FileLine* fl, const AstNodeExpr* const nodep) {
+    AstNodeExpr* buildNamePrefix(FileLine* fl, const AstNodeExpr* const nodep) {
         if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
-            return new AstConst{fl, AstConst::String{}, refp->name()};
+            return new AstConst{fl, AstConst::String{}, m_varNames.name(refp)};
         }
 
         // Empty if not rooted in a variable, as under an unsupported MemberRef reported below
@@ -441,8 +443,8 @@ class ConstraintExprVisitor final : public VNVisitor {
 
     // Solver name of a solve-before variable reference, as a string expression.
     // Handles simple vars, struct selects, and array element selects (for foreach).
-    static AstNodeExpr* buildPathExpr(FileLine* const fl, const AstNodeExpr* nodep,
-                                      const std::string selName) {
+    AstNodeExpr* buildPathExpr(FileLine* const fl, const AstNodeExpr* nodep,
+                               const std::string selName) {
         AstNodeExpr* const namep = buildNamePrefix(fl, nodep);
         if (selName.empty()) return namep;
         return new AstConcatN{fl, namep, new AstConst{fl, AstConst::String{}, "." + selName}};
@@ -460,11 +462,11 @@ class ConstraintExprVisitor final : public VNVisitor {
     // Returns nullptr for unsupported expression types.
     AstNodeExpr* buildSolveBeforeNameExpr(FileLine* fl, AstNodeExpr* exprp) {
         if (const AstVarRef* const varrefp = VN_CAST(exprp, VarRef)) {
-            return new AstConst{fl, AstConst::String{}, varrefp->name()};
+            return new AstConst{fl, AstConst::String{}, m_varNames.name(varrefp)};
         }
         // Handle MemberRef or StructSel (V3Width converts MemberRef -> StructSel for structs)
         if (AstNodeExpr* const selFromp = getSelFromp(exprp)) {
-            const std::string selName = exprp->name();
+            const std::string selName = m_varNames.name(exprp);
             // Check if fromp chain contains ArraySel (e.g., cfg[i].w)
             if (const AstArraySel* const arrSelp = VN_CAST(selFromp, ArraySel)) {
                 std::string baseName;
@@ -480,7 +482,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             }
             // Static member path (obj.field)
             if (const AstVarRef* const vp = VN_CAST(selFromp, VarRef)) {
-                return new AstConst{fl, AstConst::String{}, vp->name() + "." + selName};
+                return new AstConst{fl, AstConst::String{}, m_varNames.name(vp) + "." + selName};
             }
             if (VN_IS(selFromp, MemberRef) || VN_IS(selFromp, StructSel)
                 || VN_IS(selFromp, DynArraySel) || VN_IS(selFromp, QueueSel)) {
@@ -497,13 +499,14 @@ class ConstraintExprVisitor final : public VNVisitor {
                            = VN_CAST(methodp->fromp(), MemberRef)) {
                     const std::string path = buildMemberPath(memberp);
                     return new AstConst{fl, AstConst::String{},
-                                        path.substr(0, path.size() - memberp->name().size())
-                                            + SmtUtil::sizeVarName(memberp->varp())};
+                                        path.substr(0, path.size() - m_varNames.name(memberp).size())
+                                            + SmtUtil::sizeVarName(m_varNames, memberp->varp())};
                 }
                 if (varp) {
                     // The size may be introduced later by an inline constraint; the solver
                     // ignores the edge when no size variable is registered.
-                    return new AstConst{fl, AstConst::String{}, SmtUtil::sizeVarName(varp)};
+                    return new AstConst{fl, AstConst::String{},
+                                        SmtUtil::sizeVarName(m_varNames, varp)};
                 }
             }
         }
@@ -1213,7 +1216,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Use AstSFormatF (not AstConst{String}) to prevent editFormat/V3Const
         // from reformatting the SMT variable name into a hex literal
         AstNodeExpr* exprp = new AstSFormatF{
-            nodep->fileline(), m_nestedAccessp ? nodep->name() : smtName, false, nullptr};
+            nodep->fileline(), m_nestedAccessp ? m_varNames.name(nodep) : smtName, false, nullptr};
         if (!randMode.usesMode) {
             // Global constraints keep nodep alive for write_var processing
             if (!isGlobalConstrained) VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -1368,10 +1371,11 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Set below only when narrowing to one struct field/array element;
         // staying null means "check varp's own type" (see its use further down).
         AstNodeDType* selectedDtypep = nullptr;
+        const std::string varName = m_varNames.name(varp);
         std::string smtName;
         if (m_nestedAccessp) {
             m_nestedAccessp->addVarNamePart(
-                new AstSFormatF{varp->fileline(), nodep->name(), false, nullptr}, nodep->name());
+                new AstSFormatF{varp->fileline(), varName, false, nullptr}, varName);
             smtName = m_nestedAccessp->smtName();
             memberRefp = m_nestedAccessp->accessTree();
         } else if (VN_IS(nodep->backp(), MemberRef)) {
@@ -1393,12 +1397,11 @@ class ConstraintExprVisitor final : public VNVisitor {
             memberRefp = VN_CAST(topNodep, MemberRef);
             if (memberRefp) smtName = buildMemberPath(memberRefp);
 
-            // Above functions returned empty string, unrecognized node type,
-            // Using nodep->name();
-            if (smtName == "") smtName = nodep->name();
+            // Fall back to the root variable if the select did not supply a member path.
+            if (smtName == "") smtName = varName;
         } else {
             // No MemberRef, StructSel, element select or CMethodHard: just variable name
-            smtName = nodep->name();
+            smtName = varName;
         }
         // Recorded so the runtime can tell constraints naming only randc variables apart
         // (#8058). A name matching no registered variable, as a nested access path formatted
@@ -1432,7 +1435,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             if (m_classp && m_classp->user3p()) genVarp = VN_AS(m_classp->user3p(), Var);
             UASSERT_OBJ(genVarp, nodep, "No 'randomize' variable in m_genp or m_classp");
             AstNodeExpr* enumRangeExprp
-                = createEnumConstraint(nodep->fileline(), varp->name(), enumDtp, genVarp);
+                = createEnumConstraint(nodep->fileline(), m_varNames.name(varp), enumDtp, genVarp);
             AstBegin* targetp = m_inlineInitBlockp;
             if (!targetp) {
                 targetp
@@ -1982,7 +1985,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstNodeExpr* const bitFormatp = new AstSFormatF{bitp->fileline(), fmt, false, bitp};
             AstSFormatF* const herep
                 = new AstSFormatF{indexp->fileline(), "%s.%s", false, bitFormatp};
-            m_nestedAccessp->addVarNamePart(herep, indexp->name());
+            m_nestedAccessp->addVarNamePart(herep, m_varNames.name(indexp));
         }
     }
     void visit(AstAssocSel* nodep) override {
@@ -2077,14 +2080,15 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (m_nestedAccessp) {
             AstNodeExpr* const bitp = nodep->bitp()->cloneTreePure(false);
             AstNodeExpr* const bitFormatp
-                = indexIsRand ? new AstSFormatF{bitp->fileline(), bitp->name(), false, nullptr}
-                              : new AstSFormatF{bitp->fileline(), "%x", false, bitp};
+                = indexIsRand
+                      ? new AstSFormatF{bitp->fileline(), m_varNames.name(bitp), false, nullptr}
+                      : new AstSFormatF{bitp->fileline(), "%x", false, bitp};
             AstSFormatF* const herep
                 = new AstSFormatF{nodep->fileline(), "%s.%s", false, bitFormatp};
             if (AstSel* const selp = VN_CAST(bitp, Sel)) {
-                m_nestedAccessp->addVarNamePart(herep, selp->fromp()->name());
+                m_nestedAccessp->addVarNamePart(herep, m_varNames.name(selp->fromp()));
             } else {
-                m_nestedAccessp->addVarNamePart(herep, bitp->name());
+                m_nestedAccessp->addVarNamePart(herep, m_varNames.name(bitp));
             }
             if (indexIsRand) {
                 nodep->v3warn(E_UNSUPPORTED,
@@ -2175,10 +2179,11 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Check if rootVar is globalConstrained
         if (nodep->varp()->rand().isRandomizable() && nodep->fromp()) {
             FileLine* const fl = nodep->fileline();
+            const std::string name = m_varNames.name(nodep);
             if (m_nestedAccessp) {
-                AstSFormatF* const formatp = new AstSFormatF{fl, nodep->name(), false, nullptr};
+                AstSFormatF* const formatp = new AstSFormatF{fl, name, false, nullptr};
                 m_nestedAccessp->addVarNamePart(new AstSFormatF{fl, "%s.%s", false, formatp},
-                                                nodep->name());
+                                                name);
             }
             AstNode* rootNodep = nodep->fromp();
             while (const AstMemberRef* const memberRefp = VN_CAST(rootNodep, MemberRef)) {
@@ -2198,10 +2203,9 @@ class ConstraintExprVisitor final : public VNVisitor {
                     if (!isSimple && !m_nestedAccessp) {
                         m_nestedAccessp = new NestedAccessPath(nodep->cloneTree(false),
                                                                &m_firstExpressionInsideIndexp);
-                        AstSFormatF* const formatp
-                            = new AstSFormatF{fl, nodep->name(), false, nullptr};
+                        AstSFormatF* const formatp = new AstSFormatF{fl, name, false, nullptr};
                         m_nestedAccessp->addVarNamePart(
-                            new AstSFormatF{fl, "%s.%s", false, formatp}, nodep->name());
+                            new AstSFormatF{fl, "%s.%s", false, formatp}, name);
                     }
                     VL_RESTORER(m_structSel);
                     m_structSel = true;
@@ -2227,7 +2231,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                     // Global constraint - unwrap the MemberRef
                     iterateChildren(nodep);
                     if (beforeIterate) {
-                        nodep->replaceWith(new AstSFormatF{fl, "%s." + nodep->name(), false,
+                        nodep->replaceWith(new AstSFormatF{fl, "%s." + name, false,
                                                            nodep->fromp()->unlinkFrBack()});
                     } else {
                         nodep->replaceWith(nodep->fromp()->unlinkFrBack());
@@ -2471,6 +2475,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         for (AstNodeExpr* const itemp : nodep->rangespList()) {
             if (AstVarRef* const varRefp = VN_CAST(itemp, VarRef)) {
                 AstVar* const varp = varRefp->varp();
+                const std::string varName = m_varNames.name(varp);
                 AstNodeModule* const varModp = VN_AS(varp->user2p(), NodeModule);
                 UASSERT_OBJ(varModp, nodep, "varp has no NodeModule set");
                 AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
@@ -2532,14 +2537,14 @@ class ConstraintExprVisitor final : public VNVisitor {
                 // (non-unique) write_var dedup a few hundred lines up, which already
                 // makes exactly this distinction.
                 const bool alreadyWritten = m_inlineInitBlockp
-                                                ? m_inlineWrittenVars.count(varp->name()) > 0
+                                                ? m_inlineWrittenVars.count(varName) > 0
                                                 : varp->user3();
                 if (!alreadyWritten) {
                     varp->user3(true);  // Solver owns it; __VBasicRand must not overwrite
-                    if (m_inlineInitBlockp) m_inlineWrittenVars.insert(varp->name());
+                    if (m_inlineInitBlockp) m_inlineWrittenVars.insert(varName);
                     // Convert to C string
-                    AstNodeExpr* const varnamep = new AstCExpr{
-                        fl, AstCExpr::Pure{}, "\"" + varp->name() + "\"", varp->width()};
+                    AstNodeExpr* const varnamep
+                        = new AstCExpr{fl, AstCExpr::Pure{}, "\"" + varName + "\"", varp->width()};
 
                     AstCMethodHard* const writeVarCallp = new AstCMethodHard{
                         fl, genVarRefp(VAccess::READ), VCMethod::RANDOMIZER_WRITE_VAR};
@@ -2570,10 +2575,10 @@ class ConstraintExprVisitor final : public VNVisitor {
                     // Named in the text below, so the folded constraint must record it too.
                     // Visited from the if's fold, outside any constraint expression, so
                     // m_constraintVarsp is not set: add to the fold's names directly
-                    m_constraintVars.insert(varp->name());
+                    m_constraintVars.insert(varName);
                     std::string exprStr = "(__Vbv (distinct";
                     for (uint32_t i = 0; i < staticSize; ++i) {
-                        exprStr += " (select " + varp->name() + " #x";
+                        exprStr += " (select " + varName + " #x";
                         for (int shift = 28; shift >= 0; shift -= 4) {
                             exprStr += "0123456789abcdef"[(i >> shift) & 0xf];
                         }
@@ -2583,7 +2588,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                     continue;
                 }
 
-                AstNodeExpr* const namep = new AstConst{fl, AstConst::String{}, varp->name()};
+                AstNodeExpr* const namep = new AstConst{fl, AstConst::String{}, varName};
                 AstCMethodHard* const randUniqueCallp = new AstCMethodHard{
                     fl, genVarRefp(VAccess::READ), VCMethod::RANDOMIZER_UNIQUE, namep};
                 randUniqueCallp->dtypep(nodep->findVoidDType());
@@ -3023,9 +3028,9 @@ class ConstraintExprVisitor final : public VNVisitor {
     AstNodeStmt* buildDisableSoftCallStmt(AstConstraintExpr* nodep) {
         std::string varName;
         if (const AstNodeVarRef* const vrefp = VN_CAST(nodep->exprp(), NodeVarRef)) {
-            varName = vrefp->name();
+            varName = m_varNames.name(vrefp);
         } else if (const AstMemberRef* const memberRefp = VN_CAST(nodep->exprp(), MemberRef)) {
-            varName = memberRefp->name();
+            varName = m_varNames.name(memberRefp);
         } else {
             nodep->v3fatalSrc("Unexpected expression type in disable soft");
         }
@@ -3105,15 +3110,17 @@ class ConstraintExprVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit ConstraintExprVisitor(AstClass* classp, VMemberMap& memberMap, AstNode* nodep,
-                                   AstBegin* inlineInitp, AstVar* genp, AstVar* randModeVarp,
+    explicit ConstraintExprVisitor(const RandomizeVarNames& varNames, AstClass* classp,
+                                   VMemberMap& memberMap, AstNode* nodep, AstBegin* inlineInitp,
+                                   AstVar* genp, AstVar* randModeVarp,
                                    std::set<std::string>& writtenVars,
                                    uint32_t* uniqueConstraintIdp, V3UniqueNames& uniqueNames,
                                    AstNodeFTask* memberrefInitTaskp = nullptr,
                                    VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
                                    AstNodeFTask* prepareConstrainedArraysp = nullptr,
                                    AstNodeFTask* constrSetupTaskp = nullptr)
-        : m_classp{classp}
+        : m_varNames{varNames}
+        , m_classp{classp}
         , m_inlineInitBlockp{inlineInitp}
         , m_memberrefInitTaskp{memberrefInitTaskp}
         , m_constrSetupTaskp{constrSetupTaskp}
@@ -3297,7 +3304,8 @@ class SolverSmtLowering final : public V3SolverLowering {
         wasCreated = false;
         if (!sizeVarp) {
             sizeVarp
-                = new AstVar{fl, VVarType::MEMBER, SmtUtil::sizeVarName(arrVarp), signed32DTypep};
+                = new AstVar{fl, VVarType::MEMBER,
+                             SmtUtil::sizeVarName(m_modeVars.varNames, arrVarp), signed32DTypep};
             classp->addMembersp(sizeVarp);
             m_memberMap.insert(classp, sizeVarp);
             sizeVarp->user2p(classp);
@@ -3954,7 +3962,8 @@ class SolverSmtLowering final : public V3SolverLowering {
 
         methodp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, width});
         AstNodeExpr* const varnamep
-            = new AstCExpr{fl, AstCExpr::Pure{}, "\"" + arrVarp->name() + "\"", arrVarp->width()};
+            = new AstCExpr{fl, AstCExpr::Pure{}, "\"" + m_modeVars.varNames.name(arrVarp) + "\"",
+                           arrVarp->width()};
         varnamep->dtypep(arrVarp->dtypep());
         methodp->addPinsp(varnamep);
         methodp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, unpackedDims});
@@ -4185,7 +4194,7 @@ public:
                         constrp->fileline(), constrp->itemsp()->unlinkFrBackWithNext());
                     taskp->addStmtsp(m_modeVars.wrapConstraintMode(nodep, constrp, holderp));
                     ConstraintExprVisitor{
-                        classp,        m_memberMap,  holderp->declsp(), nullptr,
+                        m_modeVars.varNames, classp,        m_memberMap,  holderp->declsp(), nullptr,
                         genp,          randModeVarp, m_writtenVars,     &m_uniqueConstraintId,
                         m_uniqueNames, randomizep,   &sizeArrays,       prepareArraysTaskp, taskp};
                     SmtUtil::replaceWithLowered(holderp);
@@ -4446,7 +4455,7 @@ public:
         VInsertionSet<AstVar*> allSizeArrays;
         expandUniqueElementList(holderp->declsp());
         ConstraintExprVisitor{
-            classp,        m_memberMap,  holderp->declsp(), setupBlockp,
+            m_modeVars.varNames, classp,        m_memberMap,  holderp->declsp(), setupBlockp,
             localGenp,     randModeVarp, m_writtenVars,     &m_uniqueConstraintId,
             m_uniqueNames, nullptr,      &allSizeArrays};
         SmtUtil::replaceWithLowered(holderp);
@@ -4570,7 +4579,8 @@ public:
                 const size_t width = SmtUtil::arrayElementDTypep(arrVarp->dtypep())->width();
                 methodp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, width});
                 AstNodeExpr* const varnamep = new AstCExpr{
-                    fl, AstCExpr::Pure{}, "\"" + arrVarp->name() + "\"", arrVarp->width()};
+                    fl, AstCExpr::Pure{}, "\"" + m_modeVars.varNames.name(arrVarp) + "\"",
+                    arrVarp->width()};
                 varnamep->dtypep(arrVarp->dtypep());
                 methodp->addPinsp(varnamep);
                 methodp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, dimension});
@@ -4582,7 +4592,7 @@ public:
             AstBegin* const elementSetupBlockp
                 = new AstBegin{fl, "__Vsetup_constraints", capturedClonep, true};
             randomizeFuncp->addStmtsp(elementSetupBlockp);
-            ConstraintExprVisitor{classp,
+            ConstraintExprVisitor{m_modeVars.varNames, classp,
                                   m_memberMap,
                                   capturedClonep->declsp(),
                                   elementSetupBlockp,
@@ -4637,8 +4647,9 @@ public:
         {
             expandUniqueElementList(holderp->declsp());
             ConstraintExprVisitor{
-                nullptr, m_memberMap,   holderp->declsp(),     setupBlockp,   stdrandp,
-                nullptr, m_writtenVars, &m_uniqueConstraintId, m_uniqueNames, nullptr};
+                m_modeVars.varNames,   nullptr,       m_memberMap, holderp->declsp(),
+                setupBlockp,           stdrandp,      nullptr,     m_writtenVars,
+                &m_uniqueConstraintId, m_uniqueNames, nullptr};
             SmtUtil::replaceWithLowered(holderp);
         }
         AstCExpr* const solverCallp = new AstCExpr{fl};

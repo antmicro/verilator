@@ -411,9 +411,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // Process a single constraint during nested constraint cloning
     void processNestedConstraint(AstConstraint* const constrp, AstVarRef* rootVarRefp,
                                  const std::vector<AstVar*>& newPath, AstClass* targetClassp) {
-        std::string pathPrefix = rootVarRefp->name();
+        std::string pathPrefix = m_modeVars.varNames.name(rootVarRefp->varp());
         for (AstVar* pathMemberVarp : newPath) {
-            pathPrefix += GLOBAL_CONSTRAINT_SEPARATOR + pathMemberVarp->name();
+            pathPrefix += GLOBAL_CONSTRAINT_SEPARATOR + m_modeVars.varNames.name(pathMemberVarp);
         }
 
         const std::string newName = pathPrefix + GLOBAL_CONSTRAINT_SEPARATOR + constrp->name();
@@ -1686,8 +1686,8 @@ class RandomizeVisitor final : public VNVisitor {
             return nullptr;
         }
         AstCDType* const newdtp = findVlRandCDType(varp->fileline(), items);
-        AstVar* const newp
-            = new AstVar{varp->fileline(), VVarType::MEMBER, varp->name() + "__Vrandc", newdtp};
+        AstVar* const newp = new AstVar{varp->fileline(), VVarType::MEMBER,
+                                        m_modeVars.varNames.name(varp) + "__Vrandc", newdtp};
         newp->isInternal(true);
         classp->addMembersp(newp);
         UINFO(9, "created " << varp);
@@ -2913,7 +2913,7 @@ public:
 void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     {
-        RandModeVars modeVars;
+        RandModeVars modeVars{nodep};
         const RandomizeMarkVisitor markVisitor{nodep, modeVars};
         const RandomizeVisitor randomizeVisitor{nodep, modeVars};
     }

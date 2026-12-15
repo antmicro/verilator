@@ -1855,14 +1855,6 @@ bool VlRandomizer::retryDist(VlRNG& rngr, VlSolverSession& sess, size_t index)
                        [](const Bucket& b) { return b.count.zero() && !b.itemp->whole; }),
         buckets.end());
     if (buckets.empty()) return true;
-    const auto rankTerm
-        = [&](const DistCount& lo, const DistCount& end, size_t bits, bool commit) {
-              if (commit) return lo.literal(bits);
-              declare(rank, bits);
-              os << "(assert (bvuge " << rank << " " << lo.literal(bits) << "))\n"
-                 << "(assert (bvule " << rank << " " << (end - one).literal(bits) << "))\n";
-              return rank;
-          };
     // A uniform rank in [0,P) gives exactly floor(P/size) tickets to every
     // ordinal. The unused upper tail is rejected. Bounds remain free to vary.
     const auto partition = [&](size_t bits, const std::string& r, const std::string& size,
@@ -1877,10 +1869,50 @@ bool VlRandomizer::retryDist(VlRNG& rngr, VlSolverSession& sess, size_t index)
     const auto sampleDistValues = [&](const DistCount& count,
                                       const auto& probe) VL_REQUIRES(sess.m_mutex) {
         using Span = std::pair<DistCount, DistCount>;  // Half-open intervals of possible ranks
-        std::vector<Span> spans{{DistCount{}, count}};
-        while (!spans.empty()) {
-            DistCount available;
-            for (const Span& span : spans) available = available + (span.second - span.first);
+        // Interleaved feasible ranks (e.g. fixed low bits) can defeat interval
+        // pruning. Search in bit-reversed order when pruning makes little progress.
+        // Each pool independently retains every feasible rank exactly once.
+        std::vector<Span> forward{{DistCount{}, count}};
+        std::vector<Span> reverse;
+        DistCount available = count;
+        const DistCount max = count - one;
+        const size_t width = max.bits();
+        DistCount other = DistCount::power2(width);
+        bool lowFirst = false;
+        const auto testSpan = [&](const DistCount& lo, const DistCount& end, bool commit)
+                                  VL_REQUIRES(sess.m_mutex) {
+            const auto rankTerm = [&](size_t bits) {
+                if (commit) {
+                    std::string point = lo.literal(bits);
+                    if (lowFirst) {
+                        std::reverse(point.end() - width, point.end());
+                        // A non-power-of-two bucket has padding in the reversed order.
+                        if (point > max.literal(bits)) os << "(assert false)\n";
+                    }
+                    return point;
+                }
+                declare(rank, bits);
+                if (lowFirst) {
+                    // Aligned power-of-two spans fix a suffix of the actual rank.
+                    const size_t fixed = width + 1 - (end - lo).bits();
+                    os << "(assert (bvule " << rank << " " << max.literal(bits) << "))\n";
+                    if (fixed) {
+                        std::string suffix = lo.literal(width).substr(2, fixed);
+                        std::reverse(suffix.begin(), suffix.end());
+                        os << "(assert (= ((_ extract " << fixed - 1 << " 0) " << rank << ") #b"
+                           << suffix << "))\n";
+                    }
+                } else {
+                    os << "(assert (bvuge " << rank << " " << lo.literal(bits) << "))\n"
+                       << "(assert (bvule " << rank << " " << (end - one).literal(bits) << "))\n";
+                }
+                return rank;
+            };
+            return probe(rankTerm, commit);
+        };
+        while (true) {
+            if (lowFirst && reverse.empty()) reverse.emplace_back(DistCount{}, available);
+            auto& spans = lowFirst ? reverse : forward;
             DistCount pick = available.drawBelow(rngr);
             size_t selected = 0;
             while (!(pick < spans[selected].second - spans[selected].first)) {
@@ -1889,56 +1921,65 @@ bool VlRandomizer::retryDist(VlRNG& rngr, VlSolverSession& sess, size_t index)
             }
             const Span span = spans[selected];
             const DistCount value = span.first + pick;
-            VlSolverStatus status = probe(value, value + one, true);
+            VlSolverStatus status = testSpan(value, value + one, true);
             if (status != VlSolverStatus::UNSAT) return status;
             DistCount lo = span.first, end = span.second;
             // A sparse 128-bit range may have just one feasible value. Remove a whole
             // proven-infeasible interval, keeping every other value equally likely.
             while (one < end - lo) {
-                status = probe(lo, end, false);
+                status = testSpan(lo, end, false);
                 if (status == VlSolverStatus::UNSAT) break;
                 if (status != VlSolverStatus::SAT) return status;
                 const DistCount mid = lo + (end - lo).half();
-                if (value < mid)
+                // Keep reversed spans aligned by retaining each sibling separately.
+                if (value < mid) {
+                    if (lowFirst) spans.emplace_back(mid, end);
                     end = mid;
-                else
+                } else {
+                    if (lowFirst) spans.emplace_back(lo, mid);
                     lo = mid;
+                }
             }
             spans.erase(spans.begin() + selected);
-            if (span.first < lo) spans.emplace_back(span.first, lo);
-            if (end < span.second) spans.emplace_back(end, span.second);
+            if (!lowFirst) {
+                if (span.first < lo) spans.emplace_back(span.first, lo);
+                if (end < span.second) spans.emplace_back(end, span.second);
+            }
+            if (spans.empty()) return VlSolverStatus::UNSAT;
+            available = available - (end - lo);
+            // Prefer the smaller search space. Try the other direction when
+            // similarly sized pools would otherwise prune only small intervals.
+            if (other.bits() <= available.bits() + 1 && (end - lo).bits() + 1 < available.bits()) {
+                std::swap(available, other);
+                lowFirst = !lowFirst;
+            }
         }
-        return VlSolverStatus::UNSAT;
     };
     const auto drawValue = [&](const Bucket& bucket) VL_REQUIRES(sess.m_mutex) {
         const DistItem& item = *bucket.itemp;
         if (bucket.count.zero()) return VlSolverStatus::UNSAT;
         if (!bucket.symbolicCount) {
-            return sampleDistValues(bucket.count, [&](const DistCount& lo, const DistCount& end,
-                                                      bool commit) VL_REQUIRES(sess.m_mutex) {
+            const auto probe = [&](const auto& rankTerm, bool commit) VL_REQUIRES(sess.m_mutex) {
                 os << "(push 1)\n";
-                const std::string point
-                    = !item.offsetBits ? "#b0" : rankTerm(lo, end, item.offsetBits, commit);
-                member(item, point, "true");
+                member(item, item.offsetBits ? rankTerm(item.offsetBits) : "#b0", "true");
                 return check(commit);
-            });
+            };
+            return sampleDistValues(bucket.count, probe);
         }
         const size_t bits = item.count.solverBits + 32;
         const std::string count = zeroExtend(item.count.words, item.count.solverBits, bits + 1);
         const std::string off = zeroExtend(offset, item.offsetBits, bits + 1);
         const std::string upper = "(bvadd " + off + " " + one.literal(bits + 1) + ")";
-        return sampleDistValues(DistCount::power2(bits),
-                                [&](const DistCount& lo, const DistCount& end, bool commit)
-                                    VL_REQUIRES(sess.m_mutex) {
-                                        os << "(push 1)\n";
-                                        declare(offset, item.offsetBits);
-                                        const std::string r = rankTerm(lo, end, bits, commit);
-                                        // off < count also excludes an empty/descending range.
-                                        member(item, offset,
-                                               "(and (bvult " + off + " " + count + ") "
-                                                   + partition(bits, r, count, off, upper) + ")");
-                                        return check(commit);
-                                    });
+        const auto probe = [&](const auto& rankTerm, bool commit) VL_REQUIRES(sess.m_mutex) {
+            os << "(push 1)\n";
+            declare(offset, item.offsetBits);
+            const std::string r = rankTerm(bits);
+            // off < count also excludes an empty/descending range.
+            member(item, offset, "(and (bvult " + off + " " + count + ") "
+                                     + partition(bits, r, count, off, upper) + ")");
+            return check(commit);
+        };
+        return sampleDistValues(DistCount::power2(bits), probe);
     };
     if (std::none_of(buckets.begin(), buckets.end(),
                      [](const Bucket& b) { return !b.itemp->whole && b.symbolicCount; })) {
@@ -2006,24 +2047,23 @@ bool VlRandomizer::retryDist(VlRNG& rngr, VlSolverSession& sess, size_t index)
     const size_t first
         = DistCount{static_cast<uint32_t>(buckets.size())}.drawBelow(rngr).asIndex();
     const std::string bucketOffset = "|@dist.bucket.offset." + std::to_string(index) + "|";
-    const auto choose
-        = [&](const DistCount& lo, const DistCount& end, bool commit) VL_REQUIRES(sess.m_mutex) {
-              for (size_t j = 0; j < buckets.size(); ++j) {
-                  const size_t i = (j + first) % buckets.size();
-                  Bucket& b = buckets[i];
-                  os << "(push 1)\n";
-                  if (b.itemp->offsetBits) declare(bucketOffset, b.itemp->offsetBits);
-                  const std::string r = rankTerm(lo, end, bits, commit);
-                  member(*b.itemp, b.itemp->offsetBits ? bucketOffset : "#b0",
-                         partition(bits, r, total, b.start, b.end));
-                  const VlSolverStatus status = check(commit);
-                  if (status != VlSolverStatus::UNSAT) {
-                      selected = i;
-                      return status;
-                  }
-              }
-              return VlSolverStatus::UNSAT;
-          };
+    const auto choose = [&](const auto& rankTerm, bool commit) VL_REQUIRES(sess.m_mutex) {
+        for (size_t j = 0; j < buckets.size(); ++j) {
+            const size_t i = (j + first) % buckets.size();
+            Bucket& b = buckets[i];
+            os << "(push 1)\n";
+            if (b.itemp->offsetBits) declare(bucketOffset, b.itemp->offsetBits);
+            const std::string r = rankTerm(bits);
+            member(*b.itemp, b.itemp->offsetBits ? bucketOffset : "#b0",
+                   partition(bits, r, total, b.start, b.end));
+            const VlSolverStatus status = check(commit);
+            if (status != VlSolverStatus::UNSAT) {
+                selected = i;
+                return status;
+            }
+        }
+        return VlSolverStatus::UNSAT;
+    };
     VlSolverStatus status = sampleDistValues(DistCount::power2(bits), choose);
     if (status == VlSolverStatus::SAT) {
         status = drawValue(buckets[selected]);

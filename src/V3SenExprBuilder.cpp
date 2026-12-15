@@ -137,6 +137,7 @@ bool SenExprBuilder::isSupportedDType(AstNodeDType* dtypep) {
     if (VN_IS(dtypep, NodeUOrStructDType)) return true;  // All are packed at the moment
     // Per IEEE, detects reference object pointer changes, not contents of the class changes
     if (VN_IS(dtypep, ClassRefDType)) return true;
+    if (const auto* const ifacep = VN_CAST(dtypep, IfaceRefDType)) return ifacep->isVirtual();
     return false;
 }
 

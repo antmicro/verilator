@@ -9635,11 +9635,10 @@ class WidthVisitor final : public VNVisitor {
                     = portIfacep ? AstNode::computeCastable(portDTypep, pinDTypep, pinp,
                                                             /* checkIfaceArgCompat */ true)
                                  : VCastable{VCastable::UNSUPPORTED};
-                const bool matchingRefDTypes = portIfacep
-                                                   ? ifaceCastable.isSameish()
-                                                   : similarDTypeRecurse(portDTypep, pinDTypep);
                 const bool pinIsNull = VN_IS(pinp, Const) && VN_AS(pinp, Const)->num().isNull();
-                if ((portp->isRef() || portp->isConstRef()) && !matchingRefDTypes) {
+                if ((portp->isRef() || portp->isConstRef())
+                    && !(portIfacep ? ifaceCastable.isSameish()
+                                    : refArgTypesMatch(portDTypep, pinDTypep))) {
                     if (portIfacep) {
                         pinp->v3error("Ref virtual interface argument "
                                       << portp->prettyNameQ()
@@ -10257,6 +10256,18 @@ class WidthVisitor final : public VNVisitor {
             userIterateAndNext(nodep->lhsp(), WidthVP{SELF, BOTH}.p());
             nodep->dtypeSetBit();
         }
+    }
+
+    bool refArgTypesMatch(const AstNodeDType* portp, const AstNodeDType* pinp) {
+        // IEEE 1800-2023 13.5.2 and 6.22.2(c): a ref may alias an equivalent packed
+        // value even when its declared shape or built-in integral type differs.
+        const auto integral = [](const AstNodeDType* dtypep) {
+            return (VN_IS(dtypep, BasicDType) || VN_IS(dtypep, PackArrayDType)
+                    || VN_IS(dtypep, NodeUOrStructDType))
+                   && dtypep->isIntegralOrPacked();
+        };
+        if (integral(portp) && integral(pinp)) return isEquivalentDType(portp, pinp);
+        return similarDTypeRecurse(portp, pinp);
     }
 
     // IEEE 1800-2023 6.22.2 Equivalent types

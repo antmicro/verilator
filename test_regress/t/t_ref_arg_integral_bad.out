@@ -1,0 +1,20 @@
+%Error: t/t_ref_arg_integral_bad.v:17:12: Ref argument requires matching types; port 'value' requires 'int' but connection is 'bit[31:0]'.
+                                        : ... note: In instance 't'
+   17 |     update(signed_arg);
+      |            ^~~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_ref_arg_integral_bad.v:18:12: Ref argument requires matching types; port 'value' requires 'int' but connection is 'logic[31:0]'.
+                                        : ... note: In instance 't'
+   18 |     update(four_state);
+      |            ^~~~~~~~~~
+%Error: t/t_ref_arg_integral_bad.v:19:12: Ref argument requires matching types; port 'value' requires 'int' but connection is 'bit[30:0]'.
+                                        : ... note: In instance 't'
+   19 |     update(narrow);
+      |            ^~~~~~
+%Warning-WIDTHEXPAND: t/t_ref_arg_integral_bad.v:19:5: Operator TASKREF 'update' expects 32 bits on the Function Argument, but Function Argument's VARREF 'narrow' generates 31 bits.
+                                                     : ... note: In instance 't'
+   19 |     update(narrow);
+      |     ^~~~~~
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Error: Exiting due to

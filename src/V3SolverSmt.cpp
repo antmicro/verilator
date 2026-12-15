@@ -155,6 +155,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                                          // (may be null, then new() is used)
     AstNodeFTask* const m_memberrefInitTaskp;  // Fallback for memberref write_var when
                                                // classp has no randomize() (inherited members)
+    AstNodeFTask* const m_constrSetupTaskp;  // Setup task of the constraint (may be null)
     AstVar* const m_genp;  // VlRandomizer variable of the class
     AstVar* m_randModeVarp;  // Relevant randmode state variable
     bool m_wantSingle = false;  // Whether to merge constraint expressions with LOGAND
@@ -165,6 +166,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     std::set<std::string>& m_writtenVars;  // Track which variable paths have write_var generated
                                            // (shared across all constraints)
     std::set<std::string> m_inlineWrittenVars;  // Per-instance tracking for inline constraints
+                                                // and registrations in m_constrSetupTaskp
     VInsertionSet<AstVar*>* m_sizeConstrainedArraysp = nullptr;  // Arrays with size constraints
     AstNodeExpr* m_conditionp = nullptr;  // Condition under which current expression is defined
                                           // (nullptr == always defined)
@@ -888,18 +890,53 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
     }
 
-    void markRandc(AstVar* const varp, const std::string& smtName, AstBegin* const initp) {
+    // Bind every solver spelling of a class field to the same object's cycle.
+    AstNodeExpr* newRandcHistoryRef(AstVar* const varp, AstMemberRef* const memberRefp) const {
+        AstClass* const ownerp = VN_CAST(varp->user2p(), Class);
+        if (!ownerp || !varp->dtypeSkipRefp()->isIntegralOrPacked()) return nullptr;
+        FileLine* const fl = varp->fileline();
+        const std::string name = "__Vrandc_history_" + varp->name();
+        AstVar* historyp = VN_CAST(m_memberMap.findMember(ownerp, name), Var);
+        if (!historyp) {
+            AstCDType* const dtypep = new AstCDType{fl, "std::set<std::string>"};
+            v3Global.rootp()->typeTablep()->addTypesp(dtypep);
+            historyp = new AstVar{fl, VVarType::MEMBER, name, dtypep};
+            historyp->isInternal(true);
+            historyp->lifetime(varp->lifetime());
+            historyp->user2p(ownerp);
+            ownerp->addMembersp(historyp);
+            m_memberMap.insert(ownerp, historyp);
+        }
+        if (memberRefp && !varp->lifetime().isStatic()) {
+            AstMemberRef* const refp
+                = new AstMemberRef{fl, memberRefp->fromp()->cloneTree(false), historyp};
+            refp->access(VAccess::READWRITE);
+            return refp;
+        }
+        return new AstVarRef{fl, ownerp, historyp, VAccess::READWRITE};
+    }
+
+    AstNodeStmt* newMarkRandc(AstVar* const varp, AstMemberRef* const memberRefp,
+                              AstNodeExpr* const namep) const {
+        AstNodeExpr* const historyp = newRandcHistoryRef(varp, memberRefp);
         AstCMethodHard* const markp = new AstCMethodHard{
             varp->fileline(),
             new AstVarRef{varp->fileline(), VN_AS(m_genp->user2p(), NodeModule), m_genp,
                           VAccess::READWRITE},
-            VCMethod::RANDOMIZER_MARK_RANDC};
+            historyp ? VCMethod::RANDOMIZER_MARK_MEMBER_RANDC : VCMethod::RANDOMIZER_MARK_RANDC};
         markp->dtypeSetVoid();
-        AstNodeExpr* const nameExprp
+        markp->addPinsp(namep);
+        if (historyp) markp->addPinsp(historyp);
+        return markp->makeStmt();
+    }
+
+    void markRandc(AstVar* const varp, AstMemberRef* const memberRefp, const std::string& smtName,
+                   AstBegin* const initp) {
+        AstNodeExpr* const namep
             = m_nestedAccessp ? m_nestedAccessp->cloneName()
                               : new AstSFormatF{varp->fileline(), smtName, false, nullptr};
-        markp->addPinsp(nameExprp);
-        addRegistrationStmt(markp->makeStmt(), initp);
+        namep->dtypeSetString();
+        addRegistrationStmt(newMarkRandc(varp, memberRefp, namep), initp);
     }
 
     AstNodeModule* getLeftmostVarModulep(AstMemberRef* const memberRefp,
@@ -925,12 +962,15 @@ class ConstraintExprVisitor final : public VNVisitor {
                && !AstClass::isClassRelated(m_classp, declClassp);
     }
 
-    AstBegin* getInitp(AstVar* const varp, const bool memberrefOrStructSel,
+    AstBegin* getInitp(AstVar* const varp, const bool memberref, const bool structSel,
                        AstNodeModule* const classp) const {
         if (m_inlineInitBlockp) return m_inlineInitBlockp;
         // Only this class's solver handles a foreign static; its own class still randomizes it
         if (!isForeignStatic(varp)) varp->user3(true);
-        if (memberrefOrStructSel) {
+        // The constraint setup task is also called by derived classes
+        // and by 'randomize() with' through a base class handle
+        if (memberref && m_constrSetupTaskp) return newInitBlockp(m_constrSetupTaskp);
+        if (memberref || structSel) {
             if (AstNodeFTask* const taskp
                 = VN_AS(m_memberMap.findMember(classp, "randomize"), NodeFTask)) {
                 return newInitBlockp(taskp);
@@ -1069,11 +1109,42 @@ class ConstraintExprVisitor final : public VNVisitor {
         initp->addStmtsp(stmtsp);
     }
 
+    // A hoisted registration is live only when its enclosing object handles exist.
+    AstBegin* guardReceiverPath(AstBegin* initp, const AstMemberRef* memberp) const {
+        std::vector<AstNodeExpr*> handles;
+        for (AstNodeExpr* p = memberp->fromp(); p;) {
+            if (VN_IS(p->dtypep()->skipRefp(), ClassRefDType)) handles.push_back(p);
+            if (const AstMemberRef* const refp = VN_CAST(p, MemberRef)) {
+                p = refp->fromp();
+            } else if (const AstMethodCall* const callp = VN_CAST(p, MethodCall)) {
+                p = callp->fromp();
+            } else if (const AstNodeSel* const selp = VN_CAST(p, NodeSel)) {
+                p = selp->fromp();
+            } else if (const AstCMethodHard* const methodp = VN_CAST(p, CMethodHard)) {
+                p = methodp->fromp();
+            } else {
+                break;
+            }
+        }
+        for (auto it = handles.rbegin(); it != handles.rend(); ++it) {
+            AstNodeExpr* const handlep = *it;
+            FileLine* const fl = handlep->fileline();
+            AstBegin* const bodyp = new AstBegin{fl, "", nullptr, true};
+            AstNodeExpr* const presentp
+                = new AstNeq{fl, handlep->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+            initp->addStmtsp(new AstIf{fl, presentp, bodyp});
+            initp = bodyp;
+        }
+        return initp;
+    }
+
     void createSolverVarHandle(AstVar* const varp, const bool structSelOrCMeth,
                                const bool isGlobalConstrained, const bool foreignStatic,
                                const RandomizeMode randMode, AstMemberRef* const memberRefp,
                                const std::string& smtName, AstNodeModule* const classOrPackagep,
-                               AstNodeModule* const classp, AstBegin* const initp) {
+                               AstNodeModule* const classp, AstBegin* initp) {
+        // A hoisted registration can only bind a live receiver.
+        if (memberRefp) initp = guardReceiverPath(initp, memberRefp);
         uint32_t unpackedDims = 0;
         if (varp->dtypeSkipRefp()->isNonPackedArray()) {
             unpackedDims = varp->dtypep()->dimensions(false).second;
@@ -1087,7 +1158,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             varp->fileline(),
             new AstVarRef{varp->fileline(), VN_AS(m_genp->user2p(), NodeModule), m_genp,
                           VAccess::READWRITE},
-            VCMethod::RANDOMIZER_WRITE_VAR};
+            memberRefp ? VCMethod::RANDOMIZER_WRITE_OBJECT_VAR : VCMethod::RANDOMIZER_WRITE_VAR};
         methodp->dtypeSetVoid();
         if (memberRefp) {
             methodp->addPinsp(memberRefp);
@@ -1133,7 +1204,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             setRandMode(varp, memberRefp, smtName, randMode, initp);
         }
         // If randc, also emit markRandc() for cyclic tracking
-        if (varp->isRandC()) markRandc(varp, smtName, initp);
+        if (varp->isRandC()) markRandc(varp, memberRefp, smtName, initp);
     }
 
     AstNodeExpr* createVarExprp(AstNodeVarRef* nodep, const RandomizeMode randMode,
@@ -1381,14 +1452,18 @@ class ConstraintExprVisitor final : public VNVisitor {
         // (so same-type sub-objects c1.x, c2.x stay distinct), and a foreign static
         // is registered in each class using it; a plain class-level variable keys
         // on user3(). Inline 'with' dedups per function (own solver).
+        // Registrations in the constraint setup task dedup per constraint.
+        const bool perConstraint
+            = m_inlineInitBlockp
+              || (m_constrSetupTaskp && memberRefp);
         const bool perClass = isGlobalConstrained || memberRefp || foreignStatic;
-        const bool alreadyWritten = m_inlineInitBlockp ? m_inlineWrittenVars.count(smtName) > 0
-                                    : perClass         ? m_writtenVars.count(smtName) > 0
-                                                       : varp->user3();
+        const bool alreadyWritten = perConstraint ? m_inlineWrittenVars.count(smtName) > 0
+                                    : perClass    ? m_writtenVars.count(smtName) > 0
+                                                  : varp->user3();
         const bool shouldWriteVar = !alreadyWritten;
         if (shouldWriteVar) {
             // Track this variable path as written
-            if (m_inlineInitBlockp)
+            if (perConstraint)
                 m_inlineWrittenVars.insert(smtName);
             else if (perClass)
                 m_writtenVars.insert(smtName);
@@ -1415,7 +1490,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstNodeModule* const classp
                 = foreignStatic ? m_classp : getLeftmostVarModulep(memberRefp, varp);
             AstBegin* const initp
-                = getInitp(varp, memberRefp || structSelOrCMeth || foreignStatic, classp);
+                = getInitp(varp, memberRefp, structSelOrCMeth || foreignStatic, classp);
             if (m_nestedAccessp) {
                 AstStmtExpr* const writeVarStmtp = m_nestedAccessp->makeWriteVarStmt(varp, m_genp);
                 addRegistrationStmt(writeVarStmtp, initp);
@@ -1423,7 +1498,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                     setRandMode(varp, memberRefp, smtName, randMode, initp);
                 }
                 // If randc, also emit markRandc() for cyclic tracking
-                if (varp->isRandC()) markRandc(varp, smtName, initp);
+                if (varp->isRandC()) markRandc(varp, memberRefp, smtName, initp);
             } else if (isClassRefArray && !memberRefp) {
                 createSolverArrayHandle(varp, elemClassRefDtp, classOrPackagep,
                                         isUnpackedClassRefArray, smtName);
@@ -2228,6 +2303,27 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Outside a fold, this if's branches are folded here and m_constraintVars collects
         // their names for the constraint replacing it; a nested if adds to its parent's fold
         const bool foldOwner = !m_wantSingle;
+        // A disabled state-only branch can name a field of an unallocated handle.
+        const bool guardedMember
+            = !nodep->condp()->user1() && nodep->exists([](AstMemberRef* refp) {
+                  return VN_IS(refp->fromp()->dtypep()->skipRefp(), ClassRefDType);
+              });
+        if (foldOwner && guardedMember) {
+            FileLine* const fl = nodep->fileline();
+            const auto takeBranch = [fl](AstNode* itemsp) {
+                return SmtUtil::newItemsHolderp(fl,
+                                                itemsp ? itemsp->unlinkFrBackWithNext() : nullptr);
+            };
+            AstBegin* const thenp = takeBranch(nodep->thensp());
+            AstBegin* const elsep = takeBranch(nodep->elsesp());
+            nodep->replaceWith(new AstIf{fl, nodep->condp()->unlinkFrBack(), thenp, elsep});
+            iterateAndNextNull(thenp->declsp());
+            SmtUtil::replaceWithLowered(thenp);
+            iterateAndNextNull(elsep->declsp());
+            SmtUtil::replaceWithLowered(elsep);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
+        }
         UASSERT_OBJ(!foldOwner || m_constraintVars.empty(), nodep,
                     "Constraint names of an earlier fold were not taken over");
         AstNodeExpr* newp = nullptr;
@@ -3015,10 +3111,12 @@ public:
                                    uint32_t* uniqueConstraintIdp, V3UniqueNames& uniqueNames,
                                    AstNodeFTask* memberrefInitTaskp = nullptr,
                                    VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
-                                   AstNodeFTask* prepareConstrainedArraysp = nullptr)
+                                   AstNodeFTask* prepareConstrainedArraysp = nullptr,
+                                   AstNodeFTask* constrSetupTaskp = nullptr)
         : m_classp{classp}
         , m_inlineInitBlockp{inlineInitp}
         , m_memberrefInitTaskp{memberrefInitTaskp}
+        , m_constrSetupTaskp{constrSetupTaskp}
         , m_genp{genp}
         , m_randModeVarp{randModeVarp}
         , m_memberMap{memberMap}
@@ -3053,13 +3151,6 @@ class SolverSmtLowering final : public V3SolverLowering {
     AstVar* getStaticRandModeVar(AstClass* const classp) {
         return m_modeVars.staticRandModeVarp(classp);
     }
-    AstVar* getStaticConstraintModeVar(AstClass* const classp) {
-        return m_modeVars.staticConstraintModeVarp(classp);
-    }
-    static AstVar* getConstraintModeVar(AstClass* const classp) {
-        return RandModeVars::constraintModeVarp(classp);
-    }
-
     // Expand unique{a,b,c} with explicit elements into pairwise != constraints.
     // Whole-array unique{arr} is left for ConstraintExprVisitor's rand_unique handling.
     // Recurses into conditional and foreach bodies, so that the pairwise
@@ -3170,13 +3261,6 @@ class SolverSmtLowering final : public V3SolverLowering {
         setp->dtypeSetVoid();
         ftaskp->addStmtsp(setp->makeStmt());
     }
-    AstNodeStmt* wrapIfConstraintMode(AstClass* classp, AstConstraint* const constrp,
-                                      AstNodeStmt* stmtp) {
-        const RandomizeMode rmode = {.asUQuad = constrp->user1()};
-        AstVar* const modeVarp = constrp->isStatic() ? getStaticConstraintModeVar(classp)
-                                                     : getConstraintModeVar(classp);
-        return RandModeVars::wrapIfMode(rmode, modeVarp, stmtp);
-    }
     AstTask* newSetupConstraintTask(AstClass* const nodep, const std::string& name) {
         AstTask* const taskp = new AstTask{nodep->fileline(), name + "_setup_constraint"};
         taskp->classMethod(true);
@@ -3268,6 +3352,14 @@ class SolverSmtLowering final : public V3SolverLowering {
             AstStmtExpr* const stmtExprp = VN_CAST(stmtp, StmtExpr);
             if (!stmtExprp) continue;
             AstCMethodHard* const methodp = VN_CAST(stmtExprp->exprp(), CMethodHard);
+            if (methodp && methodp->method() == VCMethod::RANDOMIZER_MARK_MEMBER_RANDC) {
+                // A static member has the same history before and after the copy.
+                AstNodeVarRef* const historyp = VN_CAST(methodp->pinsp()->nextp(), NodeVarRef);
+                if (historyp && historyp->varp()->lifetime().isStatic()) continue;
+                // The value and its copied cycle now belong to the clone.
+                updatep->addStmtsp(stmtExprp->cloneTree(false));
+                continue;
+            }
             if (!methodp || methodp->method() != VCMethod::RANDOMIZER_WRITE_VAR) continue;
 
             AstNodeVarRef* const varRefp = VN_AS(methodp->pinsp(), NodeVarRef);
@@ -3933,7 +4025,8 @@ class SolverSmtLowering final : public V3SolverLowering {
             // stmtp is possibly begin containing a few statements
             stmtp->foreach([&](AstCMethodHard* methodp) {
                 if (methodp->method() == VCMethod::RANDOMIZER_WRITE_VAR
-                    || methodp->method() == VCMethod::RANDOMIZER_MARK_RANDC) {
+                    || methodp->method() == VCMethod::RANDOMIZER_MARK_RANDC
+                    || methodp->method() == VCMethod::RANDOMIZER_MARK_MEMBER_RANDC) {
                     hasRegistration = true;
                 } else if (methodp->method() == VCMethod::RANDOMIZER_CLEARCONSTRAINTS) {
                     foundClearConstraints = true;
@@ -4077,7 +4170,9 @@ public:
                     AstTaskRef* const resizeTaskRefp
                         = new AstTaskRef{constrp->fileline(), resizeTaskp};
                     resizeTaskRefp->classOrPackagep(classp);
-                    resizeAllTaskp->addStmtsp(resizeTaskRefp->makeStmt());
+                    resizeAllTaskp->addStmtsp(m_modeVars.wrapIfOwner(
+                        constrp, m_modeVars.wrapConstraintMode(nodep, constrp,
+                                                               resizeTaskRefp->makeStmt())));
                 }
 
                 if (constrp->itemsp()) expandUniqueElementList(constrp->itemsp());
@@ -4088,11 +4183,11 @@ public:
                 if (constrp->itemsp()) {
                     AstBegin* const holderp = SmtUtil::newItemsHolderp(
                         constrp->fileline(), constrp->itemsp()->unlinkFrBackWithNext());
-                    taskp->addStmtsp(wrapIfConstraintMode(nodep, constrp, holderp));
+                    taskp->addStmtsp(m_modeVars.wrapConstraintMode(nodep, constrp, holderp));
                     ConstraintExprVisitor{
                         classp,        m_memberMap,  holderp->declsp(), nullptr,
                         genp,          randModeVarp, m_writtenVars,     &m_uniqueConstraintId,
-                        m_uniqueNames, randomizep,   &sizeArrays,       prepareArraysTaskp};
+                        m_uniqueNames, randomizep,   &sizeArrays,       prepareArraysTaskp, taskp};
                     SmtUtil::replaceWithLowered(holderp);
                 }
             });
@@ -4125,7 +4220,8 @@ public:
                             AstTaskRef* const setupTaskRefp
                                 = new AstTaskRef{constrp->fileline(), taskp};
                             setupTaskRefp->classOrPackagep(classp);
-                            setupAllTaskp->addStmtsp(setupTaskRefp->makeStmt());
+                            setupAllTaskp->addStmtsp(
+                                m_modeVars.wrapIfOwner(constrp, setupTaskRefp->makeStmt()));
                         });
                 }
             }

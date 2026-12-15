@@ -34,6 +34,7 @@
 #include <ostream>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 //=============================================================================
@@ -269,6 +270,8 @@ class VlRandomizer VL_NOT_FINAL {
     std::vector<const VlRandomVar*> m_randomConstraintVars;
     std::set<std::string> m_disabledVars;  // Variables with rand_mode off (skip write-back)
                                            // variables
+    std::unordered_map<const void*, std::string> m_objectFieldNames;  // First name for each field
+    std::set<std::string> m_objectFields;  // Rebind to the allocated array objects on each solve
     ArrayInfoMap m_arr_vars;  // Tracks each element in array structures for iteration
     // Arrays whose elements must be distinct grouped by unique constraint
     std::map<uint32_t, std::unordered_set<std::string>> m_uniqueArrays;
@@ -276,9 +279,11 @@ class VlRandomizer VL_NOT_FINAL {
     const VlQueue<CData>* m_static_randmodep = nullptr;  // Static rand_mode state (shared)
     std::unordered_set<std::string> m_staticVars;  // Names of static rand vars
     int m_index = 0;  // Internal counter for key generation
-    std::set<std::string> m_randcVarNames;  // Names of randc variables for cyclic tracking
+    // A class member's history has the same lifetime as its registered storage.
+    // Other randc registrations use the generator's local history.
+    std::map<std::string, std::set<std::string>*> m_randcMembers;
     std::map<std::string, std::set<std::string>>
-        m_randcUsedValues;  // SMT literals of used values per randc var (exclusion-based cycling)
+        m_randcUsedValues;  // Previously used values per randc var (exclusion-based cycling)
     size_t m_randcConstraintHash = 0;  // Hash of constraints when history was valid
     std::vector<std::pair<std::string, std::string>>
         m_solveBefore;  // Solve-before ordering pairs (beforeVar, afterVar)
@@ -288,6 +293,7 @@ class VlRandomizer VL_NOT_FINAL {
     bool hasFrozenVar() const;  // true if any var is currently rand_mode(0)-frozen
 
     // PRIVATE METHODS
+    void recordObjectFields(const std::string& name);
     void randomConstraint(std::ostream& os, VlRNG& rngr, int bits,
                           const std::vector<std::string>* layerVarsp = nullptr);
     // Fetch the model and write it into the registered variables.
@@ -310,8 +316,9 @@ class VlRandomizer VL_NOT_FINAL {
     std::vector<int> readUnsatAssumptions(VlSolverSession& sess);
     void reportUnsatSetup(VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);
     void reportUnsatCore(VlSolverSession& sess);
-    void emitRandcExclusions(std::ostream& os) const;  // Emit randc exclusion constraints
-    void recordRandcValues();  // Record solved randc values for future exclusion
+    bool emitRandcExclusions(VlSolverSession& sess, std::set<std::string>* restartp) const;
+    void recordRandcValues(const std::set<std::string>* restartp);
+    bool hasRandcHistory() const;
     size_t hashConstraints(const std::vector<std::string>& extras) const;
     bool nextRandomize(VlRNGReseeds& rngr, bool checkOnly);
     // "(distinct ...)" expression per unique-constrained array
@@ -371,7 +378,8 @@ class VlRandomizer VL_NOT_FINAL {
                     const std::vector<std::string>& uniqueExprs);
     bool solvePhases(VlRNG& rngr, VlSolverSession& sess,
                      const std::vector<std::vector<std::string>>& layers,
-                     const std::vector<std::string>& uniqueExprs, bool& exhaustedr);
+                     const std::vector<std::string>& uniqueExprs, bool& exhaustedr,
+                     std::set<std::string>* restartp);
     bool solvePhaseValues(VlSolverSession& sess, VlRNG& rngr,
                           const std::vector<std::string>& layerVars,
                           std::map<std::string, std::string>& solvedValuesr);
@@ -492,6 +500,14 @@ public:
     // Clear disabled state for a variable
     void clear_var_disabled(const std::string& name) { m_disabledVars.erase(name); }
 
+    // The array slot can be removed or replaced between calls.
+    template <typename T>
+    void write_object_var(T& field, int width, const std::string& name, int dimensions,
+                          uint32_t mode = std::numeric_limits<uint32_t>::max()) {
+        write_var(field, width, name.c_str(), dimensions, mode);
+        recordObjectFields(name);
+    }
+
     // ---  write_var to register variables  ---
     // Register scalar variable (non-struct, basic type)
     template <typename T>
@@ -499,7 +515,9 @@ public:
                             void>::type
     write_var(T& var, int width, const std::string& name, int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
-        if (m_vars.find(name) != m_vars.end()) return;
+        // A handle in the access path may refer to another object than at the last call
+        const auto it = m_vars.find(name);
+        if (it != m_vars.end() && it->second->datap(0) == &var) return;
         // TODO: make_unique once VlRandomizer is per-instance not per-ref
         m_vars[name]
             = std::make_shared<const VlRandomVar>(name, width, &var, dimension, randmodeIdx);
@@ -963,6 +981,7 @@ public:
     void disable_soft(const std::string& varName);
     void clearConstraints();
     void clearAll();  // Clear both constraints and variables
+    void markRandc(const std::string& name, std::set<std::string>& history);
     void markRandc(const std::string& name);  // Mark variable as randc for cyclic tracking
     void solveBefore(const std::string& beforeName,
                      const std::string& afterName);  // Register solve-before ordering

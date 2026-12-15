@@ -247,6 +247,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
     using DerivedSet = std::unordered_set<AstClass*>;
     using BaseToDerivedMap = std::unordered_map<const AstClass*, DerivedSet>;
 
+    ActiveSet m_globalMembers;  // Classes reached through a rand handle
+    RandModeVars& m_modeVars;  // Records the original owner of each cloned constraint
     BaseToDerivedMap m_baseToDerivedMap;  // Mapping from base classes to classes that extend them
     BaseToDerivedMap m_allDerivedMap;  // As m_baseToDerivedMap, but complete before traversal
     AstClass* m_classp = nullptr;  // Current class
@@ -339,8 +341,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
                     }
                     if (classRefp) {
                         AstClass* const rclassp = classRefp->classp();
-                        if (!rclassp->user1()) {
-                            rclassp->user1(IS_RANDOMIZED_GLOBAL);
+                        if (m_globalMembers.insert(rclassp).second) {
+                            if (!rclassp->user1()) rclassp->user1(IS_RANDOMIZED_GLOBAL);
                             markGlobalConstrainedVars(rclassp);
                             markMembers(rclassp);
                             markDerived(rclassp);
@@ -463,6 +465,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(funcRefp), funcRefp);
         }
         funcRefps.clear();
+        m_modeVars.addConstraintOrigin(cloneConstrp, constrp, rootVarRefp->varp(), newPath,
+                                       nullptr);
 
         // Add constraint directly to the target class
         targetClassp->addMembersp(cloneConstrp);
@@ -480,6 +484,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
         std::vector<AstConstraint*> constraints;
         std::unordered_map<std::string, AstConstraint*> effective;
         classp->foreachMember([&](AstClass*, AstConstraint* const constrp) {
+            if (m_modeVars.isNestedConstraint(constrp)) return;
             constraints.push_back(constrp);
             effective[constrp->name()] = constrp;
         });
@@ -703,7 +708,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
                     constrp->user1(constraintMode.asUQuad);
                 } else {
                     classp->foreachMember([=](AstClass*, AstConstraint* constrp) {
-                        constrp->user1(constraintMode.asUQuad);
+                        if (!m_modeVars.isNestedConstraint(constrp)) {
+                            constrp->user1(constraintMode.asUQuad);
+                        }
                     });
                 }
             } else {
@@ -748,7 +755,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType);
                 if (!classRefp || !classRefp->classp()) return;
                 AstClass* const memberClassp = classRefp->classp();
-                if (memberClassp->user1() != IS_RANDOMIZED_GLOBAL) return;
+                if (!m_globalMembers.count(memberClassp)) return;
                 memberVarp->globalConstrained(true);
                 // Clone constraints from this IS_RANDOMIZED_GLOBAL member class
                 AstVarRef* rootVarRefp = new AstVarRef{nodep->fileline(), containingClassp,
@@ -912,7 +919,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit RandomizeMarkVisitor(AstNode* nodep) {
+    RandomizeMarkVisitor(AstNode* nodep, RandModeVars& modeVars)
+        : m_modeVars{modeVars} {
         // Derived classes are needed while marking constraints, so record them first
         nodep->foreach([&](AstClass* classp) {
             if (const AstClassExtends* const extendsp = classp->extendsp()) {
@@ -1243,7 +1251,7 @@ class RandomizeVisitor final : public VNVisitor {
     // Per-handle-type pre/post virtual wrapper presence
     std::map<AstClass*, std::pair<bool, bool>> m_prePostWrap;
     ActiveSet m_activeClasses;  // Classes currently building randomize()
-    RandModeVars m_modeVars;  // Static rand_mode/constraint_mode state vars per class
+    RandModeVars& m_modeVars;  // Rand and constraint mode state and ownership
     const std::unique_ptr<V3SolverLowering> m_solverp;  // Constraint solver lowering
 
     // METHODS
@@ -1393,6 +1401,7 @@ class RandomizeVisitor final : public VNVisitor {
                 // index overlap. If the index > 0, it's already been set.
                 if (AstConstraint* const constrp = VN_CAST(memberp, Constraint)) {
                     hasConstraints = true;
+                    if (m_modeVars.isNestedConstraint(constrp)) return;
                     RandomizeMode constraintMode = {.asUQuad = memberp->user1()};
                     if (!constraintMode.usesMode) return;
                     if (constraintMode.index == 0) {
@@ -2866,8 +2875,9 @@ class RandomizeVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit RandomizeVisitor(AstNetlist* nodep)
+    RandomizeVisitor(AstNetlist* nodep, RandModeVars& modeVars)
         : m_inlineUniqueNames{"__Vrandwith"}
+        , m_modeVars{modeVars}
         , m_solverp{v3Global.solverBackendp()->newLowering(m_memberMap, m_uniqueNames, m_modeVars,
                                                            deleter())} {
         createRandomizeClassVars(nodep);
@@ -2903,8 +2913,9 @@ public:
 void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     {
-        const RandomizeMarkVisitor markVisitor{nodep};
-        const RandomizeVisitor randomizeVisitor{nodep};
+        RandModeVars modeVars;
+        const RandomizeMarkVisitor markVisitor{nodep, modeVars};
+        const RandomizeVisitor randomizeVisitor{nodep, modeVars};
     }
     V3Global::dumpCheckGlobalTree("randomize", 0, dumpTreeEitherLevel() >= 3);
 }

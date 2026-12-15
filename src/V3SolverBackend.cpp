@@ -61,18 +61,79 @@ AstVar* RandModeVars::randModeVarp(AstNodeModule* classp) {
     return nullptr;
 }
 
+static AstNodeStmt* newModeGuard(AstNodeExpr* const modesp, uint32_t index, AstNodeStmt* stmtp) {
+    FileLine* const fl = stmtp->fileline();
+    AstDynArraySel* const atp = new AstDynArraySel{fl, modesp, new AstConst{fl, index}};
+    atp->dtypeSetUInt32();
+    return new AstIf{fl, atp, stmtp};
+}
+
 AstNodeStmt* RandModeVars::wrapIfMode(const RandomizeMode mode, AstVar* modeVarp,
                                       AstNodeStmt* stmtp) {
-    FileLine* const fl = stmtp->fileline();
-    if (mode.usesMode) {
-        // user2p can be either AstClass or AstClassPackage (for static constraints)
-        AstNodeModule* const modp = VN_AS(modeVarp->user2p(), NodeModule);
-        AstDynArraySel* const atp = new AstDynArraySel{
-            fl, new AstVarRef{fl, modp, modeVarp, VAccess::READ}, new AstConst{fl, mode.index}};
-        atp->dtypeSetUInt32();
-        return new AstIf{fl, atp, stmtp};
+    if (!mode.usesMode) return stmtp;
+    AstNodeModule* const modp = VN_AS(modeVarp->user2p(), NodeModule);
+    return newModeGuard(new AstVarRef{stmtp->fileline(), modp, modeVarp, VAccess::READ},
+                        mode.index, stmtp);
+}
+
+void RandModeVars::addConstraintOrigin(AstConstraint* copyp, AstConstraint* declp, AstVar* rootp,
+                                       const std::vector<AstVar*>& path, AstConstraintIf* guardp) {
+    ConstraintOrigin origin{declp, {rootp}, guardp};
+    origin.path.insert(origin.path.end(), path.begin(), path.end());
+    const auto it = m_constraintOrigins.find(declp);
+    if (it != m_constraintOrigins.end()) {
+        origin.declp = it->second.declp;
+        origin.path.insert(origin.path.end(), it->second.path.begin(), it->second.path.end());
     }
-    return stmtp;
+    m_constraintOrigins.emplace(copyp, std::move(origin));
+}
+
+AstNodeStmt* RandModeVars::wrapIfOwner(const AstConstraint* constrp, AstNodeStmt* stmtp) const {
+    const auto it = m_constraintOrigins.find(constrp);
+    if (it == m_constraintOrigins.end() || it->second.guardp) return stmtp;
+    FileLine* const fl = stmtp->fileline();
+    AstNodeExpr* pathp = nullptr;
+    AstNodeExpr* condp = nullptr;
+    for (AstVar* const varp : it->second.path) {
+        if (pathp) {
+            pathp = new AstMemberRef{fl, pathp, varp};
+        } else {
+            pathp = new AstVarRef{fl, VN_AS(varp->user2p(), NodeModule), varp, VAccess::READ};
+        }
+        AstNodeExpr* const nonnullp
+            = new AstNeq{fl, pathp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+        condp = condp ? new AstLogAnd{fl, condp, nonnullp} : nonnullp;
+    }
+    pathp->deleteTree();
+    return new AstIf{fl, condp, stmtp};
+}
+
+AstNodeStmt* RandModeVars::wrapConstraintMode(AstClass* classp, AstConstraint* constrp,
+                                              AstNodeStmt* stmtp) const {
+    const auto it = m_constraintOrigins.find(constrp);
+    const bool nested = it != m_constraintOrigins.end();
+    if (nested) {
+        constrp = it->second.declp;
+    }
+    const RandomizeMode mode = {.asUQuad = constrp->user1()};
+    if (!mode.usesMode) return stmtp;
+    if (nested) {
+        classp = VN_AS(it->second.path.back()->dtypep()->skipRefp(), ClassRefDType)->classp();
+    }
+    AstVar* const modeVarp
+        = constrp->isStatic() ? staticConstraintModeVarp(classp) : constraintModeVarp(classp);
+    if (!nested || constrp->isStatic()) return wrapIfMode(mode, modeVarp, stmtp);
+
+    FileLine* const fl = stmtp->fileline();
+    AstNodeExpr* ownerp = nullptr;
+    for (AstVar* const varp : it->second.path) {
+        if (ownerp) {
+            ownerp = new AstMemberRef{fl, ownerp, varp};
+        } else {
+            ownerp = new AstVarRef{fl, VN_AS(varp->user2p(), NodeModule), varp, VAccess::READ};
+        }
+    }
+    return newModeGuard(new AstMemberRef{fl, ownerp, modeVarp}, mode.index, stmtp);
 }
 
 AstVar* RandModeVars::staticConstraintModeVarp(AstClass* classp) const {

@@ -4151,6 +4151,14 @@ class WidthVisitor final : public VNVisitor {
         streamp->dtypeSetBitOrLogicUnsized(width, bitsp->widthMin(), VSigning::UNSIGNED,
                                            bitsp->isFourstateOrNoDtype());
     }
+    // A fixed-width stream can be unpacked into a dynamic array or queue on assignment,
+    // including the copy into an input argument.
+    static bool canUnpackStream(const AstNode* exprp, const AstNodeDType* targetp) {
+        targetp = targetp->skipRefp();
+        return VN_IS(exprp, NodeStream) && !VN_IS(exprp->dtypep(), StreamDType)
+               && (VN_IS(targetp, QueueDType) || VN_IS(targetp, DynArrayDType))
+               && targetp->subDTypep()->skipRefp()->isIntegralOrPacked();
+    }
     // The expression if a stream of a queue or dynamic array of packed elements, else nullptr
     static AstNodeStream* isDynamicArrayStream(AstNodeExpr* const exprp) {
         AstNodeStream* const streamp = VN_CAST(exprp, NodeStream);
@@ -9662,6 +9670,10 @@ class WidthVisitor final : public VNVisitor {
                         relinkHandle.relink(newp);
                     }
                 }
+                if (portp->isInput() && canUnpackStream(pinp, portDTypep)) {
+                    iterateCheckAssign(nodep, "Function Argument", pinp, FINAL, portDTypep);
+                    continue;
+                }
                 if (portp->direction() != VDirection::REF
                     && ((VN_IS(portDTypep, BasicDType) && pinDTypep->isNonPackedArray())
                         || (VN_IS(pinDTypep, BasicDType) && portDTypep->isNonPackedArray()))) {
@@ -11663,11 +11675,7 @@ class WidthVisitor final : public VNVisitor {
                 VL_DO_DANGLING(pushDeletep(cvtp), cvtp);
                 underp = newp;
             }
-        } else if (rhsAccess.isReadOnly() && VN_IS(underp, NodeStream)
-                   && !VN_IS(underp->dtypep(), StreamDType)
-                   && (VN_IS(expDTypep->skipRefp(), QueueDType)
-                       || VN_IS(expDTypep->skipRefp(), DynArrayDType))
-                   && expDTypep->skipRefp()->subDTypep()->skipRefp()->isIntegralOrPacked()) {
+        } else if (rhsAccess.isReadOnly() && canUnpackStream(underp, expDTypep)) {
             // Unpack the bits of the stream into the elements, as for a string above
             underp
                 = userIterateSubtreeReturnEdits(underp, WidthVP{SELF, FINAL, childStreamUse}.p());

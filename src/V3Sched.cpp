@@ -505,8 +505,8 @@ void createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
                                                : std::numeric_limits<uint32_t>::max();
     const uint32_t firstVifTriggerIndex = extraTriggers.size();
     for (AstVarScope* const vscp : virtIfaceTriggers.m_vscps) {
-        extraTriggers.allocate("virtual interface member: " + vscp->scopep()->modp()->name()
-                               + "." + vscp->varp()->name());
+        extraTriggers.allocate("virtual interface member: " + vscp->scopep()->modp()->name() + "."
+                               + vscp->varp()->name());
     }
 
     // Create the input change detect SenTrees.
@@ -935,8 +935,8 @@ void schedule(AstNetlist* netlistp) {
                            : std::numeric_limits<uint32_t>::max();
     const uint32_t firstVifTriggerIndex = extraTriggers.size();
     for (AstVarScope* const vscp : virtIfaceTriggers.m_vscps) {
-        extraTriggers.allocate("virtual interface member: " + vscp->scopep()->modp()->name()
-                               + "." + vscp->varp()->name());
+        extraTriggers.allocate("virtual interface member: " + vscp->scopep()->modp()->name() + "."
+                               + vscp->varp()->name());
     }
 
     const auto& preTreeps = getSenTreesUsedBy({&logicRegions.m_pre});

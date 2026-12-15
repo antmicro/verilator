@@ -565,9 +565,9 @@ class TaskVisitor final : public VNVisitor {
             UASSERT_OBJ(!forkTask || m_forkItemp, refp,
                         "Fork task called outside of its fork branch");
             const string name = "__Vtask_" + refp->taskp()->shortName() + suffix;
-            AstVar* const newvarp = new AstVar{
-                invarp->fileline(), VVarType::BLOCKTEMP,
-                forkTask ? name : name + "_" + cvtToStr(++m_localId), invarp};
+            AstVar* const newvarp
+                = new AstVar{invarp->fileline(), VVarType::BLOCKTEMP,
+                             forkTask ? name : name + "_" + cvtToStr(++m_localId), invarp};
             newvarp->funcLocal(true);
             newvarp->propagateAttrFrom(invarp);
             newvarp->isInternal(true);

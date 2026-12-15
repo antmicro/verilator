@@ -1879,8 +1879,8 @@ bool VlRandomizer::retryDist(VlRNG& rngr, VlSolverSession& sess, size_t index)
         const size_t width = max.bits();
         DistCount other = DistCount::power2(width);
         bool lowFirst = false;
-        const auto testSpan = [&](const DistCount& lo, const DistCount& end, bool commit)
-                                  VL_REQUIRES(sess.m_mutex) {
+        const auto testSpan = [&](const DistCount& lo, const DistCount& end,
+                                  bool commit) VL_REQUIRES(sess.m_mutex) {
             const auto rankTerm = [&](size_t bits) {
                 if (commit) {
                     std::string point = lo.literal(bits);
@@ -1975,8 +1975,9 @@ bool VlRandomizer::retryDist(VlRNG& rngr, VlSolverSession& sess, size_t index)
             declare(offset, item.offsetBits);
             const std::string r = rankTerm(bits);
             // off < count also excludes an empty/descending range.
-            member(item, offset, "(and (bvult " + off + " " + count + ") "
-                                     + partition(bits, r, count, off, upper) + ")");
+            member(item, offset,
+                   "(and (bvult " + off + " " + count + ") "
+                       + partition(bits, r, count, off, upper) + ")");
             return check(commit);
         };
         return sampleDistValues(DistCount::power2(bits), probe);

@@ -506,6 +506,8 @@ class TaskVisitor final : public VNVisitor {
     AstTopScope* const m_topScopep = v3Global.rootp()->topScopep();  // The AstTopScope
     AstScope* m_scopep = nullptr;  // Current scope
     AstNode* m_insStmtp = nullptr;  // Where to insert statement
+    AstCFunc* m_callerp = nullptr;  // Function containing the call
+    unsigned m_localId = 0;  // Unique suffix for inlined task locals
     AstForkItem* m_forkItemp = nullptr;  // Current fork branch
     bool m_inSensesp = false;  // Are we under a senitem?
     std::unordered_set<AstCFunc*>& m_outlinedFuncs;  // HDL functions with static call targets
@@ -551,19 +553,29 @@ class TaskVisitor final : public VNVisitor {
     // Create variable for 'invarp' of the call 'refp', named after the called task and 'suffix'
     AstVarScope* createVarScope(const AstNodeFTaskRef* refp, AstVar* invarp,
                                 const std::string& suffix) {
-        // Each process of the branch needs its own variable, so make it a local of the branch,
-        // which becomes a local of the forked process. A module temporary, such as the target
-        // V3Unknown makes for an out-of-range write, stays a variable of the module, as a
-        // nonblocking assignment may write it, which it does outside the process.
-        if (refp->taskp()->forkTask() && invarp->varType() != VVarType::MODULETEMP) {
-            UASSERT_OBJ(m_forkItemp, refp, "Fork task called outside of its fork branch");
-            AstVar* const newvarp
-                = new AstVar{invarp->fileline(), VVarType::BLOCKTEMP,
-                             "__Vtask_" + refp->taskp()->shortName() + suffix, invarp};
+        // A fork branch needs its own locals. Likewise a call to an automatic task can
+        // suspend while another invocation of the caller is active on the same object.
+        // Keep those temporaries in the calling function or its innermost fork branch.
+        // Module temporaries, such as V3Unknown's target for an out-of-range nonblocking
+        // write, must still outlive the process.
+        const bool forkTask = refp->taskp()->forkTask();
+        const bool automaticTask
+            = m_callerp && VN_IS(refp->taskp(), Task) && invarp->lifetime().isAutomatic();
+        if ((forkTask || automaticTask) && invarp->varType() != VVarType::MODULETEMP) {
+            UASSERT_OBJ(!forkTask || m_forkItemp, refp,
+                        "Fork task called outside of its fork branch");
+            const string name = "__Vtask_" + refp->taskp()->shortName() + suffix;
+            AstVar* const newvarp = new AstVar{
+                invarp->fileline(), VVarType::BLOCKTEMP,
+                forkTask ? name : name + "_" + cvtToStr(++m_localId), invarp};
             newvarp->funcLocal(true);
             newvarp->propagateAttrFrom(invarp);
             newvarp->isInternal(true);
-            m_forkItemp->addDeclsp(newvarp);
+            if (m_forkItemp) {
+                m_forkItemp->addDeclsp(newvarp);
+            } else {
+                m_callerp->addVarsp(newvarp);
+            }
             AstVarScope* const newvscp = new AstVarScope{newvarp->fileline(), m_scopep, newvarp};
             m_scopep->addVarsp(newvscp);
             return newvscp;
@@ -2397,6 +2409,11 @@ class TaskVisitor final : public VNVisitor {
             refp->replaceWith(new AstVarRef{nodep->fileline(), interVscp, VAccess::READ});
             VL_DO_DANGLING(refp->deleteTree(), refp);
         }
+    }
+    void visit(AstCFunc* nodep) override {
+        VL_RESTORER(m_callerp);
+        m_callerp = nodep;
+        iterateChildren(nodep);
     }
     void visit(AstForkItem* nodep) override {
         VL_RESTORER(m_forkItemp);

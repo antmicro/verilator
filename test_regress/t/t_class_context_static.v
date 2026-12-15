@@ -151,7 +151,7 @@ interface reg_ifc;
   endfunction
 endinterface
 
-// Same name and static member as E in the generate block
+// Same name and static member as E in the generate block and in class F
 module gen_static;
   class E;
     static int n = 1;
@@ -163,6 +163,14 @@ module gen_static;
     endclass
     E e = new;
   end
+  class F;
+    class E;
+      static int n = 3;
+    endclass
+  endclass
+  function int fen();
+    return F::E::n;
+  endfunction
 endmodule
 
 module t;
@@ -232,6 +240,7 @@ module t;
     gs2.g.e.n = 6;
     if (gs1.e.n != 1 || gs1.g.e.n != 2) $stop;
     if (gs2.e.n != 5 || gs2.g.e.n != 6) $stop;
+    if (gs1.fen() != 3 || gs2.fen() != 3) $stop;
     // Package class specialized with classes of the module constructs them
     a1.cfg = 11;
     a2.cfg = 22;

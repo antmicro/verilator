@@ -49,12 +49,15 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 
 //######################################################################
 
-// Name of a static class member hoisted to the module, unique across generate blocks
+// Name of a static class member hoisted to the module, qualified by the named scopes (classes,
+// generate blocks) between the class and the module
 static string hoistedName(const AstClass* classp, const AstNode* memberp) {
     string name = classp->name() + "__Vstatic__" + memberp->name();
-    for (const AstNode* abovep = classp->aboveLoopp(); abovep && !VN_IS(abovep, NodeModule);
+    // AstClass is an AstNodeModule; stop at the module or interface
+    for (const AstNode* abovep = classp->aboveLoopp();
+         abovep && (VN_IS(abovep, Class) || !VN_IS(abovep, NodeModule));
          abovep = abovep->aboveLoopp()) {
-        if (VN_IS(abovep, GenBlock)) name = abovep->name() + "__DOT__" + name;
+        if (!abovep->name().empty()) name = abovep->name() + "__DOT__" + name;
     }
     return name;
 }

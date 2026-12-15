@@ -6,7 +6,7 @@
 
 // Methods of classes in an interface with several instances: inherited and overridden
 // methods, super calls, calls between methods, virtual methods through base class handles,
-// interface tasks, tasks with timing
+// interface tasks, tasks with timing, constraints on members of the module
 
 package drv_pkg;
   virtual class driver;
@@ -81,8 +81,29 @@ class agent;
   endtask
 endclass
 
+// Constraints and inline constraints read lo of the instance
+module rand_m;
+  int lo;
+  class R;
+    rand int v;
+    rand int arr[3];
+    constraint c_range {v inside {[lo : lo + 5]};}
+    constraint c_arr {foreach (arr[i]) arr[i] == lo + i;}
+    function int pick();
+      if (randomize() with {v == lo + 1;} == 0) return -1;
+      return v;
+    endfunction
+  endclass
+  R r = new;
+  function int top4();
+    if (r.randomize() with {v == lo + 4;} == 0) return -1;
+    return r.v;
+  endfunction
+endmodule
+
 module t;
   ifc i1 (), i2 ();
+  rand_m r1 (), r2 ();
   virtual ifc v;
   logic clk = 0;
   always #5 clk = ~clk;
@@ -124,6 +145,14 @@ module t;
     if (b1.writes !== 2) $stop;
     if (b2.data !== 40) $stop;
     if (b2.writes !== 3) $stop;
+
+    r1.lo = 10;
+    r2.lo = 100;
+    if (r1.r.randomize() == 0 || r2.r.randomize() == 0) $stop;
+    if (r1.r.v < 10 || r1.r.v > 15 || r2.r.v < 100 || r2.r.v > 105) $stop;
+    if (r1.r.arr[2] !== 12 || r2.r.arr[2] !== 102) $stop;
+    if (r1.top4() !== 14 || r2.top4() !== 104) $stop;
+    if (r1.r.pick() !== 11 || r2.r.pick() !== 101) $stop;
     $write("*-* All Finished *-*\n");
     $finish;
   end

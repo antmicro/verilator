@@ -5,7 +5,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 // Construction of classes in a module with several instances: 'new' through hierarchical
-// paths, virtual interfaces and interface ports, constructor chains, initializers, copies
+// paths, virtual interfaces and interface ports, constructor chains, initializers, copies,
+// 'new' of other classes in a class of the module
 
 interface ifc;
   int x;
@@ -89,19 +90,40 @@ module ext_m;
   endfunction
 endmodule
 
+class Plain;
+  int k = 3;
+endclass
+
 module reader_m;
   int y;
+  int y1;
+  assign y1 = y + 1;
   class Reader;
     int at_new;
+    Plain p = new;  // Classes without the instance
+    mailbox #(int) mb;
     function new();
       at_new = get();  // Reads the instance before the constructor body
+      mb = new;
     endfunction
     function int get();
       return y;
     endfunction
+    function int get1();
+      return y1;  // Read only by the class
+    endfunction
   endclass
   Reader r;
   Reader copied;
+  // Out-of-block constructor
+  class Proto;
+    int v;
+    extern function new(int a = 1);
+  endclass
+  function Proto::new(int a = 1);
+    v = a + y;
+  endfunction
+  Proto pr;
 endmodule
 
 module t;
@@ -182,12 +204,22 @@ module t;
     r2.r = new;
     if (r1.r.at_new != 1) $stop;
     if (r2.r.at_new != 2) $stop;
+    if (r1.r.p.k != 3) $stop;
+    void'(r1.r.mb.try_put(4));
+    if (r1.r.mb.num() != 1 || r2.r.mb.num() != 0) $stop;
+    #1;
+    if (r1.r.get1() != 2 || r2.r.get1() != 3) $stop;
     // A shallow copy refers to the same instance
     r1.copied = new r1.r;
     r1.y = 5;
     if (r1.copied.get() != 5) $stop;
     if (r1.copied.at_new != 1) $stop;
     if (r2.r.get() != 2) $stop;
+    // Out-of-block constructor, %p shows no instance reference
+    r1.pr = new(10);
+    r2.pr = new;
+    if (r1.pr.v != 15 || r2.pr.v != 3) $stop;
+    if ($sformatf("%p", r1.pr) != "'{v:'hf}") $stop;
     $write("*-* All Finished *-*\n");
     $finish;
   end

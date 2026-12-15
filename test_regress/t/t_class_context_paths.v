@@ -25,7 +25,7 @@ module sub;
   if (1) begin : h
     int w;
   end
-  // Bound too, as sub has several instances
+  // Not bound, as S uses no member of sub
   class S;
   endclass
   function int getz();

@@ -15,4 +15,10 @@ test.compile(verilator_flags2=['--binary'])
 
 test.execute()
 
+# A class that uses no member of its interface gets no instance reference
+test.file_grep(test.obj_dir + "/" + test.vm_prefix + "_ifc__03A__03AC.h", r'__Vinstance')
+test.file_grep_not(test.obj_dir + "/" + test.vm_prefix + "_local_ifc__03A__03APkt.h",
+                   r'__Vinstance')
+test.file_grep(test.obj_dir + "/" + test.vm_prefix + "_clk_ifc__03A__03ADrv.h", r'__Vinstance')
+
 test.passes()

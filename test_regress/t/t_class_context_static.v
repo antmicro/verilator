@@ -40,6 +40,17 @@ package reg_pkg;
       return t;
     endfunction
   endclass
+  class holder #(
+      type T = int
+  );
+    T t;
+    function new();
+      t = new;
+    endfunction
+    function int get();
+      return t.get();
+    endfunction
+  endclass
 endpackage
 
 module single;
@@ -77,6 +88,11 @@ interface ifc;
     endfunction
     function int peek(C o);
       return o.n;
+    endfunction
+    local static int ln;
+    // Uses a local static
+    static function int lnext();
+      return ++ln;
     endfunction
     // Static variable of a method
     function int bump();
@@ -149,6 +165,12 @@ interface reg_ifc;
   function int create_get();
     return reg_t::create().get();
   endfunction
+  // Nested specialization: holder#(C) constructs C, the outer holder constructs holder#(C)
+  reg_pkg::holder #(reg_pkg::holder #(C)) h;
+  function int nested_get();
+    h = new;
+    return h.get();
+  endfunction
 endinterface
 
 // Same name and static member as E in the generate block and in class F
@@ -216,6 +238,7 @@ module t;
     // Static method through the instance
     if (i1.C::sget() != 101) $stop;
     if (i2.C::sget() != 202) $stop;
+    if (i1.C::lnext() != 1 || i1.C::lnext() != 2 || i2.C::lnext() != 1) $stop;
     a1.cfg = 3;
     a2.cfg = 4;
     if (a1.D::sget() != 3) $stop;
@@ -257,6 +280,8 @@ module t;
     // Static method of a specialization with C of each instance
     if (r1.create_get() != 1) $stop;
     if (r2.create_get() != 2) $stop;
+    if (r1.nested_get() != 1) $stop;
+    if (r2.nested_get() != 2) $stop;
     $write("*-* All Finished *-*\n");
     $finish;
   end

@@ -5,9 +5,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 // Which classes get an instance reference: classes in an interface with several instances,
-// also through a parent with several instances, nested classes; interface classes,
-// covergroups and classes outside the interface get none; classes using only locals,
-// parameters and package items
+// also through a parent with several instances, nested classes, covergroups, classes that use
+// only a clocking block; interface classes and classes outside the interface get none;
+// neither do classes of an interface whose classes use only locals, parameters and package
+// items
 
 package pkg;
   int count;
@@ -18,7 +19,7 @@ endpackage
 
 interface ifc;
   int x;
-  // Interface classes and covergroups get no instance reference
+  // Interface classes get no instance reference
   interface class I;
     pure virtual function int get();
   endclass
@@ -39,8 +40,9 @@ interface ifc;
   C c = new;
   I i = c;
   Outer o = new;
+  // Samples x of its own instance
   covergroup cg;
-    coverpoint x;
+    coverpoint x {bins two = {2};}
   endgroup
   cg g = new;
 endinterface
@@ -72,6 +74,23 @@ interface local_ifc #(
   Pkt p = new;
 endinterface
 
+// Drives and waits only through the clocking block
+interface clk_ifc (
+    input logic clk
+);
+  int d;
+  clocking cb @(posedge clk);
+    output d;
+  endclocking
+  class Drv;
+    task send(int v);
+      @(cb);
+      cb.d <= v;
+    endtask
+  endclass
+  Drv drv = new;
+endinterface
+
 interface inner (
     input int x
 );
@@ -93,6 +112,9 @@ module t;
   ifc i2 ();
   virtual ifc v;
   User u1 = new, u2 = new;
+  logic clk = 0;
+  always #1 clk = ~clk;
+  clk_ifc ck1 (clk), ck2 (clk);
   local_ifc l1 (), l2 ();
   virtual local_ifc vl;
   // One inner in each of several parents
@@ -114,6 +136,15 @@ module t;
     if (v.o.n.get() !== 2) $stop;
     if (u1.get() !== 2) $stop;
     if (u2.get() !== 4) $stop;
+    i1.g.sample();
+    i2.g.sample();
+    if (i1.g.get_inst_coverage() != 0.0 || i2.g.get_inst_coverage() != 100.0) $stop;
+    fork
+      ck1.drv.send(1);
+      ck2.drv.send(2);
+    join
+    #4;
+    if (ck1.d !== 1 || ck2.d !== 2) $stop;
 
     vl = l2;
     vl.p.data = 5;

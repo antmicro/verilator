@@ -586,10 +586,11 @@ class ParamProcessor final {
                    = VN_CAST(nodep, WildcardArrayDType)) {
             key = paramElemString(dtypep->subDTypep()) + "$[*]";
         } else if (const AstEnumDType* const dtypep = VN_CAST(nodep, EnumDType)) {
-            // With the items, as prettyDTypeName() omits them, yet a specialization of a class
-            // may declare an enumeration of the same name with other values
-            key += " enum {";
-            for (const AstEnumItem* const itemp : dtypep->originalOrThisDTypep()->itemspList()) {
+            // Distinct specializations may declare identically named enums with the same
+            // items. Include the declaring scope's parameters as well as the item values.
+            const AstEnumDType* const origp = dtypep->originalOrThisDTypep();
+            key = origp->prettyDTypeName(true) + " {";
+            for (const AstEnumItem* const itemp : origp->itemspList()) {
                 const AstConst* const constp = VN_CAST(itemp->valuep(), Const);
                 key += itemp->name() + "=" + (constp ? constp->num().ascii() : "?") + ";";
             }

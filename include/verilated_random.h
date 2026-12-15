@@ -41,6 +41,67 @@
 
 //=============================================================================
 
+// Keep original array storage alive during a solve. A size-phase shrink can
+// otherwise destroy a referenced element before the element phase reports UNSAT.
+class VlRandArraySnapshot final {
+    template <typename T>
+    static void apply(T& dst, const T& src) {
+        dst = src;
+    }
+    template <typename T, size_t N>
+    static void apply(VlUnpacked<T, N>& dst, const VlUnpacked<T, N>& src) {
+        for (size_t i = 0; i < N; ++i) apply(dst[i], src[i]);
+    }
+    template <typename T, size_t N>
+    static void apply(VlQueue<T, N>& dst, const VlQueue<T, N>& src) {
+        dst.resize(src.size());
+        for (int i = 0; i < src.size(); ++i) apply(dst.atWrite(i), src.at(i));
+    }
+    template <typename K, typename T>
+    static void apply(VlAssocArray<K, T>& dst, const VlAssocArray<K, T>& src) {
+        for (auto it = dst.begin(); it != dst.end();) {
+            const auto curr = it++;
+            if (!src.exists(curr->first)) dst.erase(curr->first);
+        }
+        for (const auto& entry : src) apply(dst.atWrite(entry.first), entry.second);
+    }
+    struct Entry VL_NOT_FINAL {
+        // Another array can drop the last HDL handle to this member's owner during commit.
+        const VlClassRef<VlClass> m_owner;
+        explicit Entry(VlClass* ownerp)
+            : m_owner{ownerp} {}
+        virtual ~Entry() = default;
+        virtual void finish(bool success) = 0;
+    };
+    template <typename T>
+    struct Array final : Entry {
+        T& m_live;  // Array to restore if randomization fails
+        T m_original;
+        Array(VlClass* ownerp, T& live)
+            : Entry{ownerp}
+            , m_live{live}
+            , m_original{std::move(live)} {
+            m_live = m_original;
+        }
+        void finish(bool success) override {
+            if (success) apply(m_original, m_live);
+            m_live = std::move(m_original);
+        }
+    };
+    std::unordered_map<const void*, std::unique_ptr<Entry>> m_entries;
+
+public:
+    template <typename T>
+    void save(VlClass* ownerp, T& live) {
+        auto& entry = m_entries[std::addressof(live)];
+        if (!entry) entry.reset(new Array<T>{ownerp, live});
+    }
+    void finish(bool success) {
+        for (const auto& entry : m_entries) entry.second->finish(success);
+        m_entries.clear();
+    }
+};
+
 // VlRandomExpr and subclasses represent expressions for the constraint solver.
 class ArrayInfo final {
 public:

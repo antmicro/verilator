@@ -1319,6 +1319,11 @@ class RandomizeVisitor final : public VNVisitor {
     AstConstraint* m_constraintp = nullptr;  // Current constraint
     // Per-handle-type pre/post virtual wrapper presence
     std::map<AstClass*, std::pair<bool, bool>> m_prePostWrap;
+    AstCDType* m_arraySnapshotDTypep = nullptr;  // Shared runtime snapshot type
+    ActiveSet
+        m_snapshotGraphFamilies;  // Base-most classes whose snapshots traverse object handles
+    ActiveSet m_arraySnapshotClasses;  // Can reach rand array storage
+    std::unordered_map<AstClass*, std::vector<AstClass*>> m_snapshotSubclasses;
     ActiveSet m_activeClasses;  // Classes currently building randomize()
     RandModeVars& m_modeVars;  // Rand and constraint mode state and ownership
     const std::unique_ptr<V3SolverLowering> m_solverp;  // Constraint solver lowering
@@ -2226,6 +2231,195 @@ class RandomizeVisitor final : public VNVisitor {
         return new AstIf{fl, new AstLogAnd{fl, nonnullp, firstp}, bodyp};
     }
 
+    static bool needsArraySnapshot(AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        while (VN_IS(dtypep, UnpackArrayDType)) dtypep = dtypep->subDTypep()->skipRefp();
+        return dtypep->isNonPackedArray();
+    }
+    void findSnapshotClasses(AstNetlist* rootp) {
+        std::unordered_multimap<AstClass*, AstClass*> users;
+        std::vector<AstClass*> work;
+        rootp->foreach([&](AstClass* classp) {
+            // The virtual snapshot task must have the same signature in every override.
+            if (const AstClassExtends* const extp = classp->extendsp()) {
+                m_snapshotSubclasses[extp->classp()].push_back(classp);
+                users.emplace(classp, extp->classp());
+                users.emplace(extp->classp(), classp);
+            }
+            for (AstNode* const declp : classp->memberspList()) {
+                const AstVar* const varp = VN_CAST(declp, Var);
+                if (!varp || !varp->rand().isRandomizable()) continue;
+                AstNodeDType* dtypep = varp->dtypep()->skipRefp();
+                if (needsArraySnapshot(dtypep)) work.push_back(classp);
+                while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
+                if (const AstClassRefDType* const refp = VN_CAST(dtypep, ClassRefDType)) {
+                    m_snapshotGraphFamilies.insert(classp->baseMostClassp());
+                    users.emplace(refp->classp(), classp);
+                }
+            }
+        });
+        while (!work.empty()) {
+            AstClass* const classp = work.back();
+            work.pop_back();
+            if (!m_arraySnapshotClasses.insert(classp).second) continue;
+            const auto range = users.equal_range(classp);
+            for (auto it = range.first; it != range.second; ++it) work.push_back(it->second);
+        }
+    }
+    AstVar* newArraySnapshot(AstNodeFTask* taskp, bool argument) {
+        FileLine* const fl = taskp->fileline();
+        if (!m_arraySnapshotDTypep) {
+            m_arraySnapshotDTypep = new AstCDType{fl, "VlRandArraySnapshot"};
+            v3Global.rootp()->typeTablep()->addTypesp(m_arraySnapshotDTypep);
+        }
+        AstVar* const varp = new AstVar{fl, argument ? VVarType::MEMBER : VVarType::BLOCKTEMP,
+                                        "__Varrays", m_arraySnapshotDTypep};
+        varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        varp->funcLocal(true);
+        if (argument) varp->direction(VDirection::REF);
+        taskp->addDeclsp(varp);
+        return varp;
+    }
+    static AstNodeStmt* saveArray(AstClass* ownerp, AstVar* varp, AstVar* restorep,
+                                  AstVar* arraysp) {
+        FileLine* const fl = varp->fileline();
+        AstCStmt* const savep = new AstCStmt{fl};
+        savep->add(new AstVarRef{fl, arraysp, VAccess::READWRITE});
+        savep->add(".save(this, ");
+        savep->add(new AstVarRef{fl, ownerp, varp, VAccess::READWRITE});
+        savep->add(");");
+        return new AstIf{fl, new AstLogNot{fl, new AstVarRef{fl, restorep, VAccess::READ}}, savep};
+    }
+    static void finishArrays(AstFunc* funcp, AstVar* arraysp) {
+        if (!arraysp) return;
+        FileLine* const fl = funcp->fileline();
+        AstCStmt* const finishp = new AstCStmt{fl};
+        finishp->add(new AstVarRef{fl, arraysp, VAccess::READWRITE});
+        finishp->add(".finish(");
+        finishp->add(new AstVarRef{fl, funcp->fvarp(), VAccess::READ});
+        finishp->add(");");
+        funcp->addStmtsp(finishp);
+    }
+    // Get or create __VrandSnapshot(__Vrestore): saves the rand members to shadow members, or
+    // restores them when __Vrestore is set. A failed randomize() keeps the previous values
+    // (IEEE 1800-2023 18.6.3).
+    AstTask* getCreateSnapshotTask(AstClass* const classp) {
+        const string name = "__VrandSnapshot";
+        if (AstTask* const taskp = VN_CAST(m_memberMap.findMember(classp, name), Task)) {
+            return taskp;
+        }
+        FileLine* const fl = classp->fileline();
+        AstTask* const taskp = new AstTask{fl, name};
+        taskp->classMethod(true);
+        // Only a family that traverses rand handles can recurse through a dynamic subtype.
+        taskp->recursive(m_snapshotGraphFamilies.count(classp->baseMostClassp()) != 0);
+        taskp->isVirtual(classp->isExtended());
+        classp->addMembersp(taskp);
+        m_memberMap.insert(classp, taskp);
+        AstVar* const restorep
+            = new AstVar{fl, VVarType::MEMBER, "__Vrestore", VFlagBitPacked{}, 1};
+        restorep->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        restorep->funcLocal(true);
+        restorep->direction(VDirection::INPUT);
+        taskp->addDeclsp(restorep);
+        // A virtual snapshot has one signature throughout its class hierarchy.
+        AstVar* const visitedp = m_snapshotGraphFamilies.count(classp->baseMostClassp())
+                                     ? newVisitedArg(taskp)
+                                     : nullptr;
+        AstVar* const arraysp
+            = m_arraySnapshotClasses.count(classp) ? newArraySnapshot(taskp, true) : nullptr;
+        classp->foreachMember([&](AstClass* ownerClassp, AstVar* memberVarp) {
+            if (!memberVarp->rand().isRandomizable()) return;
+            AstNodeStmt* snapshotp = nullptr;
+            if (needsArraySnapshot(memberVarp->dtypep())) {
+                snapshotp = saveArray(ownerClassp, memberVarp, restorep, arraysp);
+            } else if (!VN_IS(memberVarp->dtypep()->skipRefp(), ClassRefDType)) {
+                // Restore the containing array before traversing its original handles.
+                AstVar* const savep = new AstVar{
+                    fl, VVarType::MEMBER, "__Vsaved_" + m_modeVars.varNames.name(memberVarp),
+                    memberVarp->dtypep()};
+                classp->addMembersp(savep);
+                snapshotp = new AstIf{
+                    fl, new AstVarRef{fl, restorep, VAccess::READ},
+                    new AstAssign{fl, new AstVarRef{fl, ownerClassp, memberVarp, VAccess::WRITE},
+                                  new AstVarRef{fl, classp, savep, VAccess::READ}},
+                    new AstAssign{fl, new AstVarRef{fl, classp, savep, VAccess::WRITE},
+                                  new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ}}};
+            }
+            if (AstClass* const childp = handleClassp(memberVarp)) {
+                AstTask* const nestedp = getCreateSnapshotTask(childp);
+                AstNodeExpr* receiverp = new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ};
+                AstForeachHeader* headerp = nullptr;
+                if (!VN_IS(receiverp->dtypep()->skipRefp(), ClassRefDType)) {
+                    AstNodeExpr* elementp = nullptr;
+                    headerp
+                        = newArrayHeader(fl, receiverp->dtypep()->skipRefp(), receiverp, elementp);
+                    receiverp = elementp;
+                }
+                AstMethodCall* const callp = new AstMethodCall{
+                    fl, receiverp->cloneTree(false), name,
+                    new AstArg{fl, "", new AstVarRef{fl, restorep, VAccess::READ}}};
+                if (m_snapshotGraphFamilies.count(childp->baseMostClassp())) {
+                    callp->addArgsp(
+                        new AstArg{fl, "", new AstVarRef{fl, visitedp, VAccess::READWRITE}});
+                }
+                if (m_arraySnapshotClasses.count(childp)) {
+                    callp->addArgsp(
+                        new AstArg{fl, "", new AstVarRef{fl, arraysp, VAccess::READWRITE}});
+                }
+                callp->taskp(nestedp);
+                callp->dtypeSetVoid();
+                AstNodeStmt* bodyp = visitObjectOnce(receiverp, visitedp, callp->makeStmt());
+                if (headerp) bodyp = new AstForeach{fl, headerp, bodyp};
+                snapshotp = AstNode::addNextNull(snapshotp, bodyp);
+            }
+            taskp->addStmtsp(wrapIfRandMode(classp, memberVarp, snapshotp));
+        });
+        // Override in subclasses, so the call saves the members of the dynamic type
+        const auto subclassesIt = m_snapshotSubclasses.find(classp);
+        if (subclassesIt != m_snapshotSubclasses.end()) {
+            for (AstClass* const subp : subclassesIt->second) getCreateSnapshotTask(subp);
+        }
+        return taskp;
+    }
+    AstNodeStmt* newSnapshotCall(AstFunc* funcp, AstClass* const classp, bool restore,
+                                 AstVar* arraysp) {
+        FileLine* const fl = classp->fileline();
+        AstTask* const taskp = getCreateSnapshotTask(classp);
+        AstClassRefDType* const refDTypep = new AstClassRefDType{fl, classp, nullptr};
+        v3Global.rootp()->typeTablep()->addTypesp(refDTypep);
+        AstMethodCall* const callp = new AstMethodCall{
+            fl, new AstThisRef{fl, refDTypep}, taskp->name(),
+            new AstArg{fl, "", new AstConst{fl, AstConst::BitTrue{}, restore}}};
+        AstCStmt* startp = nullptr;
+        if (m_snapshotGraphFamilies.count(classp->baseMostClassp())) {
+            AstVar* const visitedArgp = VN_AS(taskp->declsp()->nextp(), Var);
+            AstVar* const visitedp = new AstVar{fl, VVarType::BLOCKTEMP,
+                                                restore ? "__VrestoreVisited" : "__VsaveVisited",
+                                                visitedArgp->dtypep()};
+            visitedp->funcLocal(true);
+            visitedp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            funcp->addDeclsp(visitedp);
+            callp->addArgsp(new AstArg{fl, "", new AstVarRef{fl, visitedp, VAccess::READWRITE}});
+            startp = new AstCStmt{fl};
+            startp->add(new AstVarRef{fl, visitedp, VAccess::READWRITE});
+            startp->add(".insert(this);");
+        }
+        if (arraysp) {
+            callp->addArgsp(new AstArg{fl, "", new AstVarRef{fl, arraysp, VAccess::READWRITE}});
+        }
+        callp->taskp(taskp);
+        callp->dtypeSetVoid();
+        return AstNode::addNextNull<AstNodeStmt>(startp, callp->makeStmt());
+    }
+    // Restore the rand members when the solve failed
+    void addFailedRandomizeStmts(AstFunc* const randomizeFuncp, AstClass* const classp,
+                                 AstVar* arraysp) {
+        FileLine* const fl = classp->fileline();
+        randomizeFuncp->addStmtsp(new AstIf{
+            fl, new AstLogNot{fl, new AstVarRef{fl, randomizeFuncp->fvarp(), VAccess::READ}},
+            newSnapshotCall(randomizeFuncp, classp, true, arraysp)});
+    }
     AstVar* getVarFromRef(AstNodeExpr* const exprp) {
         if (AstMemberRef* const memberRefp = VN_CAST(exprp, MemberRef)) {
             return memberRefp->varp();
@@ -2703,6 +2897,10 @@ class RandomizeVisitor final : public VNVisitor {
             }
         }
 
+        AstVar* const arraysp
+            = m_arraySnapshotClasses.count(nodep) ? newArraySnapshot(randomizep, false) : nullptr;
+        randomizep->addStmtsp(newSnapshotCall(randomizep, nodep, false, arraysp));
+
         // Both IS_RANDOMIZED and IS_RANDOMIZED_GLOBAL classes need full constraint support
         // IS_RANDOMIZED_GLOBAL classes can be randomized independently
         AstNodeExpr* const beginValp
@@ -2740,7 +2938,9 @@ class RandomizeVisitor final : public VNVisitor {
             postp = newNestedCallbackCall(randomizep, postTaskp);
         }
         postp = AstNode::addNextNull(postp, newPrePostCall(nodep, "post_randomize"));
+        finishArrays(randomizep, arraysp);
         addPostRandomizeStmts(randomizep, postp);
+        addFailedRandomizeStmts(randomizep, nodep, arraysp);
         m_activeClasses.erase(nodep);
     }
     void visit(AstRandCase* nodep) override {
@@ -3073,6 +3273,11 @@ class RandomizeVisitor final : public VNVisitor {
         AstFuncRef* const basicRandomizeFuncCallp
             = new AstFuncRef{nodep->fileline(), basicRandomizeFuncp};
 
+        AstVar* const arraysp = m_arraySnapshotClasses.count(classp)
+                                    ? newArraySnapshot(randomizeFuncp, false)
+                                    : nullptr;
+        randomizeFuncp->addStmtsp(newSnapshotCall(randomizeFuncp, classp, false, arraysp));
+
         // Constraint setup and solver calls, which also set the return value
         m_solverp->lowerInlineRandomize(nodep, classp, randomizeFuncp,
                                         withp->exprp()->unlinkFrBackWithNext(),
@@ -3090,7 +3295,9 @@ class RandomizeVisitor final : public VNVisitor {
         postp = AstNode::addNextNull(postp, prePostWrap.second
                                                 ? newVirtualPrePostCall(classp, "post_randomize")
                                                 : newPrePostCall(classp, "post_randomize"));
+        finishArrays(randomizeFuncp, arraysp);
         addPostRandomizeStmts(randomizeFuncp, postp);
+        addFailedRandomizeStmts(randomizeFuncp, classp, arraysp);
 
         // Replace the node with a call to that function
         nodep->name(randomizeFuncp->name());
@@ -3125,6 +3332,7 @@ public:
         , m_modeVars{modeVars}
         , m_solverp{v3Global.solverBackendp()->newLowering(m_memberMap, m_uniqueNames, m_modeVars,
                                                            deleter())} {
+        findSnapshotClasses(nodep);
         createRandomizeClassVars(nodep);
         // Flag local constraint leaves as solver-owned so __VBasicRand skips them.
         // Runs before any class is lowered. Only a randomized class counts, and

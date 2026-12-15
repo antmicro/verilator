@@ -1090,7 +1090,9 @@ public:
         if (!foundp) baddot = dotname;
         return foundp;
     }
-    static bool hasParamedBase(const AstClass* const classp) {
+    // An unresolved base might match once specialization supplies its type.
+    template <typename T_Predicate>
+    static bool baseMayMatch(const AstClass* const classp, T_Predicate matches) {
         std::set<const AstClass*> visited;
         // An interface class may extend several interface classes (IEEE 1800-2023 8.26)
         std::vector<const AstClass*> todo{classp};
@@ -1101,13 +1103,28 @@ public:
             for (const AstClassExtends* extendsp = clsp->extendsp(); extendsp;
                  extendsp = VN_AS(extendsp->nextp(), ClassExtends)) {
                 if (extendsp->isImplements()) continue;
-                const AstClass* const basep = extendsp->classOrNullp();
-                // An unresolved or parameterized base may supply members after specialization.
-                if (!basep || basep->hasGParam()) return true;
+                const AstNodeDType* const dtp
+                    = extendsp->dtypep() ? extendsp->dtypep() : extendsp->childDTypep();
+                const auto* const refp = VN_CAST(dtp, ClassRefDType);
+                if (!refp || !refp->classp() || matches(refp)) return true;
+                const AstClass* const basep = refp->classp();
                 todo.push_back(basep);
             }
         }
         return false;
+    }
+    static bool hasParamedBase(const AstClass* const classp) {
+        return baseMayMatch(classp, [](const AstClassRefDType* refp) {
+            return refp->paramsp() || refp->classp()->hasGParam();
+        });
+    }
+    static bool baseMayDeclare(const AstClass* const classp, const string& name) {
+        // The base template already has a symbol table. If no base can shadow the
+        // qualifier, resolve it now so V3Param sees any parameters on the selected type.
+        return baseMayMatch(classp, [&](const AstClassRefDType* refp) {
+            AstClass* const basep = refp->classp();
+            return !existsNodeSym(basep) || getNodeSym(basep)->findIdFlat(name);
+        });
     }
     static bool checkIfClassOrPackage(const VSymEnt* const symp) {
         if (VN_IS(symp->nodep(), Class) || VN_IS(symp->nodep(), Package)) return true;
@@ -1169,7 +1186,8 @@ public:
                     AstClass* const classp = VN_CAST(currentLookSymp->nodep(), Class);
                     // An inherited typedef may shadow a name in the next lexical scope.
                     if (classp && nodep->name() != classp->name()
-                        && deferOuterClassesp->count(classp)) {
+                        && deferOuterClassesp->count(classp)
+                        && baseMayDeclare(classp, nodep->name())) {
                         return nullptr;
                     }
                 }

@@ -325,6 +325,13 @@ class LiftExprVisitor final : public VNVisitor {
     void visit(AstCStmtUser* nodep) override {}
 
     // VISITORS - expressions
+    void visit(AstResizeLValue* nodep) override {
+        // V3Task needs the conversion and its destination together for copy-out.
+        // Still lift subexpressions such as a call computing the array index.
+        VL_RESTORER(m_doNotLiftp);
+        m_doNotLiftp = nodep->lhsp();
+        iterateChildren(nodep);
+    }
     void visit(AstNodeExpr* nodep) override {
         if (!m_lift) return;
 

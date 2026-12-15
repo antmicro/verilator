@@ -431,19 +431,10 @@ public:
 
 class VirtIfaceTriggers final {
 public:
-    // One entry per VarScope of an interface member that may be written through a virtual
-    // interface. Each gets its own extra trigger bit with value-change detection.
-    struct TriggerEntry final {
-        const AstNodeModule* m_ifacep;  // Interface type
-        const AstVar* m_memberp;  // Member variable in the interface definition
-        AstVarScope* m_vscp;  // VarScope to monitor
-    };
-
-    std::vector<TriggerEntry> m_triggers;
-
-    void addTrigger(const AstNodeModule* ifacep, const AstVar* memberp, AstVarScope* vscp) {
-        m_triggers.push_back(TriggerEntry{ifacep, memberp, vscp});
-    }
+    // One value-change trigger per concrete interface member, in trigger order.
+    std::vector<AstVarScope*> m_vscps;
+    // A nested member may be written through more than one virtual interface type.
+    std::map<const AstNodeModule*, std::vector<AstVarScope*>> m_members;
 
     // Maps each triggered VarScope to its trigger index. addTriggeredIface() uses this
     // to look up triggers -- by specific VarScope for non-virtual reads, or by iterating

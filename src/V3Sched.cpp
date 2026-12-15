@@ -89,11 +89,11 @@ void addTriggeredIface(const AstVarScope* vscp, const VirtIfaceTriggers::VscpTri
     if (vscp->varp()->isVirtIface()) {
         // Virtual interface variable -- sensitive to all member triggers of this interface type
         const AstNodeModule* const ifacep = VN_AS(vscp->varp()->dtypep(), IfaceRefDType)->ifacep();
-        for (const auto& entry : virtIfaceTriggers.m_triggers) {
-            if (entry.m_ifacep == ifacep) {
-                const auto it = vscpToTrig.find(entry.m_vscp);
-                if (it != vscpToTrig.end()) triggers.insert(it->second);
-            }
+        const auto members = virtIfaceTriggers.m_members.find(ifacep);
+        if (members == virtIfaceTriggers.m_members.end()) return;
+        for (const AstVarScope* const memberp : members->second) {
+            const auto it = vscpToTrig.find(memberp);
+            if (it != vscpToTrig.end()) triggers.insert(it->second);
         }
     } else {
         // Non-virtual interface member -- sensitive to this VarScope's trigger only
@@ -366,8 +366,8 @@ void addVirtIfaceTriggerAssignments(AstNetlist* netlistp, AstCFunc* initFuncp,
                                     const VirtIfaceTriggers& virtIfaceTriggers,
                                     uint32_t firstIndex, const TriggerKit& trigKit) {
     uint32_t index = firstIndex;
-    for (const auto& entry : virtIfaceTriggers.m_triggers) {
-        trigKit.addValueChangeTriggerAssignment(netlistp, initFuncp, entry.m_vscp, index);
+    for (AstVarScope* const vscp : virtIfaceTriggers.m_vscps) {
+        trigKit.addValueChangeTriggerAssignment(netlistp, initFuncp, vscp, index);
         ++index;
     }
 }
@@ -504,9 +504,9 @@ void createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
                                                ? extraTriggers.allocate("DPI export trigger")
                                                : std::numeric_limits<uint32_t>::max();
     const uint32_t firstVifTriggerIndex = extraTriggers.size();
-    for (const auto& entry : virtIfaceTriggers.m_triggers) {
-        extraTriggers.allocate("virtual interface member: " + entry.m_ifacep->name() + "."
-                               + entry.m_memberp->name());
+    for (AstVarScope* const vscp : virtIfaceTriggers.m_vscps) {
+        extraTriggers.allocate("virtual interface member: " + vscp->scopep()->modp()->name()
+                               + "." + vscp->varp()->name());
     }
 
     // Create the input change detect SenTrees.
@@ -822,8 +822,8 @@ VirtIfaceTriggers::VscpTrigMap VirtIfaceTriggers::makeVscpToTrigMap(const Trigge
                                                                     uint32_t firstIndex) const {
     VscpTrigMap map;
     uint32_t index = firstIndex;
-    for (const auto& entry : m_triggers) {
-        map.emplace(entry.m_vscp, trigKit.extraTriggerIndex(index));
+    for (const AstVarScope* const vscp : m_vscps) {
+        map.emplace(vscp, trigKit.extraTriggerIndex(index));
         ++index;
     }
     return map;
@@ -934,9 +934,9 @@ void schedule(AstNetlist* netlistp) {
         = reactResumedVscp ? extraTriggers.allocate("program threads resumed")
                            : std::numeric_limits<uint32_t>::max();
     const uint32_t firstVifTriggerIndex = extraTriggers.size();
-    for (const auto& entry : virtIfaceTriggers.m_triggers) {
-        extraTriggers.allocate("virtual interface member: " + entry.m_ifacep->name() + "."
-                               + entry.m_memberp->name());
+    for (AstVarScope* const vscp : virtIfaceTriggers.m_vscps) {
+        extraTriggers.allocate("virtual interface member: " + vscp->scopep()->modp()->name()
+                               + "." + vscp->varp()->name());
     }
 
     const auto& preTreeps = getSenTreesUsedBy({&logicRegions.m_pre});

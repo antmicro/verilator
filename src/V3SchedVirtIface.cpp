@@ -45,9 +45,10 @@ private:
 
     // Set of (iface, member) pairs written through VIF -- defines which members need triggers
     std::set<IfaceMember> m_vifWrittenMembers;
-    // All candidate VarScopes of interface members (keyed by interface type + member name)
-    std::map<IfaceMember, std::vector<AstVarScope*>> m_candidateVscps;
-    std::set<std::pair<IfaceMember, AstVarScope*>> m_seenCandidateVscps;
+    using Candidate = std::pair<const AstNodeModule*, AstVarScope*>;
+    // Keep candidate order independent of interface pointer values.
+    std::vector<Candidate> m_candidateVscps;
+    std::set<Candidate> m_seenCandidateVscps;  // Access paths already collected
     // VarScope index and callable worklist for VIF method-body writes.
     std::map<const AstVar*, std::vector<AstVarScope*>> m_vscpsByVar;
     // Worklist of reachable interface callables
@@ -120,9 +121,8 @@ private:
         // are tracked separately, like other writes made by the interface method.
         const AstBasicDType* const basicp = VN_CAST(vscp->dtypep()->skipRefp(), BasicDType);
         if (basicp && (basicp->isStdRandomGenerator() || basicp->isRandomGenerator())) return;
-        const IfaceMember member{ifacep, vscp->varp()->name()};
-        if (m_seenCandidateVscps.emplace(member, vscp).second)
-            m_candidateVscps[member].push_back(vscp);
+        if (m_seenCandidateVscps.emplace(ifacep, vscp).second)
+            m_candidateVscps.emplace_back(ifacep, vscp);
     }
 
     void addReachableIfaceCallable(AstNodeModule* const ifacep, AstCFunc* const funcp) {
@@ -134,13 +134,14 @@ private:
 
     // Build final trigger list by intersecting VIF writes with candidate VarScopes
     void buildTriggers() {
-        for (const auto& written : m_vifWrittenMembers) {
-            const auto it = m_candidateVscps.find(written);
-            if (it == m_candidateVscps.end()) continue;
-            for (AstVarScope* const vscp : it->second) {
-                const AstNodeModule* const ifacep = written.first;
-                m_triggers.addTrigger(ifacep, vscp->varp(), vscp);
-            }
+        std::unordered_set<AstVarScope*> seen;
+        for (const Candidate& candidate : m_candidateVscps) {
+            const AstNodeModule* const ifacep = candidate.first;
+            AstVarScope* const vscp = candidate.second;
+            if (!m_vifWrittenMembers.count({ifacep, vscp->varp()->name()})) continue;
+            // Keep every access path, but sample the underlying storage only once.
+            m_triggers.m_members[ifacep].push_back(vscp);
+            if (seen.insert(vscp).second) m_triggers.m_vscps.push_back(vscp);
         }
     }
 

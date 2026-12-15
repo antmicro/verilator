@@ -131,11 +131,12 @@ class IfaceWrites final {
 public:
     IfaceWrites(const VirtIfaceTriggers& triggers, const ProcessList& clocked,
                 const ProcessList& combinational, const ProcessList& hybrid) {
-        if (triggers.m_triggers.empty()) return;
-        Scopes scopes;
-        for (const auto& entry : triggers.m_triggers) {
-            m_members[{entry.m_ifacep, entry.m_memberp->name()}].insert(entry.m_vscp);
-            scopes.insert(entry.m_vscp);
+        if (triggers.m_vscps.empty()) return;
+        const Scopes scopes{triggers.m_vscps.begin(), triggers.m_vscps.end()};
+        for (const auto& members : triggers.m_members) {
+            for (AstVarScope* const vscp : members.second) {
+                m_members[{members.first, vscp->varp()->name()}].insert(vscp);
+            }
         }
         // Only procedures being partitioned and their possible callees can add scheduling edges.
         std::vector<const AstNode*> work;

@@ -26,6 +26,11 @@ module t;
     if (c1.inc_methoda() != 12) $stop;
     if (c2.inc_methoda() != 13) $stop;
     if (c1.inc_methoda() != 14) $stop;
+    if (c2.imembera != 14) $stop;
+    c1.imembera = 0;
+    if (c1.imembera != 0) $stop;
+    c1.imembera = 14;
+    if (c2.imembera != 14) $stop;
 
     // Shallow copy
     c3 = new c1;

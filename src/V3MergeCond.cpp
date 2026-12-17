@@ -819,7 +819,8 @@ class MergeCondVisitor final : public VNVisitor {
             };
             // Mark variable references in the condition, record if a public variable is involved
             condp->foreach([&](const AstNodeExpr* nodep) {
-                if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) markVar(refp->varp());
+                if (const AstVarRef* const refp = VN_CAST(nodep, VarRef))
+                    markVar(refp->varp());
                 else if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef))
                     markVar(refp->varp());
             });
